@@ -1,0 +1,3386 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.database import Database
+from backend.main import app
+from backend.services.llm_router import LLMResponse, extract_json_payload
+from backend.services.notion_sync import format_notion_date_property
+from backend.services.sop_engine import validate_and_fix_schedule
+
+
+@pytest.fixture()
+def client(tmp_path: Path, monkeypatch):
+    test_db_path = tmp_path / "test_temposop.db"
+    test_db = Database(test_db_path)
+    test_db.init_db()
+
+    # Point global singletons to isolated test DB
+    import backend.database as db_mod
+    import backend.main as main_mod
+    import backend.routers.analytics_router as ar_mod
+    import backend.routers.auth_router as auth_mod
+    import backend.routers.planning_router as pr_mod
+    import backend.routers.providers_router as prov_mod
+    import backend.services.backup_service as bkp_mod
+    import backend.services.crypto_vault as cv_mod
+    import backend.services.export_service as exp_mod
+    import backend.services.integrations_service as int_mod
+    import backend.services.llm_router as lr_mod
+    import backend.services.notifier as ntf_mod
+    import backend.services.notion_sync as ns_mod
+    import backend.services.scheduler as sch_mod
+    import backend.services.security as sec_mod
+    import backend.services.sop_engine as se_mod
+    import backend.services.trash_service as trash_mod
+
+    for mod in (db_mod, main_mod, ar_mod, auth_mod, pr_mod, prov_mod, sch_mod):
+        monkeypatch.setattr(mod, "db", test_db)
+    monkeypatch.setattr(lr_mod.llm_router, "db", test_db)
+    monkeypatch.setattr(se_mod.sop_engine, "db", test_db)
+    monkeypatch.setattr(ns_mod.notion_sync, "db", test_db)
+    monkeypatch.setattr(ntf_mod.notifier, "db", test_db)
+    monkeypatch.setattr(cv_mod.crypto_vault, "db", test_db)
+    monkeypatch.setattr(bkp_mod.backup_service, "db", test_db)
+    monkeypatch.setattr(exp_mod.export_service, "db", test_db)
+    monkeypatch.setattr(int_mod.integrations_service, "db", test_db)
+    monkeypatch.setattr(trash_mod.trash_service, "db", test_db)
+    cv_mod.crypto_vault._cache.clear()
+    sec_mod.security_guard.reset()
+    sec_mod.security_guard.enabled_in_tests = False
+
+    with TestClient(app) as tc:
+        # Login and attach bearer token
+        resp = tc.post("/api/auth/login", json={"password": "tempo1234"})
+        assert resp.status_code == 200
+        token = resp.json()["token"]
+        tc.headers.update({"Authorization": f"Bearer {token}"})
+        yield tc
+
+
+def test_extract_json_payload_variants():
+    assert extract_json_payload('{"a": 1}') == {"a": 1}
+    fenced = '好的，以下是计划：\n```json\n{"title": "测试", "tasks": []}\n```'
+    assert extract_json_payload(fenced)["title"] == "测试"
+
+
+def test_notion_date_property_for_calendar():
+    dt_prop = format_notion_date_property("2026-12-02", "09:30", "11:00", "Asia/Shanghai")
+    assert dt_prop == {
+        "start": "2026-12-02T09:30:00+08:00",
+        "end": "2026-12-02T11:00:00+08:00",
+    }
+    day_only = format_notion_date_property("2026-12-02")
+    assert day_only == {"start": "2026-12-02"}
+
+
+def test_validate_and_fix_schedule_protects_p0_and_locked():
+    locked = [
+        {"id": "l1", "title": "固定周会", "priority": "P0", "start_time": "14:00", "end_time": "15:00", "duration_minutes": 60, "is_locked": 1}
+    ]
+    # Woke up late: window is 11:00 - 16:00 (with lunch 12:00-13:30 and locked meeting 14:00-15:00 -> only 2h non-lunch)
+    movable = [
+        {"id": "t1", "title": "P0 核心架构评审", "priority": "P0", "start_time": "09:00", "end_time": "10:30", "duration_minutes": 90},
+        {"id": "t2", "title": "P1 写周报", "priority": "P1", "start_time": "11:00", "end_time": "12:00", "duration_minutes": 60},
+        {"id": "t3", "title": "P2 整理收藏夹", "priority": "P2", "start_time": "15:00", "end_time": "16:30", "duration_minutes": 90},
+    ]
+    kept, overflow, warnings = validate_and_fix_schedule(
+        kept_tasks=movable,
+        locked_tasks=locked,
+        window_start="11:00",
+        window_end="16:00",
+        lunch_start="12:00",
+        lunch_end="13:30",
+        target_date="2026-12-02",
+    )
+    kept_ids = {t["id"] for t in kept}
+    assert "l1" in kept_ids
+    assert "t1" in kept_ids  # P0 must survive
+    assert any(t["id"] == "t3" for t in overflow)  # P2 overflows cleanly
+    # Verify locked event kept its exact slot
+    locked_after = next(t for t in kept if t["id"] == "l1")
+    assert locked_after["start_time"] == "14:00" and locked_after["end_time"] == "15:00"
+
+
+def test_provider_hot_swap_and_routing(client: TestClient):
+    r1 = client.post(
+        "/api/providers",
+        json={
+            "name": "主力 Claude",
+            "provider_type": "anthropic",
+            "model_name": "claude-sonnet-4-20250514",
+            "api_key": "sk-ant-secret-1234567890",
+            "is_default": True,
+        },
+    )
+    assert r1.status_code == 200
+    p1 = r1.json()["provider"]
+    assert p1["is_default"] is True
+    assert p1["has_api_key"] is True
+    assert "123456" not in p1["api_key_masked"]
+
+    r2 = client.post(
+        "/api/providers",
+        json={
+            "name": "快速 DeepSeek",
+            "provider_type": "deepseek",
+            "model_name": "deepseek-chat",
+            "api_key": "sk-ds-9999999999",
+            "is_default": False,
+        },
+    )
+    assert r2.status_code == 200
+    p2 = r2.json()["provider"]
+
+    # Configure role-based model routing
+    rt = client.put(
+        "/api/providers/routing/config",
+        json={
+            "default_provider_id": p1["id"],
+            "planning_provider_id": p1["id"],
+            "reschedule_provider_id": p2["id"],
+        },
+    )
+    assert rt.status_code == 200
+
+    from backend.services.llm_router import llm_router
+
+    assert llm_router.resolve_provider("planning")["id"] == p1["id"]
+    assert llm_router.resolve_provider("reschedule")["id"] == p2["id"]
+
+
+def test_end_to_end_draft_comment_revise_approve_and_reschedule(client: TestClient):
+    # 1. Mock LLM replies for draft generation, revision, reschedule, and review
+    v1_payload = {
+        "title": "2026-12-02 每日执行草案",
+        "summary": "聚焦核心方案并留足缓冲",
+        "markdown": "# 明日计划 v1\n- P0 完成需求文档\n- P2 整理资料",
+        "goals": [{"title": "12月交付 SOP 1.0", "description": "完成上线", "level": "month", "period_key": "2026-12"}],
+        "tasks": [
+            {
+                "title": "完成核心需求文档",
+                "priority": "P0",
+                "scheduled_date": "2026-12-02",
+                "start_time": "09:30",
+                "end_time": "11:30",
+                "duration_minutes": 120,
+                "goal_title": "12月交付 SOP 1.0",
+            },
+            {
+                "title": "整理参考资料",
+                "priority": "P2",
+                "scheduled_date": "2026-12-02",
+                "start_time": "14:00",
+                "end_time": "15:30",
+                "duration_minutes": 90,
+            },
+        ],
+    }
+
+    v2_payload = {
+        "title": "2026-12-02 每日执行草案",
+        "summary": "已按评论将核心文档提前到 09:00 并压缩资料整理时间",
+        "diff_notes": "1. 按你的评论将核心文档调整为 09:00-11:00\n2. 资料整理压缩至 45 分钟",
+        "markdown": "# 明日计划 v2\n- P0 完成需求文档 (09:00-11:00)\n- P2 整理资料 (14:00-14:45)",
+        "goals": v1_payload["goals"],
+        "tasks": [
+            {
+                "title": "完成核心需求文档",
+                "priority": "P0",
+                "scheduled_date": "2026-12-02",
+                "start_time": "09:00",
+                "end_time": "11:00",
+                "duration_minutes": 120,
+                "goal_title": "12月交付 SOP 1.0",
+            },
+            {
+                "title": "整理参考资料",
+                "priority": "P2",
+                "scheduled_date": "2026-12-02",
+                "start_time": "14:00",
+                "end_time": "14:45",
+                "duration_minutes": 45,
+            },
+        ],
+    }
+
+    mock_chat = AsyncMock(
+        side_effect=[
+            LLMResponse(json.dumps(v1_payload, ensure_ascii=False), "openai/gpt-4o", "Test", "openai", 100, {}),
+            LLMResponse(json.dumps(v2_payload, ensure_ascii=False), "openai/gpt-4o", "Test", "openai", 100, {}),
+        ]
+    )
+
+    with patch("backend.services.llm_router.llm_router.chat", mock_chat):
+        # Generate v1
+        gen_res = client.post("/api/drafts/generate", json={"level": "day", "period_key": "2026-12-02"})
+        assert gen_res.status_code == 200
+        draft_id = gen_res.json()["draft"]["id"]
+        assert gen_res.json()["draft"]["current_version"] == 1
+
+        # Revise with user comment -> v2
+        rev_res = client.post(
+            f"/api/drafts/{draft_id}/revise",
+            json={"comment": "把核心需求文档提前到 9 点，资料整理压缩到 45 分钟"},
+        )
+        assert rev_res.status_code == 200
+        revised = rev_res.json()["draft"]
+        assert revised["current_version"] == 2
+        assert revised["comments"][0]["resolved"] is True
+        assert "09:00-11:00" in revised["latest_version"]["diff_notes"]
+
+        # Approve & materialize
+        app_res = client.post(f"/api/drafts/{draft_id}/approve")
+        assert app_res.status_code == 200
+        assert len(app_res.json()["created_goals"]) == 1
+        assert len(app_res.json()["created_tasks"]) == 2
+
+    # Verify tasks materialized
+    tasks = client.get("/api/tasks?scheduled_date=2026-12-02").json()["tasks"]
+    assert len(tasks) == 2
+    p0_task = next(t for t in tasks if t["priority"] == "P0")
+    p2_task = next(t for t in tasks if t["priority"] == "P2")
+
+    # 2. Simulate waking up late -> dynamic reschedule
+    resched_llm_json = {
+        "rationale": "起晚 2 小时，将 P0 移至 11:00-13:00 确保完成，P2 顺延至次日。",
+        "kept_tasks": [
+            {
+                "id": p0_task["id"],
+                "title": p0_task["title"],
+                "priority": "P0",
+                "start_time": "11:00",
+                "end_time": "13:00",
+                "duration_minutes": 120,
+                "note": "优先保障 P0",
+            }
+        ],
+        "deferred_tasks": [
+            {
+                "id": p2_task["id"],
+                "title": p2_task["title"],
+                "priority": "P2",
+                "defer_to_date": "2026-12-03",
+                "defer_reason": "今早起晚压缩时间",
+            }
+        ],
+    }
+
+    with patch(
+        "backend.services.llm_router.llm_router.chat",
+        AsyncMock(return_value=LLMResponse(json.dumps(resched_llm_json, ensure_ascii=False), "deepseek/deepseek-chat", "DS", "deepseek", 80, {})),
+    ):
+        prop_res = client.post(
+            "/api/reschedule/propose",
+            json={"situation": "今早起晚 2 小时", "target_date": "2026-12-02", "new_start_time": "11:00"},
+        )
+        assert prop_res.status_code == 200
+        proposal = prop_res.json()["proposal"]
+        assert len(proposal["after_tasks"]) == 1
+        assert len(proposal["deferred_tasks"]) == 1
+
+        apply_res = client.post(
+            "/api/reschedule/apply",
+            json={"after_tasks": proposal["after_tasks"], "deferred_tasks": proposal["deferred_tasks"]},
+        )
+        assert apply_res.status_code == 200
+        assert apply_res.json()["updated_count"] == 2
+
+    # Mark P0 done and check Dashboard KPIs
+    client.patch(f"/api/tasks/{p0_task['id']}", json={"status": "done"})
+    dash = client.get("/api/dashboard?level=month&period_key=2026-12").json()["metrics"]
+    assert dash["p0_rate"] == 100.0
+    assert dash["completed_tasks"] == 1
+    assert dash["deferred_tasks"] == 1
+
+    # Verify static PWA endpoints
+    assert client.get("/").status_code == 200
+    assert client.get("/manifest.json").status_code == 200
+    assert client.get("/sw.js").status_code == 200
+
+
+def test_review_generation_and_scheduler_hot_reload(client: TestClient):
+    with patch(
+        "backend.services.llm_router.llm_router.chat",
+        AsyncMock(return_value=LLMResponse("## 本周复盘\n| 指标 | 数值 |\n|---|---|\n| P0 达成率 | 100% |", "gemini/gemini-2.5-pro", "Gem", "gemini", 95, {})),
+    ):
+        rev = client.post("/api/reviews/generate", json={"level": "week", "period_key": "2026-W49"})
+        assert rev.status_code == 200
+        review_obj = rev.json()["review"]
+        assert "本周复盘" in review_obj["markdown_content"]
+
+    # Delete generated review report
+    del_res = client.delete(f"/api/reviews/{review_obj['id']}")
+    assert del_res.status_code == 200
+    remaining = client.get("/api/reviews").json()["reviews"]
+    assert all(r["id"] != review_obj["id"] for r in remaining)
+
+    # Hot-reload both planning & automated review schedule rules
+    upd = client.put(
+        "/api/settings",
+        json={
+            "schedule_rules": {
+                "daily": {"enabled": True, "hour": 22, "minute": 15},
+                "weekly": {"enabled": True, "day_of_week": "sun", "hour": 20, "minute": 30},
+                "monthly": {"enabled": True, "day": 25, "hour": 20, "minute": 0},
+                "yearly": {"enabled": True, "month": 12, "day": 1, "hour": 10, "minute": 0},
+            },
+            "review_schedule_rules": {
+                "week": {"enabled": True, "day_of_week": "sun", "hour": 21, "minute": 30},
+                "month": {"enabled": True, "day": 28, "hour": 21, "minute": 0},
+                "year": {"enabled": True, "month": 12, "day": 28, "hour": 18, "minute": 0},
+            },
+        },
+    )
+    assert upd.status_code == 200
+    jobs = upd.json()["scheduler_jobs"]
+    job_ids = {j["id"] for j in jobs}
+    assert {
+        "sop_daily_plan",
+        "sop_weekly_plan",
+        "sop_monthly_plan",
+        "sop_yearly_plan",
+        "sop_review_week",
+        "sop_review_month",
+        "sop_review_year",
+        "sop_task_reminders",
+        "sop_db_backup_tick",
+        "sop_trash_purge_daily",
+    } == job_ids
+
+
+def test_unauthorized_access_blocked():
+    with TestClient(app) as anon:
+        assert anon.get("/api/providers").status_code == 401
+        assert anon.get("/api/health").status_code == 200
+
+
+def test_llm_router_auto_fallback_on_503(client: TestClient):
+    import asyncio
+    from backend.services.llm_router import TransientLLMError, llm_router
+
+    client.post(
+        "/api/providers",
+        json={
+            "name": "主 Gemini",
+            "provider_type": "gemini",
+            "model_name": "gemini-flash-latest",
+            "api_key": "fake-gem-key",
+            "is_default": True,
+        },
+    )
+    client.post(
+        "/api/providers",
+        json={
+            "name": "备 DeepSeek",
+            "provider_type": "deepseek",
+            "model_name": "deepseek-chat",
+            "api_key": "fake-ds-key",
+            "is_default": False,
+        },
+    )
+
+    async def fake_invoke(provider, messages, temperature, expect_json, timeout, max_retries):
+        if provider["provider_type"] == "gemini":
+            raise TransientLLMError("503 UNAVAILABLE")
+        return LLMResponse("备用成功", "deepseek/deepseek-chat", provider["name"], "deepseek", 50, {})
+
+    with patch.object(llm_router, "_invoke_provider", side_effect=fake_invoke):
+        res = asyncio.run(llm_router.chat([{"role": "user", "content": "hi"}]))
+        assert res.provider_type == "deepseek"
+        assert res.content == "备用成功"
+
+
+def test_okr_weight_normalization_and_rollup():
+    from backend.services.sop_engine import compute_objective_progress, normalize_kr_weights
+
+    # Odd raw weights normalize to exactly 100
+    norm = normalize_kr_weights([{"title": "A", "weight": 30}, {"title": "B", "weight": 30}, {"title": "C", "weight": 30}])
+    assert sum(k["weight"] for k in norm) == 100
+
+    # Zero weights split evenly to 100
+    even = normalize_kr_weights([{"title": "A", "weight": 0}, {"title": "B", "weight": 0}, {"title": "C", "weight": 0}])
+    assert sum(k["weight"] for k in even) == 100
+
+    # Weighted progress rollup: 60%*50 + 40%*100 = 70
+    assert compute_objective_progress([{"weight": 60, "progress": 50}, {"weight": 40, "progress": 100}]) == 70
+
+
+def test_okr_ai_extract_and_secondary_adjustment_flow(client: TestClient):
+    extracted_json = {
+        "objective_title": "12月体能与个人效率双提升",
+        "rationale": "体能减脂为主要健康目标占 60%，SOP 复盘习惯占 40%",
+        "key_results": [
+            {
+                "title": "体能减脂达标",
+                "metric_name": "体重下降",
+                "criteria": "体重从 75kg 降至 71kg，且每周力量/跑步 ≥ 4 次",
+                "target_value": 4,
+                "current_value": 0,
+                "unit": "kg",
+                "weight": 55,
+            },
+            {
+                "title": "建立周复盘习惯",
+                "metric_name": "周复盘次数",
+                "criteria": "12 月完整完成 4 次周复盘且 P0 达成率 ≥ 85%",
+                "target_value": 4,
+                "current_value": 0,
+                "unit": "次",
+                "weight": 35,
+            },
+        ],
+    }
+
+    with patch(
+        "backend.services.llm_router.llm_router.chat",
+        AsyncMock(return_value=LLMResponse(json.dumps(extracted_json, ensure_ascii=False), "gemini/gemini-3.8-flash", "Gem", "gemini", 120, {})),
+    ):
+        ext = client.post(
+            "/api/goals/extract-krs",
+            json={"raw_text": "下个月减重到 71kg 并坚持 4 次周复盘", "level": "month", "period_key": "2026-12"},
+        )
+        assert ext.status_code == 200
+        body = ext.json()
+        assert body["objective_title"] == "12月体能与个人效率双提升"
+        assert body["weight_total"] == 100  # 55+35=90 auto-normalized to 100!
+        assert len(body["key_results"]) == 2
+
+    # User secondarily adjusts weights to 60 / 40 and saves OKR
+    krs_adjusted = body["key_results"]
+    krs_adjusted[0]["weight"] = 60
+    krs_adjusted[1]["weight"] = 40
+    create_res = client.post(
+        "/api/goals",
+        json={
+            "title": body["objective_title"],
+            "description": "下个月减重到 71kg 并坚持 4 次周复盘",
+            "level": "month",
+            "period_key": "2026-12",
+            "key_results": krs_adjusted,
+        },
+    )
+    assert create_res.status_code == 200
+    goal = create_res.json()["goal"]
+    assert goal["weight_total"] == 100
+    assert len(goal["key_results"]) == 2
+
+    # Manual progress edits must be rejected (400) — progress is written back by period reviews only
+    kr1_id = goal["key_results"][0]["id"]
+    kr2_id = goal["key_results"][1]["id"]
+    assert client.patch(f"/api/goals/{goal['id']}/krs/{kr1_id}", json={"progress": 50}).status_code == 400
+    assert client.patch(f"/api/goals/{goal['id']}", json={"progress": 80}).status_code == 400
+
+    # Review report evaluates progress and writes back KR1=50% & KR2=100% => Objective rolls up to 70%
+    review_json = {
+        "markdown": "## 12月复盘总结\n- 体能与周复盘稳步推进",
+        "kr_updates": [
+            {"kr_id": kr1_id, "new_current_value": 2, "new_progress": 50, "evidence": "体重已下降 2kg"},
+            {"kr_id": kr2_id, "new_current_value": 4, "new_progress": 100, "evidence": "4 次周复盘全部完成"},
+        ],
+        "goal_updates": [],
+    }
+    with patch(
+        "backend.services.llm_router.llm_router.chat",
+        AsyncMock(return_value=LLMResponse(json.dumps(review_json, ensure_ascii=False), "gemini/gemini-3.8-flash", "Gem", "gemini", 90, {})),
+    ):
+        rev_res = client.post("/api/reviews/generate", json={"level": "month", "period_key": "2026-12"})
+        assert rev_res.status_code == 200
+        review = rev_res.json()["review"]
+        assert len(review["okr_writebacks"]) == 2
+        assert "OKR 进度自动回写记录" in review["markdown_content"]
+
+    goals_after = client.get("/api/goals?level=month").json()["goals"]
+    updated_goal = next(g for g in goals_after if g["id"] == goal["id"])
+    assert updated_goal["progress"] == 70
+    assert updated_goal["key_results"][0]["progress"] == 50
+    assert updated_goal["key_results"][1]["progress"] == 100
+
+
+def test_okr_async_draft_extraction_updates_data_then_notifies(client: TestClient):
+    import time
+
+    extracted_json = {
+        "objective_title": "12月专注输出与体能养成",
+        "rationale": "深度产出占 60%，运动习惯占 40%",
+        "key_results": [
+            {
+                "title": "每周输出 2 篇高质量复盘",
+                "metric_name": "复盘篇数",
+                "criteria": "12 月累计发布 8 篇结构化复盘",
+                "target_value": 8,
+                "current_value": 0,
+                "unit": "篇",
+                "weight": 60,
+            },
+            {
+                "title": "坚持规律有氧运动",
+                "metric_name": "运动次数",
+                "criteria": "每周跑步至少 3 次，每次 ≥ 30 分钟",
+                "target_value": 12,
+                "current_value": 0,
+                "unit": "次",
+                "weight": 40,
+            },
+        ],
+    }
+
+    with patch(
+        "backend.services.llm_router.llm_router.chat",
+        AsyncMock(return_value=LLMResponse(json.dumps(extracted_json, ensure_ascii=False), "gemini/gemini-3.8-flash", "Gem", "gemini", 60, {})),
+    ):
+        res = client.post(
+            "/api/goals/extract-krs-async",
+            json={"raw_text": "12月想多写复盘，每周跑3次步", "level": "month", "period_key": "2026-12"},
+        )
+        assert res.status_code == 200
+        created = res.json()["goal"]
+        assert created["is_draft"] == 1
+        assert created["extraction_status"] in ("pending", "running", "done")
+
+        # Poll briefly until background task completes
+        job = None
+        for _ in range(20):
+            jobs_res = client.get("/api/goals/extraction-jobs").json()
+            job = next((j for j in jobs_res["jobs"] if j["id"] == created["id"]), None)
+            if job and job["extraction_status"] == "done":
+                break
+            time.sleep(0.05)
+
+        assert job is not None
+        assert job["extraction_status"] == "done"
+        assert job["extraction_progress"] == 100
+        assert job["title"] == "12月专注输出与体能养成"
+        assert len(job["key_results"]) == 2
+        assert job["weight_total"] == 100
+
+    # Verify notification was pushed after OKR update
+    notifs = client.get("/api/notifications").json()["notifications"]
+    assert any("OKR 提炼完成" in n["title"] for n in notifs)
+
+    # Publish draft to formal OKR
+    pub = client.post(f"/api/goals/{created['id']}/publish")
+    assert pub.status_code == 200
+    assert pub.json()["goal"]["is_draft"] == 0
+
+
+def test_async_draft_generation_summarizes_okrs_and_revises(client: TestClient):
+    import time
+
+    # Seed a Month OKR with KR progress
+    g_res = client.post(
+        "/api/goals",
+        json={
+            "title": "12月体能与核心产出",
+            "level": "month",
+            "period_key": "2026-12",
+            "key_results": [
+                {"title": "完成 4 篇深度复盘", "metric_name": "复盘篇数", "criteria": "每周末 1 篇", "target_value": 4, "current_value": 1, "unit": "篇", "weight": 60, "progress": 25},
+                {"title": "规律运动 12 次", "metric_name": "运动次数", "criteria": "每周 3 次", "target_value": 12, "current_value": 3, "unit": "次", "weight": 40, "progress": 25},
+            ],
+        },
+    )
+    assert g_res.status_code == 200
+
+    v1_json = {
+        "title": "2026-12-03 每日执行计划草案",
+        "summary": "基于 2026-12 月度 OKR 当前 25% 进度，今日重点补齐 KR1 深度复盘",
+        "markdown": "## 一、关联 OKR 与当前进度盘点\n- 12月体能与核心产出（25%）\n## 二、今日排期\n- P0 写第 2 篇深度复盘",
+        "goals": [],
+        "tasks": [
+            {"title": "撰写第 2 篇深度复盘", "priority": "P0", "scheduled_date": "2026-12-03", "start_time": "09:30", "end_time": "11:00", "duration_minutes": 90}
+        ],
+    }
+    v2_json = {
+        "title": "2026-12-03 每日执行计划草案",
+        "summary": "已按建议改为下午写作并增加晚间跑步",
+        "diff_notes": "按用户评论将复盘移至 14:30，并新增 19:30 跑步任务",
+        "markdown": "## 一、关联 OKR 与当前进度盘点\n- 已按你的建议调整时段",
+        "goals": [],
+        "tasks": [
+            {"title": "撰写第 2 篇深度复盘", "priority": "P0", "scheduled_date": "2026-12-03", "start_time": "14:30", "end_time": "16:00", "duration_minutes": 90},
+            {"title": "晚间跑步 30 分钟", "priority": "P1", "scheduled_date": "2026-12-03", "start_time": "19:30", "end_time": "20:00", "duration_minutes": 30},
+        ],
+    }
+
+    captured_prompts = []
+
+    async def fake_chat(messages, **kwargs):
+        captured_prompts.append(messages[-1]["content"])
+        payload = v1_json if len(captured_prompts) == 1 else v2_json
+        return LLMResponse(json.dumps(payload, ensure_ascii=False), "gemini/gemini-3.8-flash", "Gem", "gemini", 50, {})
+
+    with patch("backend.services.llm_router.llm_router.chat", side_effect=fake_chat):
+        # 1. Start async draft generation
+        gen = client.post(
+            "/api/drafts/generate-async",
+            json={"level": "day", "period_key": "2026-12-03", "user_focus": "优先推进深度复盘"},
+        )
+        assert gen.status_code == 200
+        draft_id = gen.json()["draft"]["id"]
+
+        detail = None
+        for _ in range(25):
+            detail = client.get(f"/api/drafts/{draft_id}").json()["draft"]
+            if detail["gen_status"] == "done":
+                break
+            time.sleep(0.05)
+
+        assert detail["gen_status"] == "done"
+        assert detail["current_version"] == 1
+        assert "12月体能与核心产出" in captured_prompts[0]  # Verified OKR context injected!
+
+        # 2. Async revision from user comment
+        rev = client.post(
+            f"/api/drafts/{draft_id}/revise-async",
+            json={"comment": "上午有事，把写作移到下午并加一个晚间跑步"},
+        )
+        assert rev.status_code == 200
+
+        revised = None
+        for _ in range(25):
+            revised = client.get(f"/api/drafts/{draft_id}").json()["draft"]
+            if revised["gen_status"] == "done" and revised["current_version"] == 2:
+                break
+            time.sleep(0.05)
+
+        assert revised["current_version"] == 2
+        assert revised["gen_status"] == "done"
+        assert len(revised["latest_version"]["structured"]["tasks"]) == 2
+
+    # 3. Adopt / Approve draft
+    app_res = client.post(f"/api/drafts/{draft_id}/approve")
+    assert app_res.status_code == 200
+    assert len(app_res.json()["created_tasks"]) == 2
+
+
+def test_notion_markdown_table_to_native_blocks():
+    from backend.services.notion_sync import _chunk_text_blocks
+
+    md = (
+        "## 核心指标表\n"
+        "| 指标 | 当前值 | 目标值 |\n"
+        "| --- | ---: | :---: |\n"
+        "| **P0 达成率** | 90% | 100% |\n"
+        "| 延期任务数 | 1 | 0 |\n"
+        "\n"
+        "- 结论：核心任务按时闭环\n"
+    )
+    blocks = _chunk_text_blocks(md)
+    block_types = [b["type"] for b in blocks]
+    assert "heading_2" in block_types
+    assert "table" in block_types
+    assert "bulleted_list_item" in block_types
+
+    table_block = next(b for b in blocks if b["type"] == "table")
+    assert table_block["table"]["table_width"] == 3
+    assert table_block["table"]["has_column_header"] is True
+    rows = table_block["table"]["children"]
+    assert len(rows) == 3  # header + 2 data rows
+    assert all(r["type"] == "table_row" for r in rows)
+    assert len(rows[0]["table_row"]["cells"]) == 3
+    # Verify bold inline formatting preserved in first data row cell
+    first_data_cell = rows[1]["table_row"]["cells"][0]
+    assert any(seg.get("annotations", {}).get("bold") for seg in first_data_cell)
+
+
+def test_decompose_monthly_okr_to_weekly_okr_async(client: TestClient):
+    import time
+
+    # Create a published Monthly OKR first
+    m_res = client.post(
+        "/api/goals",
+        json={
+            "title": "12月完成 Clotho 2.0 架构与发布",
+            "level": "month",
+            "period_key": "2026-12",
+            "key_results": [
+                {
+                    "title": "完成后端 4 个核心模块重构",
+                    "metric_name": "模块数",
+                    "criteria": "4 个模块全部通过集成测试",
+                    "target_value": 4,
+                    "current_value": 1,
+                    "unit": "个",
+                    "weight": 60,
+                },
+                {
+                    "title": "完成 10 次用户可用性迭代",
+                    "metric_name": "迭代数",
+                    "criteria": "解决全部 P0/P1 体验问题",
+                    "target_value": 10,
+                    "current_value": 2,
+                    "unit": "次",
+                    "weight": 40,
+                },
+            ],
+        },
+    )
+    assert m_res.status_code == 200
+    month_goal = m_res.json()["goal"]
+
+    weekly_json = {
+        "objective_title": "W49：推进后端核心模块 2/4 与复盘体验升级",
+        "rationale": "聚焦月度 KR1 剩余 3 个模块中的第 2 个，同步完成 3 项关键体验迭代",
+        "key_results": [
+            {
+                "title": "完成复盘与定时调度模块并全量过测",
+                "metric_name": "模块完成度",
+                "criteria": "pytest 新增用例 100% 通过",
+                "target_value": 1,
+                "current_value": 0,
+                "unit": "个",
+                "weight": 55,
+            },
+            {
+                "title": "交付 OKR 分组与周拆解 3 项体验改造",
+                "metric_name": "迭代项",
+                "criteria": "3 项前端改造合入并验收",
+                "target_value": 3,
+                "current_value": 0,
+                "unit": "项",
+                "weight": 35,
+            },
+        ],
+    }
+
+    captured_prompt = []
+
+    async def fake_chat(messages, **kwargs):
+        captured_prompt.append(messages[-1]["content"])
+        return LLMResponse(json.dumps(weekly_json, ensure_ascii=False), "gemini/gemini-3.8-flash", "Gem", "gemini", 70, {})
+
+    with patch("backend.services.llm_router.llm_router.chat", side_effect=fake_chat):
+        dec = client.post(
+            f"/api/goals/{month_goal['id']}/decompose-weekly-async",
+            json={"week_period_key": "2026-W49", "focus_hint": "先攻克复盘与 OKR 分组"},
+        )
+        assert dec.status_code == 200
+        draft_week = dec.json()["goal"]
+        assert draft_week["level"] == "week"
+        assert draft_week["period_key"] == "2026-W49"
+        assert draft_week["parent_id"] == month_goal["id"]
+        assert draft_week["is_draft"] == 1
+
+        job = None
+        for _ in range(25):
+            jobs_res = client.get("/api/goals/extraction-jobs").json()
+            job = next((j for j in jobs_res["jobs"] if j["id"] == draft_week["id"]), None)
+            if job and job["extraction_status"] == "done":
+                break
+            time.sleep(0.05)
+
+        assert job is not None
+        assert job["extraction_status"] == "done"
+        assert job["title"] == "W49：推进后端核心模块 2/4 与复盘体验升级"
+        assert job["weight_total"] == 100  # 55 + 35 normalized to 100
+        assert len(job["key_results"]) == 2
+        assert "12月完成 Clotho 2.0 架构与发布" in captured_prompt[0]
+
+    notifs = client.get("/api/notifications").json()["notifications"]
+    assert any("周度 OKR 拆解完成" in n["title"] for n in notifs)
+
+
+def test_manual_task_time_edit_and_notion_sync(client: TestClient):
+    from backend.database import db
+    from backend.services.notion_sync import notion_sync
+
+    # 1. Create a task
+    create_res = client.post(
+        "/api/tasks",
+        json={
+            "title": "架构评审会议",
+            "priority": "P0",
+            "scheduled_date": "2026-12-02",
+            "start_time": "10:00",
+            "end_time": "11:00",
+            "duration_minutes": 60,
+        },
+    )
+    assert create_res.status_code == 200
+    task_id = create_res.json()["task"]["id"]
+
+    # 2. Invalid time range (end <= start) must be rejected with 400
+    bad = client.patch(
+        f"/api/tasks/{task_id}",
+        json={"start_time": "15:00", "end_time": "14:30"},
+    )
+    assert bad.status_code == 400
+
+    # 3. Enable Notion (auto_sync=False) and verify explicit sync_notion=True syncs & returns updated notion_page_id
+    notion_sync.save_config(
+        {
+            "enabled": True,
+            "auto_sync": False,
+            "token": "secret_fake_token",
+            "tasks_db_id": "fake_tasks_db",
+        }
+    )
+
+    async def fake_sync_task(tid: str):
+        with db.session() as conn:
+            conn.execute("UPDATE tasks SET notion_page_id = ? WHERE id = ?", ("notion-page-999", tid))
+        return "notion-page-999"
+
+    with patch.object(notion_sync, "sync_task", side_effect=fake_sync_task) as mock_sync:
+        upd = client.patch(
+            f"/api/tasks/{task_id}",
+            json={
+                "scheduled_date": "2026-12-03",
+                "start_time": "14:00",
+                "end_time": "15:30",
+                "sync_notion": True,
+            },
+        )
+        assert upd.status_code == 200
+        body = upd.json()
+        assert body["notion_synced"] is True
+        assert body["notion_warning"] is None
+        assert body["task"]["scheduled_date"] == "2026-12-03"
+        assert body["task"]["start_time"] == "14:00"
+        assert body["task"]["end_time"] == "15:30"
+        assert body["task"]["duration_minutes"] == 90  # auto-recomputed from 14:00-15:30
+        assert body["task"]["notion_page_id"] == "notion-page-999"
+        mock_sync.assert_called_once_with(task_id)
+
+    # 4. If Notion sync fails, local time change is still saved and notion_warning is surfaced
+    with patch.object(notion_sync, "sync_task", side_effect=RuntimeError("Notion 401 unauthorized")):
+        upd2 = client.patch(
+            f"/api/tasks/{task_id}",
+            json={"start_time": "16:00", "end_time": "17:00", "sync_notion": True},
+        )
+        assert upd2.status_code == 200
+        body2 = upd2.json()
+        assert body2["notion_synced"] is False
+        assert "Notion 401 unauthorized" in body2["notion_warning"]
+        assert body2["task"]["start_time"] == "16:00"
+        assert body2["task"]["end_time"] == "17:00"
+        assert body2["task"]["duration_minutes"] == 60
+
+
+def test_draft_parent_context_due_date_only_and_approved_lock(client: TestClient):
+    # 1. Seed a Week plan draft for 2026-W49 (2026-11-30 ~ 2026-12-06) and verify week tasks strip exact clock times
+    week_v1 = {
+        "title": "2026-W49 周计划草案",
+        "summary": "本周核心交付 API 改造与 Notion Calendar 描述属性",
+        "markdown": "## 本周目标\n- 周五前完成 API 改造",
+        "goals": [],
+        "tasks": [
+            {
+                "title": "交付 API 改造",
+                "description": "完成全部接口回归",
+                "priority": "P0",
+                "due_date": "2026-12-04",
+                "start_time": "09:30",  # LLM mistakenly returned clock time -> must be stripped!
+                "end_time": "11:00",
+            }
+        ],
+    }
+    with patch(
+        "backend.services.llm_router.llm_router.chat",
+        AsyncMock(return_value=LLMResponse(json.dumps(week_v1, ensure_ascii=False), "gemini/gemini-4-hydrogen", "主力", "gemini", 40, {})),
+    ):
+        w_res = client.post("/api/drafts/generate", json={"level": "week", "period_key": "2026-W49"})
+        assert w_res.status_code == 200
+        w_draft = w_res.json()["draft"]
+        w_task = w_draft["latest_version"]["structured"]["tasks"][0]
+        assert w_task["due_date"] == "2026-12-04"
+        assert w_task["scheduled_date"] == "2026-12-04"
+        assert w_task["start_time"] == ""
+        assert w_task["end_time"] == ""
+
+    # Approve week draft -> comments & revisions must now be rejected (400)
+    app_res = client.post(f"/api/drafts/{w_draft['id']}/approve")
+    assert app_res.status_code == 200
+    assert client.post(f"/api/drafts/{w_draft['id']}/comments", json={"content": "采纳后再改"}).status_code == 400
+    assert client.post(f"/api/drafts/{w_draft['id']}/revise", json={"comment": "采纳后修订"}).status_code == 400
+    assert client.post(f"/api/drafts/{w_draft['id']}/revise-async", json={"comment": "采纳后异步修订"}).status_code == 400
+    assert client.post(f"/api/drafts/{w_draft['id']}/approve").status_code == 400
+
+    # 2. Seed an elapsed task earlier in 2026-W49 (2026-12-01 done) and verify 2026-12-03 day plan receives parent_plan + elapsed_progress
+    t_res = client.post(
+        "/api/tasks",
+        json={"title": "周一调研完成", "priority": "P0", "scheduled_date": "2026-12-01", "start_time": "09:00", "end_time": "10:00"},
+    )
+    client.patch(f"/api/tasks/{t_res.json()['task']['id']}", json={"status": "done"})
+
+    captured = []
+    day_v1 = {
+        "title": "2026-12-03 日计划",
+        "summary": "承接 W49 周计划",
+        "markdown": "## 今日排期\n- P0 交付 API 改造",
+        "goals": [],
+        "tasks": [{"title": "交付 API 改造", "priority": "P0", "scheduled_date": "2026-12-03", "start_time": "09:30", "end_time": "11:30"}],
+    }
+
+    async def capture_chat(messages, **kwargs):
+        captured.append((messages[-1]["content"], kwargs))
+        return LLMResponse(json.dumps(day_v1, ensure_ascii=False), "gemini/gemini-4-hydrogen", "主力", "gemini", 40, {})
+
+    with patch("backend.services.llm_router.llm_router.chat", side_effect=capture_chat):
+        d_res = client.post("/api/drafts/generate", json={"level": "day", "period_key": "2026-12-03"})
+        assert d_res.status_code == 200
+        assert "2026-W49 周计划草案" in captured[0][0]
+        assert "周一调研完成" in captured[0][0]
+        # By default allow_fallback must be False so system-specified model is strictly respected
+        assert captured[0][1].get("allow_fallback") is False
+
+
+def test_notion_sync_task_description_property_and_auto_migration(client: TestClient):
+    import asyncio
+    from backend.services.notion_sync import NotionSyncError, notion_sync
+
+    t_res = client.post(
+        "/api/tasks",
+        json={
+            "title": "产品设计评审",
+            "description": "核对 Notion Calendar 描述字段展示效果",
+            "priority": "P0",
+            "scheduled_date": "2026-12-03",
+            "start_time": "14:00",
+            "end_time": "15:00",
+        },
+    )
+    tid = t_res.json()["task"]["id"]
+    notion_sync.save_config(
+        {"enabled": True, "auto_sync": True, "token": "secret_tok", "tasks_db_id": "db_tasks_123"}
+    )
+
+    calls = []
+
+    async def fake_request(method, path, token, payload=None):
+        calls.append((method, path, payload))
+        # Simulate legacy Notion DB missing `Description` property on first write
+        if method == "POST" and path == "/pages" and len(calls) == 1:
+            raise NotionSyncError("Notion API 错误 [400]: Description is not a property that exists.")
+        if method == "PATCH" and path == "/databases/db_tasks_123":
+            return {"id": "db_tasks_123"}
+        return {"id": "notion_page_desc_1"}
+
+    with patch.object(notion_sync, "_request", side_effect=fake_request):
+        page_id = asyncio.run(notion_sync.sync_task(tid))
+        assert page_id == "notion_page_desc_1"
+
+    # Verify auto-migration PATCH /databases/... happened and retry POST /pages sent Description rich_text property
+    assert calls[1][0] == "PATCH" and calls[1][1] == "/databases/db_tasks_123"
+    assert "Description" in calls[1][2]["properties"]
+    assert calls[2][0] == "POST" and calls[2][1] == "/pages"
+    desc_prop = calls[2][2]["properties"]["Description"]["rich_text"][0]["text"]["content"]
+    assert desc_prop == "核对 Notion Calendar 描述字段展示效果"
+
+
+def test_notion_deadlines_db_routing_and_week_plan_excluded_from_calendar(client: TestClient):
+    from backend.services.notion_sync import notion_sync
+
+    notion_sync.save_config(
+        {
+            "enabled": True,
+            "auto_sync": True,
+            "token": "secret_tok",
+            "parent_page_id": "parent_p1",
+            "goals_db_id": "db_goals_1",
+            "tasks_db_id": "db_tasks_cal",
+            "deadlines_db_id": "db_deadlines_ym",
+            "drafts_db_id": "db_drafts_1",
+        }
+    )
+
+    notion_calls = []
+
+    async def fake_request(method, path, token, payload=None):
+        notion_calls.append((method, path, payload))
+        return {"id": f"page_{len(notion_calls)}"}
+
+    # 1. Week draft approval -> must NOT create calendar tasks or touch db_tasks_cal
+    week_payload = {
+        "title": "2026-W50 周计划草案",
+        "summary": "周计划只作为日计划参考",
+        "markdown": "## 本周重点\n- 推进发布",
+        "goals": [],
+        "tasks": [{"title": "周度参考项", "priority": "P0", "due_date": "2026-12-13"}],
+    }
+    with patch(
+        "backend.services.llm_router.llm_router.chat",
+        AsyncMock(return_value=LLMResponse(json.dumps(week_payload, ensure_ascii=False), "gemini/gemini-4-hydrogen", "主力", "gemini", 30, {})),
+    ), patch.object(notion_sync, "_request", side_effect=fake_request):
+        w_gen = client.post("/api/drafts/generate", json={"level": "week", "period_key": "2026-W50"})
+        assert w_gen.status_code == 200
+        w_id = w_gen.json()["draft"]["id"]
+        w_app = client.post(f"/api/drafts/{w_id}/approve")
+        assert w_app.status_code == 200
+        assert w_app.json()["created_tasks"] == []
+
+    cal_writes = [c for c in notion_calls if c[1] == "/pages" and c[2].get("parent", {}).get("database_id") == "db_tasks_cal"]
+    assert len(cal_writes) == 0
+
+    # 2. Month draft approval -> DDL task routes to db_deadlines_ym (NOT db_tasks_cal!)
+    notion_calls.clear()
+    month_payload = {
+        "title": "2026-12 月计划草案",
+        "summary": "12月关键里程碑 DDL",
+        "markdown": "## 月度里程碑\n- 12/25 发布 2.0",
+        "goals": [],
+        "tasks": [{"title": "Clotho 2.0 正式发布", "description": "完成全量验收", "priority": "P0", "due_date": "2026-12-25"}],
+    }
+    with patch(
+        "backend.services.llm_router.llm_router.chat",
+        AsyncMock(return_value=LLMResponse(json.dumps(month_payload, ensure_ascii=False), "gemini/gemini-4-hydrogen", "主力", "gemini", 30, {})),
+    ), patch.object(notion_sync, "_request", side_effect=fake_request):
+        m_gen = client.post("/api/drafts/generate", json={"level": "month", "period_key": "2026-12"})
+        assert m_gen.status_code == 200
+        m_id = m_gen.json()["draft"]["id"]
+        m_app = client.post(f"/api/drafts/{m_id}/approve")
+        assert m_app.status_code == 200
+        assert len(m_app.json()["created_tasks"]) == 1
+        assert m_app.json()["created_tasks"][0]["plan_level"] == "month"
+
+    ddl_writes = [c for c in notion_calls if c[1] == "/pages" and c[2].get("parent", {}).get("database_id") == "db_deadlines_ym"]
+    cal_writes_m = [c for c in notion_calls if c[1] == "/pages" and c[2].get("parent", {}).get("database_id") == "db_tasks_cal"]
+    assert len(ddl_writes) == 1
+    assert len(cal_writes_m) == 0
+    assert ddl_writes[0][2]["properties"]["Deadline"]["date"]["start"] == "2026-12-25"
+    assert ddl_writes[0][2]["properties"]["Level"]["select"]["name"] == "month"
+
+
+def test_schedule_push_reminders_presets_recompute_and_dispatch(client: TestClient):
+    import asyncio
+    from datetime import datetime, timedelta
+    from backend.services.scheduler import sop_scheduler
+    from backend.services.sop_engine import get_local_now
+
+    # 1. Test preset calculations: 15m, 720m (half-day), 1440m (1d), 4320m (3d)
+    r1 = client.post(
+        "/api/tasks",
+        json={
+            "title": "项目周会",
+            "priority": "P0",
+            "scheduled_date": "2026-12-10",
+            "start_time": "14:00",
+            "end_time": "15:00",
+            "remind_before_minutes": 15,
+        },
+    )
+    assert r1.status_code == 200
+    t1 = r1.json()["task"]
+    assert t1["remind_at"] == "2026-12-10 13:45"
+
+    # Moving task start_time to 16:00 auto-recomputes remind_at -> 15:45
+    upd = client.patch(f"/api/tasks/{t1['id']}", json={"start_time": "16:00", "end_time": "17:00"})
+    assert upd.status_code == 200
+    assert upd.json()["task"]["remind_at"] == "2026-12-10 15:45"
+
+    # Switch to 提前半天 (720m) -> 04:00, then 提前 3 天 (4320m) -> 2026-12-07 16:00
+    upd_half = client.patch(f"/api/tasks/{t1['id']}", json={"remind_before_minutes": 720})
+    assert upd_half.json()["task"]["remind_at"] == "2026-12-10 04:00"
+    upd_3d = client.patch(f"/api/tasks/{t1['id']}", json={"remind_before_minutes": 4320})
+    assert upd_3d.json()["task"]["remind_at"] == "2026-12-07 16:00"
+
+    # Clear reminder
+    cleared = client.patch(f"/api/tasks/{t1['id']}", json={"clear_reminder": True})
+    assert cleared.json()["task"]["remind_at"] == ""
+    assert cleared.json()["task"]["remind_before_minutes"] is None
+
+    # 2. Test due reminder dispatch via scheduler (custom remind_at = 2 minutes ago)
+    now_local = get_local_now("Asia/Shanghai").replace(tzinfo=None, second=0, microsecond=0)
+    due_at = (now_local - timedelta(minutes=2)).strftime("%Y-%m-%d %H:%M")
+    due_res = client.post(
+        "/api/tasks",
+        json={
+            "title": "立刻提交方案",
+            "description": "发给研发评审",
+            "priority": "P0",
+            "scheduled_date": now_local.strftime("%Y-%m-%d"),
+            "start_time": "14:00",
+            "end_time": "15:00",
+            "remind_at": due_at,
+        },
+    )
+    assert due_res.status_code == 200
+    due_tid = due_res.json()["task"]["id"]
+
+    res1 = asyncio.run(sop_scheduler.check_due_task_reminders())
+    assert due_tid in res1["sent_ids"]
+    notifs = client.get("/api/notifications").json()["notifications"]
+    assert any("立刻提交方案" in n["title"] for n in notifs)
+
+    # Second run must NOT double-send
+    res2 = asyncio.run(sop_scheduler.check_due_task_reminders())
+    assert due_tid not in res2["sent_ids"]
+
+
+def test_notion_archived_page_auto_recreates_and_batch_reminder(client: TestClient):
+    import asyncio
+    from backend.database import db
+    from backend.services.notion_sync import NotionSyncError, notion_sync
+    from backend.services.scheduler import sop_scheduler
+
+    # 1. Verify scheduler jobs use generous misfire_grace_time & coalesce
+    rem_job = sop_scheduler.scheduler.get_job("sop_task_reminders")
+    assert rem_job is not None
+    assert rem_job.misfire_grace_time >= 300
+    assert rem_job.coalesce is True
+
+    # 2. Seed a task pointing to an archived Notion page ID
+    t_res = client.post(
+        "/api/tasks",
+        json={
+            "title": "色彩作业成图第 2 张",
+            "priority": "P0",
+            "scheduled_date": "2026-12-03",
+            "start_time": "15:00",
+            "end_time": "17:00",
+        },
+    )
+    tid = t_res.json()["task"]["id"]
+    with db.session() as conn:
+        conn.execute("UPDATE tasks SET notion_page_id = ? WHERE id = ?", ("archived_page_old", tid))
+
+    notion_sync.save_config(
+        {"enabled": True, "auto_sync": True, "token": "secret_tok", "tasks_db_id": "db_tasks_cal"}
+    )
+
+    calls = []
+
+    async def fake_request(method, path, token, payload=None):
+        calls.append((method, path))
+        if method == "PATCH" and path == "/pages/archived_page_old":
+            raise NotionSyncError(
+                'Notion API 错误 [400]: {"object":"error","status":400,"code":"validation_error","message":"Can\'t edit block that is archived. You must unarchive the block before editing."}'
+            )
+        if method == "POST" and path == "/pages":
+            return {"id": "fresh_active_page_new"}
+        return {"id": "ok"}
+
+    with patch.object(notion_sync, "_request", side_effect=fake_request):
+        new_pid = asyncio.run(notion_sync.sync_task(tid))
+        assert new_pid == "fresh_active_page_new"
+
+    assert ("PATCH", "/pages/archived_page_old") in calls
+    assert ("POST", "/pages") in calls
+    with db.session() as conn:
+        saved_pid = conn.execute("SELECT notion_page_id FROM tasks WHERE id = ?", (tid,)).fetchone()["notion_page_id"]
+    assert saved_pid == "fresh_active_page_new"
+
+    # 3. Test batch reminder endpoint on 2026-12-03
+    b_res = client.post(
+        "/api/tasks/batch-reminder",
+        json={"scheduled_date": "2026-12-03", "remind_before_minutes": 15},
+    )
+    assert b_res.status_code == 200
+    assert b_res.json()["updated_count"] == 1
+    tasks_day = client.get("/api/tasks?scheduled_date=2026-12-03").json()["tasks"]
+    assert tasks_day[0]["remind_at"] == "2026-12-03 14:45"
+
+
+def test_async_reschedule_multiple_jobs_and_selective_adoption(client: TestClient):
+    import time
+
+    # Seed two movable tasks on 2026-12-05
+    t1 = client.post(
+        "/api/tasks",
+        json={"title": "P0 方案评审", "priority": "P0", "scheduled_date": "2026-12-05", "start_time": "09:30", "end_time": "11:00", "duration_minutes": 90},
+    ).json()["task"]
+    t2 = client.post(
+        "/api/tasks",
+        json={"title": "P2 整理笔记", "priority": "P2", "scheduled_date": "2026-12-05", "start_time": "11:00", "end_time": "12:00", "duration_minutes": 60},
+    ).json()["task"]
+
+    def make_llm_reply(start_h: str, end_h: str, rationale: str):
+        return LLMResponse(
+            json.dumps(
+                {
+                    "rationale": rationale,
+                    "kept_tasks": [
+                        {"id": t1["id"], "title": t1["title"], "priority": "P0", "start_time": start_h, "end_time": end_h, "duration_minutes": 90, "note": rationale}
+                    ],
+                    "deferred_tasks": [
+                        {"id": t2["id"], "title": t2["title"], "priority": "P2", "defer_to_date": "2026-12-06", "defer_reason": rationale}
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+            "gemini/gemini-4-hydrogen",
+            "主力",
+            "gemini",
+            30,
+            {},
+        )
+
+    async def fake_chat(messages, **kwargs):
+        txt = messages[-1]["content"]
+        if "起晚 1 小时" in txt:
+            return make_llm_reply("10:30", "12:00", "方案A：起晚1小时从10:30开工")
+        return make_llm_reply("14:00", "15:30", "方案B：下午14:00开工保P0")
+
+    with patch("backend.services.llm_router.llm_router.chat", side_effect=fake_chat):
+        j1_res = client.post(
+            "/api/reschedule/propose-async",
+            json={"situation": "起晚 1 小时", "target_date": "2026-12-05", "new_start_time": "10:30"},
+        )
+        j2_res = client.post(
+            "/api/reschedule/propose-async",
+            json={"situation": "上午外出，下午 14:00 开工", "target_date": "2026-12-05", "new_start_time": "14:00"},
+        )
+        assert j1_res.status_code == 200 and j2_res.status_code == 200
+        j1_id = j1_res.json()["job"]["id"]
+        j2_id = j2_res.json()["job"]["id"]
+
+        # Poll until both async reschedule jobs finish cleanly
+        jobs = []
+        for _ in range(30):
+            jobs = client.get("/api/reschedule/jobs?target_date=2026-12-05").json()["jobs"]
+            by_id = {j["id"]: j for j in jobs}
+            if by_id.get(j1_id, {}).get("status") == "done" and by_id.get(j2_id, {}).get("status") == "done":
+                break
+            time.sleep(0.05)
+
+        by_id = {j["id"]: j for j in jobs}
+        assert by_id[j1_id]["status"] == "done"
+        assert by_id[j2_id]["status"] == "done"
+        assert "方案A" in by_id[j1_id]["proposal"]["rationale"]
+        assert "方案B" in by_id[j2_id]["proposal"]["rationale"]
+
+    # User selectively adopts Job #2 (方案B) while leaving Job #1 unapplied
+    prop2 = by_id[j2_id]["proposal"]
+    apply_res = client.post(
+        "/api/reschedule/apply",
+        json={
+            "after_tasks": prop2["after_tasks"],
+            "deferred_tasks": prop2["deferred_tasks"],
+            "job_id": j2_id,
+        },
+    )
+    assert apply_res.status_code == 200
+    assert apply_res.json()["updated_count"] == 2
+
+    j1_after = client.get(f"/api/reschedule/jobs/{j1_id}").json()["job"]
+    j2_after = client.get(f"/api/reschedule/jobs/{j2_id}").json()["job"]
+    assert j1_after["status"] == "done"
+    assert j2_after["status"] == "applied"
+    assert j2_after["applied_at"] != ""
+
+    # Verify task t1 actually took 方案B's 14:00-15:30 slot
+    day_tasks = client.get("/api/tasks?scheduled_date=2026-12-05").json()["tasks"]
+    t1_updated = next(t for t in day_tasks if t["id"] == t1["id"])
+    assert t1_updated["start_time"] == "14:00" and t1_updated["end_time"] == "15:30"
+
+    # Delete unwanted Job #1
+    assert client.delete(f"/api/reschedule/jobs/{j1_id}").status_code == 200
+    assert client.get(f"/api/reschedule/jobs/{j1_id}").status_code == 404
+
+
+def test_status_aware_reschedule_three_scenarios(client: TestClient):
+    # Seed an in_progress task (13:00-14:30) and a future todo task (15:00-16:30)
+    ip_task = client.post(
+        "/api/tasks",
+        json={
+            "title": "写核心算法模块",
+            "priority": "P0",
+            "scheduled_date": "2026-12-06",
+            "start_time": "13:00",
+            "end_time": "14:30",
+            "duration_minutes": 90,
+        },
+    ).json()["task"]
+    fut_task = client.post(
+        "/api/tasks",
+        json={
+            "title": "色彩作业练习",
+            "priority": "P1",
+            "scheduled_date": "2026-12-06",
+            "start_time": "15:00",
+            "end_time": "16:30",
+            "duration_minutes": 90,
+        },
+    ).json()["task"]
+
+    # Switch ip_task to in_progress
+    st_res = client.patch(f"/api/tasks/{ip_task['id']}", json={"status": "in_progress"})
+    assert st_res.status_code == 200
+    assert st_res.json()["task"]["status"] == "in_progress"
+
+    # --- Scenario 1: In-progress task finishes early at 13:45 -> ONLY end_time & status change; future task untouched ---
+    s1_llm = {
+        "rationale": "当前进行中任务提前至 13:45 结束，仅更新其结束时间并标记完成，未来任务保持原时段",
+        "in_progress_updates": [
+            {"id": ip_task["id"], "end_time": "13:45", "new_status": "done", "note": "提前结束"}
+        ],
+        "new_tasks": [],
+        "kept_tasks": [
+            {"id": fut_task["id"], "title": fut_task["title"], "priority": "P1", "start_time": "15:00", "end_time": "16:30", "duration_minutes": 90, "note": "保持原时段"}
+        ],
+        "deferred_tasks": [],
+    }
+    with patch(
+        "backend.services.llm_router.llm_router.chat",
+        AsyncMock(return_value=LLMResponse(json.dumps(s1_llm, ensure_ascii=False), "gemini/gemini-4-hydrogen", "主力", "gemini", 25, {})),
+    ):
+        p1 = client.post(
+            "/api/reschedule/propose",
+            json={"situation": "当前进行中的任务提前结束了", "target_date": "2026-12-06", "new_start_time": "13:45"},
+        ).json()["proposal"]
+    ip_after1 = next(t for t in p1["after_tasks"] if t["id"] == ip_task["id"])
+    fut_after1 = next(t for t in p1["after_tasks"] if t["id"] == fut_task["id"])
+    assert ip_after1["start_time"] == "13:00"  # Original start_time strictly preserved!
+    assert ip_after1["end_time"] == "13:45"
+    assert ip_after1["status"] == "done"
+    assert fut_after1["start_time"] == "15:00" and fut_after1["end_time"] == "16:30"
+
+    # --- Scenario 2: Future task moved to 16:00-17:30 -> in-progress task completely untouched ---
+    s2_llm = {
+        "rationale": "仅调整未来任务时段至 16:00-17:30，进行中任务不受影响",
+        "in_progress_updates": [
+            {"id": ip_task["id"], "end_time": "14:30", "new_status": "in_progress", "note": "保持不变"}
+        ],
+        "new_tasks": [],
+        "kept_tasks": [
+            {"id": fut_task["id"], "title": fut_task["title"], "priority": "P1", "start_time": "16:00", "end_time": "17:30", "duration_minutes": 90, "note": "按用户要求调整"}
+        ],
+        "deferred_tasks": [],
+    }
+    with patch(
+        "backend.services.llm_router.llm_router.chat",
+        AsyncMock(return_value=LLMResponse(json.dumps(s2_llm, ensure_ascii=False), "gemini/gemini-4-hydrogen", "主力", "gemini", 25, {})),
+    ):
+        p2 = client.post(
+            "/api/reschedule/propose",
+            json={"situation": "把色彩作业调到 16:00-17:30", "target_date": "2026-12-06", "new_start_time": "13:45"},
+        ).json()["proposal"]
+    ip_after2 = next(t for t in p2["after_tasks"] if t["id"] == ip_task["id"])
+    fut_after2 = next(t for t in p2["after_tasks"] if t["id"] == fut_task["id"])
+    assert ip_after2["start_time"] == "13:00" and ip_after2["end_time"] == "14:30" and ip_after2["status"] == "in_progress"
+    assert fut_after2["start_time"] == "16:00" and fut_after2["end_time"] == "17:30"
+
+    # --- Scenario 3: Urgent insert at 13:45-14:45 -> interrupts in_progress task & splits 45m remainder after urgent task ---
+    s3_llm = {
+        "rationale": "在 13:45 插入 1 小时线上故障排查，原进行中任务截断为被打断，剩余 45 分钟拆分为续做任务排在 14:45-15:30",
+        "in_progress_updates": [
+            {"id": ip_task["id"], "end_time": "13:45", "new_status": "interrupted", "note": "被紧急故障打断，已拆分剩余45m"}
+        ],
+        "new_tasks": [
+            {
+                "title": "紧急线上故障排查",
+                "description": "恢复核心接口",
+                "priority": "P0",
+                "start_time": "13:45",
+                "end_time": "14:45",
+                "duration_minutes": 60,
+                "status": "in_progress",
+                "is_locked": True,
+                "kind": "urgent",
+                "split_from_task_id": "",
+            },
+            {
+                "title": "写核心算法模块（续）",
+                "description": "继续完成剩余 45 分钟算法开发",
+                "priority": "P0",
+                "start_time": "14:45",
+                "end_time": "15:30",
+                "duration_minutes": 45,
+                "status": "todo",
+                "is_locked": False,
+                "kind": "split_continuation",
+                "split_from_task_id": ip_task["id"],
+            },
+        ],
+        "kept_tasks": [
+            {"id": fut_task["id"], "title": fut_task["title"], "priority": "P1", "start_time": "15:30", "end_time": "17:00", "duration_minutes": 90, "note": "顺延30分钟避开续做任务"}
+        ],
+        "deferred_tasks": [],
+    }
+    with patch(
+        "backend.services.llm_router.llm_router.chat",
+        AsyncMock(return_value=LLMResponse(json.dumps(s3_llm, ensure_ascii=False), "gemini/gemini-4-hydrogen", "主力", "gemini", 25, {})),
+    ):
+        p3 = client.post(
+            "/api/reschedule/propose",
+            json={"situation": "当前插入了 1 小时紧急线上故障排查", "target_date": "2026-12-06", "new_start_time": "13:45"},
+        ).json()["proposal"]
+
+    ip_after3 = next(t for t in p3["after_tasks"] if t["id"] == ip_task["id"])
+    assert ip_after3["start_time"] == "13:00" and ip_after3["end_time"] == "13:45"
+    assert ip_after3["status"] == "interrupted"
+    assert len(p3["new_tasks"]) == 2
+    assert any(nt["kind"] == "urgent" and nt["start_time"] == "13:45" for nt in p3["new_tasks"])
+    assert any(nt["kind"] == "split_continuation" and nt["start_time"] == "14:45" and nt["end_time"] == "15:30" for nt in p3["new_tasks"])
+
+    # Apply Scenario 3 and verify DB reflects interrupted original + 2 newly created tasks + shifted future task
+    app3 = client.post(
+        "/api/reschedule/apply",
+        json={"after_tasks": p3["after_tasks"], "deferred_tasks": p3["deferred_tasks"], "new_tasks": p3["new_tasks"]},
+    )
+    assert app3.status_code == 200
+    assert app3.json()["updated_count"] == 4
+
+    final_tasks = client.get("/api/tasks?scheduled_date=2026-12-06").json()["tasks"]
+    assert len(final_tasks) == 4
+    by_title = {t["title"]: t for t in final_tasks}
+    assert by_title["写核心算法模块"]["status"] == "interrupted"
+    assert by_title["写核心算法模块"]["end_time"] == "13:45"
+    assert by_title["紧急线上故障排查"]["start_time"] == "13:45"
+    assert by_title["写核心算法模块（续）"]["start_time"] == "14:45"
+    assert by_title["色彩作业练习"]["start_time"] == "15:30"
+
+
+def test_mobile_upcoming_reminders_endpoint(client: TestClient):
+    from datetime import timedelta
+    from backend.services.sop_engine import get_local_now
+
+    now_local = get_local_now("Asia/Shanghai").replace(tzinfo=None, second=0, microsecond=0)
+    future_date = (now_local + timedelta(days=1)).strftime("%Y-%m-%d")
+    past_remind = (now_local - timedelta(hours=2)).strftime("%Y-%m-%d %H:%M")
+
+    # 1. Upcoming active task with reminder -> MUST appear
+    r_up = client.post(
+        "/api/tasks",
+        json={
+            "title": "明日核心评审",
+            "description": "准备演示材料",
+            "priority": "P0",
+            "scheduled_date": future_date,
+            "start_time": "10:00",
+            "end_time": "11:00",
+            "remind_before_minutes": 30,
+        },
+    )
+    assert r_up.status_code == 200
+    up_id = r_up.json()["task"]["id"]
+
+    # 2. Completed task with future reminder -> MUST be excluded
+    r_done = client.post(
+        "/api/tasks",
+        json={
+            "title": "已完成任务",
+            "priority": "P1",
+            "scheduled_date": future_date,
+            "start_time": "14:00",
+            "end_time": "15:00",
+            "remind_before_minutes": 15,
+        },
+    )
+    client.patch(f"/api/tasks/{r_done.json()['task']['id']}", json={"status": "done"})
+
+    # 3. Past reminder -> MUST be excluded
+    client.post(
+        "/api/tasks",
+        json={
+            "title": "已过期提醒任务",
+            "priority": "P2",
+            "scheduled_date": now_local.strftime("%Y-%m-%d"),
+            "start_time": "15:00",
+            "end_time": "16:00",
+            "remind_at": past_remind,
+        },
+    )
+
+    resp = client.get("/api/mobile/upcoming-reminders?days=7")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["timezone"] == "Asia/Shanghai"
+    ids = [item["id"] for item in body["reminders"]]
+    assert up_id in ids
+    assert len(ids) == 1
+    assert body["reminders"][0]["remind_at"] == f"{future_date} 09:30"
+
+
+def test_task_progress_note_backfill_review_and_notion_sync(client: TestClient):
+    import asyncio
+    from backend.services.notion_sync import NotionSyncError, notion_sync
+
+    # 1. Create a formal OKR + KR for evaluation reference
+    g_res = client.post(
+        "/api/goals",
+        json={
+            "title": "完成核心服务上线",
+            "level": "week",
+            "period_key": "2026-W49",
+            "key_results": [
+                {"title": "完成 4 个关键模块联调", "target_value": 4, "current_value": 0, "unit": "个", "weight": 100}
+            ],
+        },
+    )
+    assert g_res.status_code == 200
+    goal_id = g_res.json()["goal"]["id"]
+    kr_id = g_res.json()["goal"]["key_results"][0]["id"]
+
+    # 2. Task A: completed first, then backfilled with progress_note
+    t_done = client.post(
+        "/api/tasks",
+        json={
+            "title": "模块一二联调",
+            "priority": "P0",
+            "scheduled_date": "2026-12-01",
+            "start_time": "09:30",
+            "end_time": "11:30",
+            "goal_id": goal_id,
+        },
+    ).json()["task"]
+    p1 = client.patch(f"/api/tasks/{t_done['id']}", json={"status": "done"})
+    assert p1.status_code == 200
+    assert p1.json()["task"]["progress_note"] == ""
+    # Backfill progress note on already-completed task
+    p1_backfill = client.patch(
+        f"/api/tasks/{t_done['id']}",
+        json={"progress_note": "模块一、二全部联调通过，单测覆盖率 92%"},
+    )
+    assert p1_backfill.status_code == 200
+    assert p1_backfill.json()["task"]["status"] == "done"
+    assert p1_backfill.json()["task"]["progress_note"] == "模块一、二全部联调通过，单测覆盖率 92%"
+
+    # 3. Task B: marked interrupted with progress_note
+    t_int = client.post(
+        "/api/tasks",
+        json={
+            "title": "模块三联调",
+            "priority": "P0",
+            "scheduled_date": "2026-12-02",
+            "start_time": "14:00",
+            "end_time": "16:00",
+            "goal_id": goal_id,
+        },
+    ).json()["task"]
+    p2 = client.patch(
+        f"/api/tasks/{t_int['id']}",
+        json={
+            "status": "interrupted",
+            "progress_note": "已完成模块三主流程 70%，因线上告警临时中断",
+        },
+    )
+    assert p2.status_code == 200
+    assert p2.json()["task"]["status"] == "interrupted"
+    assert "70%" in p2.json()["task"]["progress_note"]
+
+    # 4. Task C: marked deferred with defer_reason and progress_note
+    t_def = client.post(
+        "/api/tasks",
+        json={
+            "title": "模块四联调",
+            "priority": "P1",
+            "scheduled_date": "2026-12-03",
+            "start_time": "10:00",
+            "end_time": "12:00",
+            "goal_id": goal_id,
+        },
+    ).json()["task"]
+    p3 = client.patch(
+        f"/api/tasks/{t_def['id']}",
+        json={
+            "status": "deferred",
+            "defer_reason": "上游依赖接口未发布",
+            "progress_note": "已完成联调 mock 与契约校验，等待上游发版",
+        },
+    )
+    assert p3.status_code == 200
+    assert p3.json()["task"]["status"] == "deferred"
+    assert "契约校验" in p3.json()["task"]["progress_note"]
+
+    # 5. Generate period review -> verify progress_note is passed as review & OKR evidence
+    captured_messages = []
+
+    async def fake_review_chat(messages, **kwargs):
+        captured_messages.extend(messages)
+        payload = {
+            "markdown": "## 一、核心数据\n| 指标 | 数值 |\n| --- | --- |\n| 已完成 | 1 |\n## 二、已完成事项与进展\n- 模块一二联调：模块一、二全部联调通过",
+            "kr_updates": [
+                {
+                    "kr_id": kr_id,
+                    "new_current_value": 2.7,
+                    "new_progress": 68,
+                    "evidence": "模块一二联调通过，模块三完成70%",
+                }
+            ],
+            "goal_updates": [],
+        }
+        return LLMResponse(json.dumps(payload, ensure_ascii=False), "gemini/gemini-2.5-pro", "Gem", "gemini", 120, {})
+
+    with patch("backend.services.llm_router.llm_router.chat", side_effect=fake_review_chat):
+        rev = client.post("/api/reviews/generate", json={"level": "week", "period_key": "2026-W49"})
+        assert rev.status_code == 200
+
+    assert len(captured_messages) >= 2
+    sys_prompt = captured_messages[0]["content"]
+    user_payload = json.loads(captured_messages[1]["content"])
+    assert "progress_note" in sys_prompt
+    assert any(
+        item["progress_note"] == "模块一、二全部联调通过，单测覆盖率 92%"
+        for item in user_payload["completed_tasks_detail"]
+    )
+    assert any(
+        "70%" in item["progress_note"]
+        for item in user_payload["interrupted_items"]
+    )
+    assert any(
+        "契约校验" in item["progress_note"]
+        for item in user_payload["deferred_items"]
+    )
+
+    # Verify KR & Goal progress write-back succeeded
+    goals_after = client.get("/api/goals").json()["goals"]
+    g_after = next(g for g in goals_after if g["id"] == goal_id)
+    assert g_after["progress"] == 68
+    assert g_after["key_results"][0]["progress"] == 68
+
+    # 6. Verify Notion sync writes ProgressNote & auto-migrates legacy Notion DB
+    notion_sync.save_config(
+        {"enabled": True, "auto_sync": True, "token": "secret_tok", "tasks_db_id": "db_tasks_pn"}
+    )
+    notion_calls = []
+
+    async def fake_notion_req(method, path, token, payload=None):
+        notion_calls.append((method, path, payload))
+        if method == "POST" and path == "/pages" and len(notion_calls) == 1:
+            raise NotionSyncError("Notion API 错误 [400]: ProgressNote is not a property that exists.")
+        if method == "PATCH" and path == "/databases/db_tasks_pn":
+            return {"id": "db_tasks_pn"}
+        return {"id": "notion_page_pn_1"}
+
+    with patch.object(notion_sync, "_request", side_effect=fake_notion_req):
+        page_id = asyncio.run(notion_sync.sync_task(t_done["id"]))
+        assert page_id == "notion_page_pn_1"
+
+    assert notion_calls[1][0] == "PATCH" and notion_calls[1][1] == "/databases/db_tasks_pn"
+    assert "ProgressNote" in notion_calls[1][2]["properties"]
+    assert notion_calls[2][0] == "POST" and notion_calls[2][1] == "/pages"
+    pn_text = notion_calls[2][2]["properties"]["ProgressNote"]["rich_text"][0]["text"]["content"]
+    assert pn_text == "模块一、二全部联调通过，单测覆盖率 92%"
+
+
+def test_lan_aware_notification_routing_and_switch(client: TestClient):
+    import asyncio
+    from backend.services.notifier import is_ip_same_lan, notifier
+
+    assert is_ip_same_lan("192.168.1.88", ["192.168.1.10"]) is True
+    assert is_ip_same_lan("192.168.2.88", ["192.168.1.10"]) is False
+    assert is_ip_same_lan("203.0.113.5", ["192.168.1.10"]) is False
+
+    # Default bark_enabled is False -> even with bark_url set, Bark must NOT send
+    st_default = client.get("/api/settings").json()["settings"]["notification_config"]
+    assert st_default.get("bark_enabled") is False
+
+    bark_calls = []
+
+    class FakeResp:
+        status_code = 200
+
+    async def fake_post(self, url, **kwargs):
+        bark_calls.append((url, kwargs))
+        return FakeResp()
+
+    client.put(
+        "/api/settings",
+        json={
+            "notification_config": {
+                "bark_enabled": False,
+                "bark_url": "https://api.day.app/test_key",
+                "webhook_url": "",
+                "web_push_enabled": False,
+                "default_remind_before_minutes": 15,
+                "lan_prefer_in_app": False,
+                "lan_heartbeat_ttl_seconds": 180,
+            }
+        },
+    )
+    with patch("httpx.AsyncClient.post", new=fake_post):
+        res0 = asyncio.run(notifier.notify("Bark 默认关闭测试", "不应发 Bark"))
+    assert res0["bark"] == {"skipped": True, "reason": "bark_disabled"}
+    assert len(bark_calls) == 0
+
+    # Configure Bark enabled + enable LAN smart mode
+    upd = client.put(
+        "/api/settings",
+        json={
+            "notification_config": {
+                "bark_enabled": True,
+                "bark_url": "https://api.day.app/test_key",
+                "webhook_url": "",
+                "web_push_enabled": False,
+                "default_remind_before_minutes": 15,
+                "lan_prefer_in_app": True,
+                "lan_heartbeat_ttl_seconds": 180,
+            }
+        },
+    )
+    assert upd.status_code == 200
+
+    # Case 1: Mobile is online on SAME LAN -> prefer Clotho in-app push, SKIP Bark
+    notifier.record_mobile_heartbeat(
+        "192.168.1.88",
+        device_name="iPhone",
+        client_type="ios_app",
+        server_ips_override=["192.168.1.10"],
+    )
+    lan_res = client.get("/api/mobile/lan-status")
+    assert lan_res.status_code == 200
+    assert lan_res.json()["lan_status"]["mobile_on_same_lan"] is True
+
+    with patch("httpx.AsyncClient.post", new=fake_post):
+        res1 = asyncio.run(notifier.notify("同局域网测试", "应走站内推送"))
+    assert res1["delivery_channel"] == "in_app_lan"
+    assert res1["bark"]["skipped"] is True
+    assert len(bark_calls) == 0
+
+    # Case 2: Mobile is on DIFFERENT network -> automatically fall back to Bark
+    notifier.record_mobile_heartbeat(
+        "203.0.113.5",
+        device_name="iPhone",
+        client_type="ios_app",
+        server_ips_override=["192.168.1.10"],
+    )
+    with patch("httpx.AsyncClient.post", new=fake_post):
+        res2 = asyncio.run(notifier.notify("异网测试", "应回退 Bark"))
+    assert res2["delivery_channel"] == "bark_fallback"
+    assert res2["bark"]["ok"] is True
+    assert len(bark_calls) == 1
+
+    # Case 3: Switch OFF -> even on SAME LAN, Bark still sends
+    notifier.record_mobile_heartbeat(
+        "192.168.1.88",
+        device_name="iPhone",
+        client_type="ios_app",
+        server_ips_override=["192.168.1.10"],
+    )
+    client.put(
+        "/api/settings",
+        json={
+            "notification_config": {
+                "bark_enabled": True,
+                "bark_url": "https://api.day.app/test_key",
+                "webhook_url": "",
+                "web_push_enabled": False,
+                "default_remind_before_minutes": 15,
+                "lan_prefer_in_app": False,
+                "lan_heartbeat_ttl_seconds": 180,
+            }
+        },
+    )
+    with patch("httpx.AsyncClient.post", new=fake_post):
+        res3 = asyncio.run(notifier.notify("关闭开关测试", "同网也应发 Bark"))
+    assert res3["bark"]["ok"] is True
+    assert len(bark_calls) == 2
+
+
+def test_day_draft_deduplicates_same_day_ddl_and_preserves_progress(client: TestClient):
+    # 1. Verify upgraded default SOP persona is served in settings
+    st_res = client.get("/api/settings")
+    assert st_res.status_code == 200
+    assert "同日 DDL 去重" in st_res.json()["default_sop_persona"]
+    assert "同日 DDL 去重" in st_res.json()["settings"]["sop_persona"]
+
+    # 2. Create a monthly DDL on 2026-12-08 with existing progress_note
+    ddl_res = client.post(
+        "/api/tasks",
+        json={
+            "title": "完成项目 A 架构设计方案",
+            "description": "产出完整系统架构图并通过技术评审",
+            "priority": "P0",
+            "plan_level": "month",
+            "scheduled_date": "2026-12-08",
+            "progress_note": "已完成 50% 核心模块拆解",
+        },
+    )
+    assert ddl_res.status_code == 200
+    ddl_id = ddl_res.json()["task"]["id"]
+
+    # 3. Generate a day plan for 2026-12-08 where AI outputs a highly similar task (even without explicit merge_ddl_task_id)
+    captured = []
+
+    async def fake_day_draft(messages, **kwargs):
+        captured.extend(messages)
+        payload = {
+            "title": "2026-12-08 每日执行计划草案",
+            "summary": "承接月度 DDL 并安排具体执行时段。",
+            "markdown": "## 三、今日精确时间块排期\n- 09:30–11:30 推进项目 A 架构设计方案",
+            "goals": [],
+            "tasks": [
+                {
+                    "title": "推进项目 A 架构设计方案",
+                    "description": "完成剩余接口设计与评审 PPT",
+                    "priority": "P1",
+                    "scheduled_date": "2026-12-08",
+                    "start_time": "09:30",
+                    "end_time": "11:30",
+                    "duration_minutes": 120,
+                    "is_locked": False,
+                },
+                {
+                    "title": "例行团队站会同步",
+                    "description": "15 分钟同步阻塞项",
+                    "priority": "P2",
+                    "scheduled_date": "2026-12-08",
+                    "start_time": "14:00",
+                    "end_time": "14:30",
+                    "duration_minutes": 30,
+                    "is_locked": False,
+                },
+            ],
+        }
+        return LLMResponse(json.dumps(payload, ensure_ascii=False), "gemini/gemini-2.5-pro", "Gem", "gemini", 80, {})
+
+    with patch("backend.services.llm_router.llm_router.chat", side_effect=fake_day_draft):
+        gen_res = client.post("/api/drafts/generate", json={"level": "day", "period_key": "2026-12-08"})
+        assert gen_res.status_code == 200
+        draft_id = gen_res.json()["draft"]["id"]
+
+    # Verify same_day_ddl_tasks was injected into planning context
+    assert any("same_day_ddl_tasks" in m["content"] and ddl_id in m["content"] for m in captured)
+
+    # 4. Approve the day plan -> must merge with the DDL instead of creating duplicate!
+    app_res = client.post(f"/api/drafts/{draft_id}/approve")
+    assert app_res.status_code == 200
+
+    day_tasks = client.get("/api/tasks?scheduled_date=2026-12-08").json()["tasks"]
+    assert len(day_tasks) == 2  # Only 1 merged architecture task + 1 standup task (NO duplicate!)
+
+    arch_task = next(t for t in day_tasks if "架构设计方案" in t["title"])
+    assert arch_task["id"] == ddl_id
+    assert arch_task["plan_level"] == "day"
+    assert arch_task["start_time"] == "09:30"
+    assert arch_task["end_time"] == "11:30"
+    assert arch_task["priority"] == "P0"  # Higher priority preserved from DDL
+    assert arch_task["progress_note"] == "已完成 50% 核心模块拆解"  # Existing DDL progress preserved!
+    assert "产出完整系统架构图并通过技术评审" in arch_task["description"]
+    assert "完成剩余接口设计与评审 PPT" in arch_task["description"]
+
+
+def test_reschedule_dataset_dashboard_review_and_planning_7d_context(client: TestClient):
+    from datetime import date, timedelta
+
+    today_d = date.today()
+    today_str = today_d.isoformat()
+    tomorrow_str = (today_d + timedelta(days=1)).isoformat()
+
+    # 1. Create tasks on today and apply a dynamic reschedule (urgent interrupt + split + defer)
+    t1 = client.post(
+        "/api/tasks",
+        json={
+            "title": "核心需求评审",
+            "priority": "P0",
+            "scheduled_date": today_str,
+            "start_time": "09:30",
+            "end_time": "11:30",
+        },
+    ).json()["task"]
+    t2 = client.post(
+        "/api/tasks",
+        json={
+            "title": "整理非紧急文档",
+            "priority": "P2",
+            "scheduled_date": today_str,
+            "start_time": "15:00",
+            "end_time": "16:00",
+        },
+    ).json()["task"]
+
+    apply_res = client.post(
+        "/api/reschedule/apply",
+        json={
+            "target_date": today_str,
+            "situation": "临时插入 1 小时线上紧急排查，把进行中任务拆分为续做并顺延低优文档",
+            "window_start": "10:15",
+            "window_end": "20:00",
+            "model_used": "gemini/gemini-2.5-pro",
+            "after_tasks": [
+                {
+                    "id": t1["id"],
+                    "title": t1["title"],
+                    "scheduled_date": today_str,
+                    "start_time": "09:30",
+                    "end_time": "10:15",
+                    "duration_minutes": 45,
+                    "old_status": "in_progress",
+                    "new_status": "interrupted",
+                }
+            ],
+            "new_tasks": [
+                {
+                    "kind": "urgent",
+                    "title": "线上紧急故障排查",
+                    "priority": "P0",
+                    "scheduled_date": today_str,
+                    "start_time": "10:15",
+                    "end_time": "11:15",
+                    "duration_minutes": 60,
+                    "is_locked": True,
+                },
+                {
+                    "kind": "continuation",
+                    "split_from_task_id": t1["id"],
+                    "title": "核心需求评审（续）",
+                    "priority": "P0",
+                    "scheduled_date": today_str,
+                    "start_time": "11:15",
+                    "end_time": "12:00",
+                    "duration_minutes": 45,
+                },
+            ],
+            "deferred_tasks": [
+                {
+                    "id": t2["id"],
+                    "title": t2["title"],
+                    "defer_to_date": tomorrow_str,
+                    "defer_reason": "紧急插队挤占时段",
+                }
+            ],
+        },
+    )
+    assert apply_res.status_code == 200
+
+    # 2. Verify reschedule_events dataset endpoint & Dashboard analytics
+    ev_res = client.get(f"/api/reschedule/events?start_date={today_str}&end_date={today_str}")
+    assert ev_res.status_code == 200
+    ev_analytics = ev_res.json()["analytics"]
+    assert ev_analytics["total_events"] >= 1
+    assert ev_analytics["total_urgent_inserted"] == 1
+    assert ev_analytics["total_split_continuations"] == 1
+    assert ev_analytics["total_deferred_by_reschedule"] == 1
+    assert ev_analytics["category_breakdown"].get("紧急插入/打断") == 1
+
+    dash_res = client.get("/api/dashboard?level=week")
+    assert dash_res.status_code == 200
+    dash_rs = dash_res.json()["metrics"]["reschedule_analytics"]
+    assert dash_rs["total_events"] >= 1
+    assert dash_rs["total_urgent_inserted"] >= 1
+    assert len(dash_rs["events"]) >= 1
+
+    # 3. Verify period review injects reschedule_analytics into prompt
+    review_msgs = []
+
+    async def fake_rev(messages, **kwargs):
+        review_msgs.extend(messages)
+        return LLMResponse(
+            json.dumps({"markdown": "## 一、核心数据\n| 指标 | 数值 |\n| --- | --- |\n| 动态重排次数 | 1 |", "kr_updates": [], "goal_updates": []}, ensure_ascii=False),
+            "gemini/gemini-2.5-pro",
+            "Gem",
+            "gemini",
+            90,
+            {},
+        )
+
+    with patch("backend.services.llm_router.llm_router.chat", side_effect=fake_rev):
+        rev = client.post("/api/reviews/generate", json={"level": "week"})
+        assert rev.status_code == 200
+    assert len(review_msgs) >= 2
+    rev_payload = json.loads(review_msgs[1]["content"])
+    assert rev_payload["reschedule_analytics"]["total_events"] >= 1
+    assert rev_payload["reschedule_analytics"]["total_urgent_inserted"] >= 1
+
+    # 4. Verify plan draft generation injects recent_7d_reschedule_dataset into planning context
+    plan_msgs = []
+
+    async def fake_plan(messages, **kwargs):
+        plan_msgs.extend(messages)
+        return LLMResponse(
+            json.dumps(
+                {
+                    "title": f"{tomorrow_str} 每日计划草案",
+                    "summary": "已参考近 1 周紧急打断数据预留缓冲时段。",
+                    "markdown": "## 三、今日精确时间块排期\n- 10:00–11:00 整理非紧急文档",
+                    "goals": [],
+                    "tasks": [],
+                },
+                ensure_ascii=False,
+            ),
+            "gemini/gemini-2.5-pro",
+            "Gem",
+            "gemini",
+            85,
+            {},
+        )
+
+    with patch("backend.services.llm_router.llm_router.chat", side_effect=fake_plan):
+        gen = client.post("/api/drafts/generate", json={"level": "day", "period_key": tomorrow_str})
+        assert gen.status_code == 200
+    assert any("recent_7d_reschedule_dataset" in m["content"] and "线上紧急排查" in m["content"] for m in plan_msgs)
+
+
+def test_deferred_done_status_metrics_and_review(client: TestClient):
+    from datetime import date
+
+    today_str = date.today().isoformat()
+    t = client.post(
+        "/api/tasks",
+        json={
+            "title": "补交付接口性能压测报告",
+            "priority": "P0",
+            "scheduled_date": today_str,
+            "start_time": "14:00",
+            "end_time": "15:00",
+            "duration_minutes": 60,
+        },
+    ).json()["task"]
+
+    # Transition to deferred_done with progress_note
+    p = client.patch(
+        f"/api/tasks/{t['id']}",
+        json={
+            "status": "deferred_done",
+            "defer_reason": "压测环境排队顺延一天",
+            "progress_note": "已完成全量压测并归档 QPS 报告，P99 达标",
+        },
+    )
+    assert p.status_code == 200
+    assert p.json()["task"]["status"] == "deferred_done"
+    assert p.json()["task"]["progress_note"] == "已完成全量压测并归档 QPS 报告，P99 达标"
+
+    # Dashboard metrics count deferred_done as completed AND expose deferred_done_tasks
+    dash = client.get("/api/dashboard?level=day").json()["metrics"]
+    assert dash["completed_tasks"] == 1
+    assert dash["deferred_done_tasks"] == 1
+    assert dash["completion_rate"] == 100.0
+    assert dash["p0_completed"] == 1
+    assert dash["focus_minutes"] == 60
+
+    # Review prompt includes deferred_done inside completed_tasks_detail with status & progress_note
+    captured = []
+
+    async def fake_rev(messages, **kwargs):
+        captured.extend(messages)
+        return LLMResponse(
+            json.dumps({"markdown": "## 一、核心数据\n| 指标 | 数值 |\n| --- | --- |\n| 已完成 | 1 |", "kr_updates": [], "goal_updates": []}, ensure_ascii=False),
+            "gemini/gemini-2.5-pro",
+            "Gem",
+            "gemini",
+            70,
+            {},
+        )
+
+    with patch("backend.services.llm_router.llm_router.chat", side_effect=fake_rev):
+        rev = client.post("/api/reviews/generate", json={"level": "week"})
+        assert rev.status_code == 200
+    rev_payload = json.loads(captured[1]["content"])
+    assert rev_payload["deferred_done_tasks"] == 1
+    assert any(
+        item["status"] == "deferred_done" and "QPS 报告" in item["progress_note"]
+        for item in rev_payload["completed_tasks_detail"]
+    )
+
+
+def test_dashboard_period_switching_across_levels(client: TestClient):
+    # Seed tasks across two different dates/months/years
+    t_past = client.post(
+        "/api/tasks",
+        json={
+            "title": "历史月度里程碑",
+            "priority": "P0",
+            "scheduled_date": "2026-10-15",
+            "start_time": "10:00",
+            "end_time": "11:00",
+            "duration_minutes": 60,
+        },
+    ).json()["task"]
+    client.patch(f"/api/tasks/{t_past['id']}", json={"status": "done"})
+
+    t_nov = client.post(
+        "/api/tasks",
+        json={
+            "title": "十一月任务",
+            "priority": "P1",
+            "scheduled_date": "2026-11-12",
+            "start_time": "14:00",
+            "end_time": "15:00",
+            "duration_minutes": 60,
+        },
+    ).json()["task"]
+
+    # Day switch -> 2026-10-15
+    d_day = client.get("/api/dashboard?level=day&period_key=2026-10-15").json()["metrics"]
+    assert d_day["period_key"] == "2026-10-15"
+    assert d_day["total_tasks"] == 1 and d_day["completed_tasks"] == 1
+
+    # Week switch -> 2026-W42 (contains 2026-10-15)
+    d_week = client.get("/api/dashboard?level=week&period_key=2026-W42").json()["metrics"]
+    assert d_week["period_key"] == "2026-W42"
+    assert d_week["completed_tasks"] == 1
+
+    # Month switch -> 2026-11 (contains only t_nov, not t_past)
+    d_month = client.get("/api/dashboard?level=month&period_key=2026-11").json()["metrics"]
+    assert d_month["period_key"] == "2026-11"
+    assert d_month["total_tasks"] == 1 and d_month["completed_tasks"] == 0
+
+    # Year switch -> 2026 (contains both)
+    d_year = client.get("/api/dashboard?level=year&period_key=2026").json()["metrics"]
+    assert d_year["period_key"] == "2026"
+    assert d_year["total_tasks"] >= 2 and d_year["completed_tasks"] >= 1
+
+
+def test_user_register_login_profile_and_password_flow(client: TestClient):
+    # Register a new user
+    reg = client.post(
+        "/api/auth/register",
+        json={
+            "username": "alice_sop",
+            "password": "secret123",
+            "display_name": "Alice",
+            "email": "alice@example.com",
+        },
+    )
+    assert reg.status_code == 200
+    reg_data = reg.json()
+    assert reg_data["ok"] is True
+    assert reg_data["profile"]["username"] == "alice_sop"
+    assert reg_data["profile"]["display_name"] == "Alice"
+    alice_headers = {"Authorization": f"Bearer {reg_data['token']}"}
+
+    # Duplicate username rejected with 409
+    dup = client.post("/api/auth/register", json={"username": "ALICE_SOP", "password": "secret123"})
+    assert dup.status_code == 409
+
+    # Login with username + password
+    login_ok = client.post("/api/auth/login", json={"username": "alice_sop", "password": "secret123"})
+    assert login_ok.status_code == 200
+    assert login_ok.json()["profile"]["username"] == "alice_sop"
+
+    # Update profile (display_name, username, avatar_url, avatar_color, bio)
+    upd = client.put(
+        "/api/auth/profile",
+        headers=alice_headers,
+        json={
+            "username": "alice_pro",
+            "display_name": "Alice Pro",
+            "bio": "聚焦核心目标",
+            "avatar_url": "🚀",
+            "avatar_color": "#AF52DE",
+        },
+    )
+    assert upd.status_code == 200
+    upd_data = upd.json()
+    assert upd_data["profile"]["username"] == "alice_pro"
+    assert upd_data["profile"]["display_name"] == "Alice Pro"
+    assert upd_data["profile"]["avatar_url"] == "🚀"
+    assert upd_data["profile"]["avatar_color"] == "#AF52DE"
+    new_headers = {"Authorization": f"Bearer {upd_data['token']}"}
+
+    # /api/auth/me reflects updated profile
+    me = client.get("/api/auth/me", headers=new_headers)
+    assert me.status_code == 200
+    assert me.json()["profile"]["username"] == "alice_pro"
+
+    # Change password & verify login with new password
+    pw_chg = client.put(
+        "/api/auth/password",
+        headers=new_headers,
+        json={"current_password": "secret123", "new_password": "newpass456"},
+    )
+    assert pw_chg.status_code == 200
+    assert client.post("/api/auth/login", json={"username": "alice_pro", "password": "secret123"}).status_code == 401
+    assert client.post("/api/auth/login", json={"username": "alice_pro", "password": "newpass456"}).status_code == 200
+
+    # Users list includes owner + alice_pro without leaking password_hash
+    ulist = client.get("/api/auth/users", headers=new_headers)
+    assert ulist.status_code == 200
+    users = ulist.json()["users"]
+    assert any(u["username"] == "alice_pro" for u in users)
+    assert all("password_hash" not in u for u in users)
+
+
+def test_appearance_theme_and_liquid_glass_opacity_settings(client: TestClient):
+    res = client.put(
+        "/api/settings",
+        json={"appearance_config": {"theme_mode": "dark", "liquid_glass_opacity": 0.35}},
+    )
+    assert res.status_code == 200
+    app_cfg = res.json()["settings"]["appearance_config"]
+    assert app_cfg["theme_mode"] == "dark"
+    assert app_cfg["liquid_glass_opacity"] == 0.35
+
+    # Clamping & fallback validation
+    res2 = client.put(
+        "/api/settings",
+        json={"appearance_config": {"theme_mode": "invalid_mode", "liquid_glass_opacity": 2.5}},
+    )
+    assert res2.status_code == 200
+    app_cfg2 = res2.json()["settings"]["appearance_config"]
+    assert app_cfg2["theme_mode"] == "system"
+    assert app_cfg2["liquid_glass_opacity"] == 0.95
+
+
+def test_deferred_done_completed_at_and_reschedule_delete_with_reason(client: TestClient):
+    from datetime import datetime
+
+    today = datetime.now().strftime("%Y-%m-%d")
+    t1 = client.post(
+        "/api/tasks",
+        json={
+            "title": "延期交付性能压测报告",
+            "priority": "P0",
+            "scheduled_date": today,
+            "start_time": "10:00",
+            "end_time": "11:00",
+            "duration_minutes": 60,
+        },
+    ).json()["task"]
+    t2 = client.post(
+        "/api/tasks",
+        json={
+            "title": "可取消的例行同步会",
+            "priority": "P2",
+            "scheduled_date": today,
+            "start_time": "15:00",
+            "end_time": "16:00",
+            "duration_minutes": 60,
+        },
+    ).json()["task"]
+
+    # Invalid completed_at format -> 400
+    bad_patch = client.patch(
+        f"/api/tasks/{t1['id']}",
+        json={"status": "deferred_done", "progress_note": "已交付", "completed_at": "invalid-time"},
+    )
+    assert bad_patch.status_code == 400
+
+    # Valid completed_at saved on deferred_done
+    ok_patch = client.patch(
+        f"/api/tasks/{t1['id']}",
+        json={"status": "deferred_done", "progress_note": "晚 3 小时完成交付", "completed_at": f"{today} 14:25"},
+    )
+    assert ok_patch.status_code == 200
+    assert ok_patch.json()["task"]["status"] == "deferred_done"
+    assert ok_patch.json()["task"]["completed_at"] == f"{today} 14:25"
+
+    # Reschedule delete without reason -> 400
+    bad_del = client.post(
+        "/api/reschedule/apply",
+        json={
+            "after_tasks": [],
+            "deferred_tasks": [],
+            "new_tasks": [],
+            "deleted_tasks": [{"id": t2["id"], "title": t2["title"], "delete_reason": "   "}],
+            "target_date": today,
+        },
+    )
+    assert bad_del.status_code == 400
+
+    # Reschedule delete with reason -> cancels task, hides from default /api/tasks, logs in reschedule_events
+    ok_del = client.post(
+        "/api/reschedule/apply",
+        json={
+            "after_tasks": [],
+            "deferred_tasks": [],
+            "new_tasks": [],
+            "deleted_tasks": [
+                {"id": t2["id"], "title": t2["title"], "scheduled_date": today, "delete_reason": "会议已取消改为异步文档同步"}
+            ],
+            "target_date": today,
+            "situation": "下午日程精简",
+        },
+    )
+    assert ok_del.status_code == 200
+    assert ok_del.json()["deleted_count"] == 1
+
+    active_tasks = client.get(f"/api/tasks?scheduled_date={today}").json()["tasks"]
+    assert all(x["id"] != t2["id"] for x in active_tasks)
+    assert any(x["id"] == t1["id"] and x["completed_at"] == f"{today} 14:25" for x in active_tasks)
+
+    events = client.get(f"/api/reschedule/events?start_date={today}&end_date={today}").json()["analytics"]
+    assert events["total_deleted_by_reschedule"] >= 1
+    assert any(
+        ev["deleted_count"] == 1 and ev["deleted_tasks"][0]["delete_reason"] == "会议已取消改为异步文档同步"
+        for ev in events["events"]
+    )
+
+
+def test_multi_user_data_isolation(client: TestClient):
+    import asyncio
+    from backend import database as db_mod
+    from backend.services.scheduler import sop_scheduler
+
+    # Capture owner's auth header before registering a second user
+    owner_auth = client.headers.get("Authorization")
+    assert owner_auth
+    owner_headers = {"Authorization": owner_auth}
+
+    # 1. Seed owner workspace with task, goal, provider, and custom setting
+    og = client.post(
+        "/api/goals",
+        headers=owner_headers,
+        json={"title": "Owner 私密年度目标", "level": "year", "period_key": "2026"},
+    )
+    assert og.status_code == 200
+    ot = client.post(
+        "/api/tasks",
+        headers=owner_headers,
+        json={"title": "Owner 私密日程", "priority": "P0", "scheduled_date": "2026-12-10"},
+    )
+    assert ot.status_code == 200
+    op = client.post(
+        "/api/providers",
+        headers=owner_headers,
+        json={
+            "name": "Owner Private LLM",
+            "provider_type": "deepseek",
+            "base_url": "https://api.example.com/v1",
+            "api_key": "sk-owner-secret",
+            "model_name": "gpt-owner",
+            "is_default": True,
+        },
+    )
+    assert op.status_code == 200
+    os_res = client.put("/api/settings", headers=owner_headers, json={"work_start": "08:00"})
+    assert os_res.status_code == 200
+
+    # 2. Register a brand-new user and verify complete isolation (zero owner data visible)
+    reg = client.post(
+        "/api/auth/register",
+        json={
+            "username": "bob_isolated",
+            "display_name": "Bob",
+            "password": "bob_password_123",
+        },
+    )
+    assert reg.status_code == 200
+    bob_body = reg.json()
+    bob_uid = bob_body["profile"]["id"]
+    bob_headers = {"Authorization": f"Bearer {bob_body['token']}"}
+
+    bob_db_path = db_mod.db.resolve_db_path(bob_uid)
+    assert bob_db_path.exists()
+    assert bob_db_path != db_mod.db.db_path
+
+    assert client.get("/api/tasks", headers=bob_headers).json()["tasks"] == []
+    assert client.get("/api/goals", headers=bob_headers).json()["goals"] == []
+    assert client.get("/api/drafts", headers=bob_headers).json()["drafts"] == []
+    assert client.get("/api/providers", headers=bob_headers).json()["providers"] == []
+    assert client.get("/api/reviews", headers=bob_headers).json()["reviews"] == []
+    assert client.get("/api/settings", headers=bob_headers).json()["settings"]["work_start"] == "09:00"
+    assert client.get("/api/dashboard", headers=bob_headers).json()["metrics"]["total_tasks"] == 0
+
+    # 3. Create Bob's own data and verify Bob sees only Bob's data
+    bt = client.post(
+        "/api/tasks",
+        headers=bob_headers,
+        json={"title": "Bob 专属任务", "priority": "P1", "scheduled_date": "2026-12-10"},
+    )
+    assert bt.status_code == 200
+    bg = client.post(
+        "/api/goals",
+        headers=bob_headers,
+        json={"title": "Bob 专属目标", "level": "month", "period_key": "2026-12"},
+    )
+    assert bg.status_code == 200
+    bp = client.post(
+        "/api/providers",
+        headers=bob_headers,
+        json={
+            "name": "Bob Private LLM",
+            "provider_type": "deepseek",
+            "base_url": "https://api.example.com/v1",
+            "api_key": "sk-bob-secret",
+            "model_name": "gpt-bob",
+            "is_default": True,
+        },
+    )
+    assert bp.status_code == 200
+    client.put("/api/settings", headers=bob_headers, json={"work_start": "10:30"})
+
+    bob_tasks = client.get("/api/tasks", headers=bob_headers).json()["tasks"]
+    assert [t["title"] for t in bob_tasks] == ["Bob 专属任务"]
+    bob_goals = client.get("/api/goals", headers=bob_headers).json()["goals"]
+    assert [g["title"] for g in bob_goals] == ["Bob 专属目标"]
+    bob_provs = client.get("/api/providers", headers=bob_headers).json()["providers"]
+    assert [p["name"] for p in bob_provs] == ["Bob Private LLM"]
+    assert client.get("/api/settings", headers=bob_headers).json()["settings"]["work_start"] == "10:30"
+
+    # 4. Verify Owner's data is completely untouched and contains zero Bob records
+    owner_tasks = client.get("/api/tasks", headers=owner_headers).json()["tasks"]
+    assert [t["title"] for t in owner_tasks] == ["Owner 私密日程"]
+    owner_goals = client.get("/api/goals", headers=owner_headers).json()["goals"]
+    assert [g["title"] for g in owner_goals] == ["Owner 私密年度目标"]
+    owner_provs = client.get("/api/providers", headers=owner_headers).json()["providers"]
+    assert [p["name"] for p in owner_provs] == ["Owner Private LLM"]
+    assert client.get("/api/settings", headers=owner_headers).json()["settings"]["work_start"] == "08:00"
+
+    # 5. Scheduler multi-user reminder scan runs cleanly across all isolated user DBs
+    scan_res = asyncio.run(sop_scheduler.check_due_task_reminders())
+    assert "checked" in scan_res and "sent_ids" in scan_res
+
+
+def test_web_push_auto_vapid_subscribe_send_and_prune(client: TestClient):
+    import base64
+    from backend.services import notifier as ntf_mod
+
+    # 1. Auto-generate & persist VAPID public key (65-byte uncompressed P-256 point, base64url)
+    k1 = client.get("/api/notifications/vapid-key")
+    assert k1.status_code == 200
+    pub1 = k1.json()["public_key"]
+    assert pub1
+    padded = pub1 + "=" * ((4 - len(pub1) % 4) % 4)
+    raw_pub = base64.urlsafe_b64decode(padded)
+    assert len(raw_pub) == 65 and raw_pub[0] == 0x04
+
+    k2 = client.get("/api/notifications/vapid-key")
+    assert k2.json()["public_key"] == pub1
+
+    # 2. Subscribe an Apple APNs Web Push endpoint & verify listing
+    apple_ep = "https://web.push.apple.com/Q_test_device_token_12345"
+    sub_res = client.post(
+        "/api/notifications/subscribe",
+        json={
+            "endpoint": apple_ep,
+            "keys": {"p256dh": "BTestP256dhKeyValue", "auth": "TestAuthSecret"},
+        },
+    )
+    assert sub_res.status_code == 200
+    assert sub_res.json()["ok"] is True
+
+    list_res = client.get("/api/notifications/subscriptions")
+    assert list_res.status_code == 200
+    body = list_res.json()
+    assert body["web_push_ready"] is True
+    assert len(body["subscriptions"]) == 1
+    assert body["subscriptions"][0]["platform"] == "Apple (iOS / macOS)"
+
+    # 3. Trigger test notification -> verify webpush called with valid non-.local VAPID claim
+    sent_calls = []
+
+    def fake_webpush(**kwargs):
+        sent_calls.append(kwargs)
+        return None
+
+    with patch.object(ntf_mod, "webpush", side_effect=fake_webpush):
+        t_res = client.post("/api/notifications/test")
+    assert t_res.status_code == 200
+    wp_results = t_res.json()["results"]["web_push"]
+    assert len(wp_results) == 1 and wp_results[0]["ok"] is True
+    assert len(sent_calls) == 1
+    assert not sent_calls[0]["vapid_claims"]["sub"].endswith(".local")
+    assert sent_calls[0]["headers"]["Urgency"] == "high"
+
+    # 4. Expired endpoint (410 Gone) -> automatically pruned from DB
+    class FakeResp410:
+        status_code = 410
+
+    def fake_webpush_410(**kwargs):
+        exc = ntf_mod.WebPushException("410 Gone")
+        exc.response = FakeResp410()
+        raise exc
+
+    with patch.object(ntf_mod, "webpush", side_effect=fake_webpush_410):
+        t_res2 = client.post("/api/notifications/test")
+    assert t_res2.status_code == 200
+    assert t_res2.json()["results"]["web_push"][0]["ok"] is False
+    assert client.get("/api/notifications/subscriptions").json()["subscriptions"] == []
+
+    # 5. Re-subscribe & explicit DELETE unsubscribe
+    client.post(
+        "/api/notifications/subscribe",
+        json={"endpoint": apple_ep, "keys": {"p256dh": "BTestP256dhKeyValue", "auth": "TestAuthSecret"}},
+    )
+    assert len(client.get("/api/notifications/subscriptions").json()["subscriptions"]) == 1
+    del_res = client.request("DELETE", "/api/notifications/subscribe", json={"endpoint": apple_ep})
+    assert del_res.status_code == 200
+    assert del_res.json()["deleted"] == 1
+    assert client.get("/api/notifications/subscriptions").json()["subscriptions"] == []
+
+
+def test_reschedule_updates_task_description_and_gzip_enabled(client: TestClient):
+    # 1. Create a task with an initial description
+    t_res = client.post(
+        "/api/tasks",
+        json={
+            "title": "下午需求评审",
+            "description": "原始描述：全量接口评审（2小时）",
+            "priority": "P0",
+            "scheduled_date": "2026-12-12",
+            "start_time": "14:00",
+            "end_time": "16:00",
+            "duration_minutes": 120,
+        },
+    )
+    assert t_res.status_code == 200
+    task = t_res.json()["task"]
+
+    # 2. Simulate AI reschedule returning an updated description for the kept task
+    async def fake_resched_chat(messages, **kwargs):
+        payload = {
+            "rationale": "压缩评审时长并聚焦支付与风控核心模块。",
+            "in_progress_updates": [],
+            "new_tasks": [],
+            "kept_tasks": [
+                {
+                    "id": task["id"],
+                    "title": task["title"],
+                    "description": "压缩至 1 小时：仅聚焦支付模块与风控核心接口评审",
+                    "priority": "P0",
+                    "start_time": "15:00",
+                    "end_time": "16:00",
+                    "duration_minutes": 60,
+                    "note": "缩短为 1 小时聚焦核心",
+                }
+            ],
+            "deferred_tasks": [],
+        }
+        return LLMResponse(json.dumps(payload, ensure_ascii=False), "gemini/gemini-2.5-pro", "Gem", "gemini", 90, {})
+
+    with patch("backend.services.llm_router.llm_router.chat", side_effect=fake_resched_chat):
+        prop_res = client.post(
+            "/api/reschedule/propose",
+            json={
+                "situation": "下午需求评审改到 15:00-16:00，只评审支付和风控核心接口",
+                "target_date": "2026-12-12",
+                "new_start_time": "14:00",
+            },
+        )
+    assert prop_res.status_code == 200
+    proposal = prop_res.json()["proposal"]
+    after = proposal["after_tasks"]
+    assert len(after) == 1
+    assert after[0]["description"] == "压缩至 1 小时：仅聚焦支付模块与风控核心接口评审"
+
+    # 3. Apply reschedule and verify updated description is persisted in DB
+    apply_res = client.post(
+        "/api/reschedule/apply",
+        json={
+            "after_tasks": after,
+            "deferred_tasks": [],
+            "new_tasks": [],
+            "target_date": "2026-12-12",
+        },
+    )
+    assert apply_res.status_code == 200
+    tasks_after = client.get("/api/tasks?scheduled_date=2026-12-12").json()["tasks"]
+    updated = next(x for x in tasks_after if x["id"] == task["id"])
+    assert updated["start_time"] == "15:00"
+    assert updated["end_time"] == "16:00"
+    assert updated["description"] == "压缩至 1 小时：仅聚焦支付模块与风控核心接口评审"
+
+    # 4. Verify GZip compression & immutable cache header on versioned static assets
+    js_res = client.get("/js/api.js?v=46", headers={"Accept-Encoding": "gzip"})
+    assert js_res.status_code == 200
+    assert "immutable" in (js_res.headers.get("cache-control") or "")
+    assert js_res.headers.get("content-encoding") == "gzip"
+
+
+def test_security_hardening_headers_probes_csrf_and_rate_limit(client: TestClient):
+    from backend.services.security import security_guard
+
+    # 1. Security headers & X-Request-ID present on every response
+    h_res = client.get("/api/health")
+    assert h_res.status_code == 200
+    assert h_res.headers.get("x-content-type-options") == "nosniff"
+    assert h_res.headers.get("x-frame-options") == "DENY"
+    assert "default-src 'self'" in (h_res.headers.get("content-security-policy") or "")
+    assert h_res.headers.get("x-request-id")
+
+    # 2. Malicious scanner & query XSS probes are blocked with 403
+    assert client.get("/.env").status_code == 403
+    assert client.get("/wp-admin/install.php").status_code == 403
+    assert client.get("/api/tasks?scheduled_date=<script>alert(1)</script>").status_code == 403
+
+    # 3. Cross-origin cookie-only mutation blocked (CSRF defense)
+    evil_res = client.post(
+        "/api/tasks",
+        headers={"Authorization": "", "Origin": "https://evil-attacker.example", "Host": "clotho-server.top"},
+        json={"title": "CSRF test", "priority": "P2", "scheduled_date": "2026-12-10"},
+    )
+    assert evil_res.status_code == 403
+
+    # 4. Sliding-window rate limiting & login brute-force lockout
+    security_guard.reset()
+    security_guard.enabled_in_tests = True
+    orig_max_fail = security_guard.max_login_failures
+    security_guard.max_login_failures = 3
+    try:
+        for _ in range(3):
+            r = client.post("/api/auth/login", json={"username": "owner", "password": "wrong_password"})
+            assert r.status_code == 401
+        locked = client.post("/api/auth/login", json={"username": "owner", "password": "wrong_password"})
+        assert locked.status_code == 429
+    finally:
+        security_guard.max_login_failures = orig_max_fail
+        security_guard.enabled_in_tests = False
+        security_guard.reset()
+
+
+def test_custom_key_transport_and_storage_encryption(client: TestClient):
+    import base64
+    import sqlite3
+    from backend import database as db_mod
+    from backend.services.crypto_vault import aes_gcm_decrypt_bytes, aes_gcm_encrypt_bytes, derive_aes_key
+
+    # 1. Configure custom passphrase + enable BOTH transport & storage encryption
+    sec_upd = client.put(
+        "/api/security/config",
+        json={
+            "custom_passphrase": "MySuperSecretClothoKey#2026",
+            "transport_encryption_enabled": True,
+            "storage_encryption_enabled": True,
+        },
+    )
+    assert sec_upd.status_code == 200
+    sec_cfg = sec_upd.json()["security"]
+    assert sec_cfg["has_custom_key"] is True
+    assert sec_cfg["transport_encryption_enabled"] is True
+    assert sec_cfg["storage_encryption_enabled"] is True
+
+    # Verify passphrase check endpoint
+    assert client.post("/api/security/verify-passphrase", json={"passphrase": "MySuperSecretClothoKey#2026"}).status_code == 200
+    assert client.post("/api/security/verify-passphrase", json={"passphrase": "wrong_key"}).status_code == 403
+
+    # 2. Send an AES-256-GCM encrypted POST /api/tasks request & receive an AES-256-GCM encrypted response!
+    salt = base64.b64decode(sec_cfg["salt_b64"])
+    aes_key = derive_aes_key("MySuperSecretClothoKey#2026", salt)
+    plain_req = json.dumps(
+        {
+            "title": "端到端加密核心机密日程",
+            "description": "机密描述：Q4 架构重构方案",
+            "priority": "P0",
+            "scheduled_date": "2026-12-15",
+            "start_time": "10:00",
+            "end_time": "11:00",
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    iv_b64, ct_b64 = aes_gcm_encrypt_bytes(aes_key, plain_req)
+    enc_res = client.post(
+        "/api/tasks",
+        headers={"X-Clotho-Encrypted": "1", "X-Clotho-Accept-Encrypted": "1"},
+        json={"_enc": "v1", "iv": iv_b64, "ct": ct_b64},
+    )
+    assert enc_res.status_code == 200
+    assert enc_res.headers.get("x-clotho-encrypted") == "1"
+    enc_body = enc_res.json()
+    assert enc_body["_enc"] == "v1"
+    decrypted_resp = json.loads(aes_gcm_decrypt_bytes(aes_key, enc_body["iv"], enc_body["ct"]).decode("utf-8"))
+    created_tid = decrypted_resp["task"]["id"]
+    assert decrypted_resp["task"]["title"] == "端到端加密核心机密日程"
+
+    # 3. Inspect raw SQLite file directly -> verify stored title & description are encrypted on disk (enc:v1:...)
+    raw_conn = sqlite3.connect(str(db_mod.db.db_path))
+    raw_row = raw_conn.execute("SELECT title, description FROM tasks WHERE id = ?", (created_tid,)).fetchone()
+    raw_conn.close()
+    assert raw_row is not None
+    assert raw_row[0].startswith("enc:v1:")
+    assert raw_row[1].startswith("enc:v1:")
+    assert "机密" not in raw_row[0] and "机密" not in raw_row[1]
+
+    # 4. Normal API read transparently decrypts back to plaintext
+    tasks = client.get("/api/tasks?scheduled_date=2026-12-15").json()["tasks"]
+    assert tasks[0]["title"] == "端到端加密核心机密日程"
+    assert tasks[0]["description"] == "机密描述：Q4 架构重构方案"
+
+    # 5. Rotate custom passphrase & disable storage encryption -> cleanly restores plaintext on disk
+    rot = client.put(
+        "/api/security/config",
+        json={"custom_passphrase": "RotatedKey#2027", "storage_encryption_enabled": False, "transport_encryption_enabled": False},
+    )
+    assert rot.status_code == 200
+    raw_conn2 = sqlite3.connect(str(db_mod.db.db_path))
+    raw_row2 = raw_conn2.execute("SELECT title FROM tasks WHERE id = ?", (created_tid,)).fetchone()
+    raw_conn2.close()
+    assert raw_row2[0] == "端到端加密核心机密日程"
+
+
+def test_backup_export_obsidian_apple_calendar_and_runtime_logs(client: TestClient, tmp_path: Path):
+    import io
+    import zipfile
+
+    # Seed sample goal & task
+    g = client.post(
+        "/api/goals",
+        json={"title": "年度架构演进 OKR", "level": "month", "period_key": "2026-12", "description": "聚焦高可用"},
+    ).json()["goal"]
+    client.post(
+        "/api/tasks",
+        json={
+            "title": "编写 Obsidian 与苹果日历联动文档",
+            "description": "补充导入步骤与订阅说明",
+            "priority": "P0",
+            "scheduled_date": "2026-12-16",
+            "start_time": "09:30",
+            "end_time": "10:30",
+            "remind_before_minutes": 15,
+            "goal_id": g["id"],
+        },
+    )
+
+    # 1. Scheduled backup config + manual backups + retention + download + delete
+    b_cfg = client.put(
+        "/api/backups/config",
+        json={"enabled": True, "frequency": "daily", "hour": 4, "minute": 30, "retain_count": 2, "encrypt_backup": False},
+    )
+    assert b_cfg.status_code == 200
+    assert b_cfg.json()["config"]["hour"] == 4 and b_cfg.json()["config"]["minute"] == 30
+
+    b1 = client.post("/api/backups/run").json()["backup"]
+    dl = client.get(f"/api/backups/{b1['filename']}/download")
+    assert dl.status_code == 200 and len(dl.content) > 1000
+    assert client.delete(f"/api/backups/{b1['filename']}").status_code == 200
+
+    # 2. Export ZIP for Notion & Obsidian (all-in-one bundle)
+    exp = client.get("/api/export/download?format=bundle")
+    assert exp.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(exp.content)) as zf:
+        names = set(zf.namelist())
+        assert "Notion-Import/Tasks.csv" in names
+        assert "Notion-Import/Goals_OKR.csv" in names
+        assert "Obsidian-Vault/00-Dashboard/Clotho-MOC.md" in names
+        assert "Obsidian-Vault/02-Daily/2026-12-16.md" in names
+        tasks_csv = zf.read("Notion-Import/Tasks.csv").decode("utf-8-sig")
+        assert "编写 Obsidian 与苹果日历联动文档" in tasks_csv
+        obs_daily = zf.read("Obsidian-Vault/02-Daily/2026-12-16.md").decode("utf-8")
+        assert "type: clotho-daily" in obs_daily and "[[01-Goals/" in obs_daily
+
+    # 3. Obsidian integration direct vault sync + URI builder
+    vault_dir = tmp_path / "MyObsidianVault"
+    vault_dir.mkdir()
+    obs_upd = client.put(
+        "/api/integrations/obsidian",
+        json={"enabled": True, "vault_name": "MyObsidianVault", "vault_path": str(vault_dir), "subfolder": "Clotho"},
+    )
+    assert obs_upd.status_code == 200
+    sync_res = client.post("/api/integrations/obsidian/sync")
+    assert sync_res.status_code == 200 and sync_res.json()["written_files"] >= 3
+    assert (vault_dir / "Clotho" / "00-Dashboard" / "Clotho-MOC.md").exists()
+    uri_res = client.get("/api/integrations/obsidian/daily-uri?date=2026-12-16")
+    assert uri_res.status_code == 200 and uri_res.json()["uri"].startswith("obsidian://new?")
+
+    # 4. Apple Calendar live ICS subscription feed & token rotation
+    ac_upd = client.put(
+        "/api/integrations/apple-calendar",
+        json={"enabled": True, "mode": "ics_feed", "calendar_name": "Clotho 专属日程", "include_done": True},
+    )
+    assert ac_upd.status_code == 200
+    ac_cfg = ac_upd.json()["apple_calendar"]
+    feed_path = f"/api/integrations/apple-calendar/feed/{ac_cfg['user_id']}/{ac_cfg['feed_token']}.ics"
+    ics_res = client.get(feed_path)
+    assert ics_res.status_code == 200
+    assert "BEGIN:VCALENDAR" in ics_res.text
+    assert "BEGIN:VEVENT" in ics_res.text
+    assert "BEGIN:VALARM" in ics_res.text
+    assert "编写 Obsidian 与苹果日历联动文档" in ics_res.text
+    assert client.get(f"/api/integrations/apple-calendar/feed/{ac_cfg['user_id']}/invalid_token.ics").status_code == 404
+
+    rot = client.post("/api/integrations/apple-calendar/rotate-token")
+    assert rot.status_code == 200
+    assert client.get(feed_path).status_code == 404  # Old token invalidated!
+
+    # 5. System runtime logs RBAC: non-admin receives 403; `owner` and `Dymone` both have full access
+    regular_reg = client.post(
+        "/api/auth/register",
+        json={"username": "regular_viewer", "display_name": "Viewer", "password": "viewer_user_pass"},
+    )
+    assert regular_reg.status_code == 200
+    regular_headers = {"Authorization": f"Bearer {regular_reg.json()['token']}"}
+    assert client.get("/api/system/logs?limit=50", headers=regular_headers).status_code == 403
+    assert client.get("/api/system/logs/download", headers=regular_headers).status_code == 403
+    assert client.post("/api/system/logs/clear", headers=regular_headers).status_code == 403
+
+    # `owner` can access runtime logs
+    owner_logs = client.get("/api/system/logs?limit=50")
+    assert owner_logs.status_code == 200
+
+    dymone_reg = client.post(
+        "/api/auth/register",
+        json={"username": "Dymone", "display_name": "Dymone", "password": "dymone_admin_pass"},
+    )
+    assert dymone_reg.status_code == 200
+    dymone_body = dymone_reg.json()
+    assert dymone_body["profile"]["is_admin"] is True
+    assert dymone_body["profile"]["role"] == "admin"
+    dymone_headers = {"Authorization": f"Bearer {dymone_body['token']}"}
+
+    logs_res = client.get("/api/system/logs?limit=50", headers=dymone_headers)
+    assert logs_res.status_code == 200
+    assert logs_res.json()["total"] > 0
+    log_dl = client.get("/api/system/logs/download", headers=dymone_headers)
+    assert log_dl.status_code == 200 and "Clotho" in log_dl.text
+
+    # 6. Background effect ("stars" / "snow") & auto-sync config (default 3 min, user customizable)
+    def_settings = client.get("/api/settings", headers=dymone_headers).json()["settings"]
+    assert def_settings["appearance_config"]["bg_effect"] == "stars"
+    assert def_settings["sync_config"]["auto_sync_enabled"] is True
+    assert def_settings["sync_config"]["interval_minutes"] == 3
+
+    upd_cfg = client.put(
+        "/api/settings",
+        headers=dymone_headers,
+        json={
+            "appearance_config": {"theme_mode": "dark", "liquid_glass_opacity": 0.62, "bg_effect": "snow"},
+            "sync_config": {"auto_sync_enabled": True, "interval_minutes": 5},
+        },
+    )
+    assert upd_cfg.status_code == 200
+    st2 = upd_cfg.json()["settings"]
+    assert st2["appearance_config"]["bg_effect"] == "snow"
+    assert st2["sync_config"] == {"auto_sync_enabled": True, "interval_minutes": 5}
+
+    # Verify clamping & invalid fallback
+    upd_clamp = client.put(
+        "/api/settings",
+        headers=dymone_headers,
+        json={
+            "appearance_config": {"bg_effect": "invalid_fx"},
+            "sync_config": {"auto_sync_enabled": False, "interval_minutes": 999},
+        },
+    )
+    assert upd_clamp.status_code == 200
+    st3 = upd_clamp.json()["settings"]
+    assert st3["appearance_config"]["bg_effect"] == "stars"
+    assert st3["sync_config"] == {"auto_sync_enabled": False, "interval_minutes": 120}
+
+
+def test_async_review_generation_job_lifecycle(client):
+    """POST /api/reviews/generate-async queues a tracked review_jobs record, runs asynchronously, and can be listed/deleted."""
+    import time
+
+    fake_review = {
+        "id": "rev_async_test_1",
+        "title": "2026-W49 周复盘总结",
+        "level": "week",
+        "period_key": "2026-W49",
+        "model_used": "mock/test-model",
+        "okr_writebacks": [
+            {"type": "kr", "kr_id": "kr_1", "title": "测试 KR", "old_progress": 20, "new_progress": 60, "evidence": "完成 2 项任务"}
+        ],
+        "updated_goal_ids": [],
+    }
+
+    async def fake_gen(level, period_key=None, provider_id=None):
+        return fake_review
+
+    with patch("backend.services.sop_engine.sop_engine.generate_period_review", side_effect=fake_gen):
+        start_res = client.post("/api/reviews/generate-async", json={"level": "week", "period_key": "2026-W49"})
+        assert start_res.status_code == 200
+        job = start_res.json()["job"]
+        assert job["id"].startswith("rvj_")
+        assert job["level"] == "week"
+
+        # Poll until background task completes
+        final_job = None
+        for _ in range(30):
+            list_res = client.get("/api/reviews/jobs")
+            assert list_res.status_code == 200
+            jobs = list_res.json()["jobs"]
+            matched = [j for j in jobs if j["id"] == job["id"]]
+            if matched and matched[0]["status"] == "done":
+                final_job = matched[0]
+                break
+            time.sleep(0.05)
+
+    assert final_job is not None
+    assert final_job["review_id"] == "rev_async_test_1"
+    assert final_job["writeback_count"] == 1
+    assert final_job["progress"] == 100
+
+    del_res = client.delete(f"/api/reviews/jobs/{job['id']}")
+    assert del_res.status_code == 200
+    after_jobs = client.get("/api/reviews/jobs").json()["jobs"]
+    assert all(j["id"] != job["id"] for j in after_jobs)
+
+
+def test_smart_schedule_creates_tasks_when_day_is_empty(client):
+    """When today's schedule is empty, /api/reschedule/propose creates a fresh daily schedule instead of returning empty."""
+    llm_reply = {
+        "rationale": "今日日程为空，已按你的描述与时间约束生成 2 项时间块任务。",
+        "in_progress_updates": [],
+        "new_tasks": [
+            {
+                "title": "撰写产品需求文档",
+                "description": "完成核心流程图与边界条件说明",
+                "priority": "P0",
+                "start_time": "10:00",
+                "end_time": "11:30",
+                "duration_minutes": 90,
+                "status": "todo",
+                "is_locked": False,
+                "kind": "planned",
+                "note": "AI 智能排程新建",
+            },
+            {
+                "title": "下午外出沟通",
+                "description": "现场对接核心需求",
+                "priority": "P1",
+                "start_time": "16:00",
+                "end_time": "17:00",
+                "duration_minutes": 60,
+                "status": "todo",
+                "is_locked": True,
+                "kind": "planned",
+                "note": "固定外出",
+            },
+        ],
+        "kept_tasks": [],
+        "deferred_tasks": [],
+    }
+    with patch(
+        "backend.services.llm_router.llm_router.chat",
+        AsyncMock(return_value=LLMResponse(json.dumps(llm_reply, ensure_ascii=False), "gemini/gemini-2.5-flash", "Gem", "gemini", 60, {})),
+    ):
+        prop_res = client.post(
+            "/api/reschedule/propose",
+            json={"situation": "上午写需求文档，下午 4 点外出沟通", "target_date": "2026-12-18", "new_start_time": "09:30"},
+        )
+    assert prop_res.status_code == 200
+    proposal = prop_res.json()["proposal"]
+    assert proposal["mode"] == "create"
+    assert len(proposal["new_tasks"]) == 2
+    assert proposal["new_tasks"][0]["kind"] == "planned"
+    assert proposal["new_tasks"][0]["is_locked"] is False
+
+    apply_res = client.post(
+        "/api/reschedule/apply",
+        json={
+            "target_date": "2026-12-18",
+            "after_tasks": proposal["after_tasks"],
+            "new_tasks": proposal["new_tasks"],
+            "deferred_tasks": [],
+            "situation": "上午写需求文档，下午 4 点外出沟通",
+        },
+    )
+    assert apply_res.status_code == 200
+    day_tasks = client.get("/api/tasks?scheduled_date=2026-12-18").json()["tasks"]
+    assert len(day_tasks) == 2
+    assert any(t["title"] == "撰写产品需求文档" and t["start_time"] == "10:00" for t in day_tasks)
+
+
+def test_annual_goal_wizard_and_monthly_decomposition(client):
+    import time
+
+    wizard_round1 = {
+        "draft": {
+            "objective_title": "完成核心项目独立负责并建立专业影响力",
+            "description": "兼顾项目交付与方法论沉淀",
+            "rationale": "将年度目标拆为可量化交付与认证两项核心结果",
+            "key_results": [
+                {"title": "独立主导 2 个核心版本按期上线", "metric_name": "上线项目数", "target_value": 2, "unit": "个", "weight": 60, "criteria": "零 P0 事故按期交付"},
+                {"title": "通过专业架构师认证", "metric_name": "考试状态", "target_value": 100, "unit": "%", "weight": 40, "criteria": "拿到正式证书"},
+            ],
+        },
+        "questions": [
+            {
+                "id": "q1",
+                "question": "今年在职业交付与考证之间的精力分配更偏向哪种？",
+                "options": ["项目交付为主（7:3）", "两者均衡推进（5:5）"],
+                "placeholder": "输入自定义比例",
+            }
+        ],
+        "ready_to_confirm": False,
+    }
+    wizard_round2 = {
+        "draft": {
+            "objective_title": "主导核心项目高质交付并顺带拿下专业认证",
+            "description": "以 7:3 精力分配主攻项目交付",
+            "rationale": "已按用户决策将项目交付权重提升至 70%",
+            "key_results": [
+                {"title": "独立主导 2 个核心版本按期上线", "metric_name": "上线项目数", "target_value": 2, "unit": "个", "weight": 70, "criteria": "零 P0 事故按期交付"},
+                {"title": "通过专业架构师认证", "metric_name": "考试状态", "target_value": 100, "unit": "%", "weight": 30, "criteria": "拿到正式证书"},
+            ],
+        },
+        "questions": [],
+        "ready_to_confirm": True,
+    }
+
+    with patch(
+        "backend.services.llm_router.llm_router.chat",
+        AsyncMock(side_effect=[
+            LLMResponse(json.dumps(wizard_round1, ensure_ascii=False), "gemini/gemini-2.5-flash", "Gem", "gemini", 50, {}),
+            LLMResponse(json.dumps(wizard_round2, ensure_ascii=False), "gemini/gemini-2.5-flash", "Gem", "gemini", 50, {}),
+        ]),
+    ):
+        r1 = client.post(
+            "/api/goals/annual-wizard/step",
+            json={"period_key": "2026", "user_input": "今年想独立负责核心项目并考过专业证书", "round_num": 1},
+        )
+        assert r1.status_code == 200
+        d1 = r1.json()
+        assert len(d1["draft"]["key_results"]) == 2
+        assert len(d1["questions"]) == 1
+
+        r2 = client.post(
+            "/api/goals/annual-wizard/step",
+            json={
+                "period_key": "2026",
+                "user_input": "按项目优先",
+                "current_draft": d1["draft"],
+                "answers": [{"question": d1["questions"][0]["question"], "answer": "项目交付为主（7:3）"}],
+                "round_num": 2,
+            },
+        )
+        assert r2.status_code == 200
+        d2 = r2.json()
+        assert d2["draft"]["key_results"][0]["weight"] == 70
+        assert d2["ready_to_confirm"] is True
+
+    # Create confirmed annual goal
+    created_y = client.post(
+        "/api/goals",
+        json={
+            "level": "year",
+            "period_key": "2026",
+            "title": d2["draft"]["title"],
+            "description": d2["draft"]["description"],
+            "is_draft": False,
+            "key_results": d2["draft"]["key_results"],
+        },
+    )
+    assert created_y.status_code == 200
+    year_goal = created_y.json()["goal"]
+
+    # Decompose Annual Goal into Monthly OKR async
+    monthly_reply = {
+        "objective_title": "完成首个核心项目架构设计与启动评审",
+        "description": "承接年度项目交付目标",
+        "rationale": "拆解年度 KR1 到 2026-12 月度里程碑",
+        "key_results": [
+            {"title": "完成核心系统 PRD 与技术方案评审", "metric_name": "评审文档", "target_value": 1, "unit": "份", "weight": 60, "criteria": "团队签字通过"},
+            {"title": "完成架构师认证第一轮刷题", "metric_name": "刷题量", "target_value": 300, "unit": "题", "weight": 40, "criteria": "正确率>=80%"},
+        ],
+    }
+    with patch(
+        "backend.services.llm_router.llm_router.chat",
+        AsyncMock(return_value=LLMResponse(json.dumps(monthly_reply, ensure_ascii=False), "gemini/gemini-2.5-flash", "Gem", "gemini", 40, {})),
+    ):
+        dec_res = client.post(
+            f"/api/goals/{year_goal['id']}/decompose-monthly-async",
+            json={"month_period_key": "2026-12", "user_focus": "优先启动项目方案"},
+        )
+        assert dec_res.status_code == 200
+        month_goal_id = dec_res.json()["goal"]["id"]
+        assert dec_res.json()["goal"]["parent_id"] == year_goal["id"]
+        assert dec_res.json()["goal"]["level"] == "month"
+
+        done_goal = None
+        for _ in range(40):
+            goals_list = client.get("/api/goals").json()["goals"]
+            cur = next((g for g in goals_list if g["id"] == month_goal_id), None)
+            if cur and cur["extraction_status"] == "done":
+                done_goal = cur
+                break
+            time.sleep(0.05)
+
+    assert done_goal is not None
+    assert len(done_goal["key_results"]) == 2
+    assert sum(kr["weight"] for kr in done_goal["key_results"]) == 100
+
+
+def test_three_pacing_modes_draft_generation_and_selective_mode_approval(client):
+    llm_draft_reply = {
+        "title": "2026-12-20 每日计划",
+        "diff_notes": "已根据你的优先关键词生成硬核、普通、休闲三档推进方案。",
+        "default_pacing_mode": "normal",
+        "mode_variants": {
+            "hardcore": {
+                "label": "硬核模式",
+                "intensity": "高密度冲刺 · 深度专注 6h+",
+                "goal_progress_forecast": "当日推进周 KR1 +35%，KR2 +20%",
+                "estimated_completion_time": "预计提前 2 天达成当周目标",
+                "summary": "上午与下午双段深度攻坚",
+                "markdown": "## 硬核模式日程\n- 09:00-12:00 核心攻坚\n- 14:00-17:00 性能压测\n- 17:30-19:00 复盘收尾",
+                "goals": [],
+                "tasks": [
+                    {"title": "硬核核心攻坚", "description": "高强度开发", "priority": "P0", "scheduled_date": "2026-12-20", "start_time": "09:00", "end_time": "12:00", "duration_minutes": 180},
+                    {"title": "硬核性能压测", "description": "全链路压测", "priority": "P0", "scheduled_date": "2026-12-20", "start_time": "14:00", "end_time": "17:00", "duration_minutes": 180},
+                    {"title": "硬核复盘收尾", "description": "总结输出", "priority": "P1", "scheduled_date": "2026-12-20", "start_time": "17:30", "end_time": "19:00", "duration_minutes": 90},
+                ],
+            },
+            "normal": {
+                "label": "普通模式",
+                "intensity": "稳健均衡 · 深度专注 4h",
+                "goal_progress_forecast": "当日推进周 KR1 +20%，稳步按期达成",
+                "estimated_completion_time": "预计按原定周日节点达成目标",
+                "summary": "保持可持续的每日节奏",
+                "markdown": "## 普通模式日程\n- 09:30-11:30 核心开发\n- 14:30-16:30 联调测试",
+                "goals": [],
+                "tasks": [
+                    {"title": "普通核心开发", "description": "主流程开发", "priority": "P0", "scheduled_date": "2026-12-20", "start_time": "09:30", "end_time": "11:30", "duration_minutes": 120},
+                    {"title": "普通联调测试", "description": "接口联调", "priority": "P1", "scheduled_date": "2026-12-20", "start_time": "14:30", "end_time": "16:30", "duration_minutes": 120},
+                ],
+            },
+            "relaxed": {
+                "label": "休闲模式",
+                "intensity": "轻量保底 · 仅保核心 P0（2h）",
+                "goal_progress_forecast": "当日推进周 KR1 +10%，保留恢复精力",
+                "estimated_completion_time": "预计顺延约 1-2 天达成当周目标",
+                "summary": "只做最关键的一件事",
+                "markdown": "## 休闲模式日程\n- 10:00-12:00 轻量保底 P0",
+                "goals": [],
+                "tasks": [
+                    {"title": "休闲保底核心任务", "description": "只做最关键 P0", "priority": "P0", "scheduled_date": "2026-12-20", "start_time": "10:00", "end_time": "12:00", "duration_minutes": 120},
+                ],
+            },
+        },
+    }
+
+    with patch(
+        "backend.services.llm_router.llm_router.chat",
+        AsyncMock(return_value=LLMResponse(json.dumps(llm_draft_reply, ensure_ascii=False), "gemini/gemini-2.5-flash", "Gem", "gemini", 80, {})),
+    ):
+        gen_res = client.post(
+            "/api/drafts/generate",
+            json={
+                "level": "day",
+                "period_key": "2026-12-20",
+                "pacing_mode": "normal",
+                "priority_keywords": ["核心版本上线", "架构师认证"],
+                "user_focus": "优先推进核心模块",
+            },
+        )
+    assert gen_res.status_code == 200
+    draft = gen_res.json()["draft"]
+    structured = draft["latest_version"]["structured"]
+    assert "mode_variants" in structured
+    for m in ("hardcore", "normal", "relaxed"):
+        assert m in structured["mode_variants"]
+        assert structured["mode_variants"][m]["goal_progress_forecast"]
+        assert structured["mode_variants"][m]["estimated_completion_time"]
+
+    # Approve specifically choosing the "relaxed" mode
+    app_res = client.post(f"/api/drafts/{draft['id']}/approve", json={"selected_mode": "relaxed"})
+    assert app_res.status_code == 200
+    created_tasks = app_res.json()["created_tasks"]
+    assert len(created_tasks) == 1
+    assert created_tasks[0]["title"] == "休闲保底核心任务"
+
+
+def test_link_weekly_okr_to_monthly_okr(client):
+    # Weekly OKR created BEFORE monthly OKR -> initially unlinked
+    w_res = client.post(
+        "/api/goals",
+        json={"level": "week", "period_key": "2026-W50", "title": "本周完成初版原型", "is_draft": False},
+    )
+    assert w_res.status_code == 200
+    week_goal = w_res.json()["goal"]
+    assert week_goal["parent_id"] is None
+
+    m_res = client.post(
+        "/api/goals",
+        json={"level": "month", "period_key": "2026-12", "title": "12 月上线新版本", "is_draft": False},
+    )
+    assert m_res.status_code == 200
+    month_goal = m_res.json()["goal"]
+
+    # One-click link weekly OKR to monthly OKR via PATCH
+    patch_res = client.patch(f"/api/goals/{week_goal['id']}", json={"parent_id": month_goal["id"]})
+    assert patch_res.status_code == 200
+    assert patch_res.json()["goal"]["parent_id"] == month_goal["id"]
+
+
+def test_annual_goal_tags_limit_cascade_and_legacy_backfill(client):
+    # 1. Annual goal creation auto-adds its KR tags into 2026 tag pool
+    y_res = client.post(
+        "/api/goals",
+        json={
+            "level": "year",
+            "period_key": "2026",
+            "title": "年度创作与健康提升",
+            "is_draft": False,
+            "key_results": [
+                {"title": "完成 12 幅色彩作业", "tag": "画画", "weight": 50},
+                {"title": "每周跳舞健身并每日饮水 2L", "tag": "身体健康", "weight": 50},
+            ],
+        },
+    )
+    assert y_res.status_code == 200
+    y_goal = y_res.json()["goal"]
+    assert y_goal["key_results"][0]["tag"] == "画画"
+    assert y_goal["key_results"][1]["tag"] == "身体健康"
+
+    tags_res = client.get("/api/tags?year_key=2026")
+    assert tags_res.status_code == 200
+    tags_data = tags_res.json()
+    assert tags_data["max_tags"] == 12
+    tag_names = [t["name"] for t in tags_data["tags"]]
+    assert "画画" in tag_names and "身体健康" in tag_names
+
+    # 2. Monthly goal reuses existing tags from 2026 pool and ignores out-of-pool custom tag
+    m_res = client.post(
+        "/api/goals",
+        json={
+            "level": "month",
+            "period_key": "2026-12",
+            "title": "12 月色彩练习",
+            "is_draft": False,
+            "key_results": [
+                {"title": "完成 2 张色彩作业", "tag": "画画", "weight": 60},
+                {"title": "无关杂项", "tag": "不存在的新标签", "weight": 40},
+            ],
+        },
+    )
+    assert m_res.status_code == 200
+    m_krs = m_res.json()["goal"]["key_results"]
+    assert m_krs[0]["tag"] == "画画"
+    assert m_krs[1]["tag"] == ""
+
+    # 3. Rename tag cascades to both annual and monthly KRs
+    paint_tag = next(t for t in tags_data["tags"] if t["name"] == "画画")
+    ren_res = client.patch(f"/api/tags/{paint_tag['id']}", json={"name": "绘画创作"})
+    assert ren_res.status_code == 200
+    all_goals = client.get("/api/goals").json()["goals"]
+    y_after = next(g for g in all_goals if g["id"] == y_goal["id"])
+    assert y_after["key_results"][0]["tag"] == "绘画创作"
+
+    # 4. Enforce strict 12 tags/year cap
+    for idx in range(10):
+        r = client.post("/api/tags", json={"year_key": "2026", "name": f"领域{idx + 1}"})
+        assert r.status_code == 200
+    r_over = client.post("/api/tags", json={"year_key": "2026", "name": "第十三个"})
+    assert r_over.status_code == 400
+    assert "12" in r_over.json()["detail"]
+
+    # 5. Legacy untagged goal backfill via AI on 2025
+    old_g = client.post(
+        "/api/goals",
+        json={
+            "level": "month",
+            "period_key": "2025-11",
+            "title": "历史未打标签月度目标",
+            "is_draft": False,
+            "key_results": [
+                {"title": "完成 3 幅速写作品", "weight": 50},
+                {"title": "每周跑步 3 次", "weight": 50},
+            ],
+        },
+    ).json()["goal"]
+    assert old_g["key_results"][0]["tag"] == ""
+
+    backfill_llm = {
+        "tags": ["画画", "身体健康"],
+        "goal_mappings": [
+            {
+                "goal_id": old_g["id"],
+                "tag": "画画",
+                "kr_tags": [
+                    {"kr_id": old_g["key_results"][0]["id"], "tag": "画画"},
+                    {"kr_id": old_g["key_results"][1]["id"], "tag": "身体健康"},
+                ],
+            }
+        ],
+    }
+    with patch(
+        "backend.services.llm_router.llm_router.chat",
+        AsyncMock(return_value=LLMResponse(json.dumps(backfill_llm, ensure_ascii=False), "gemini/gemini-2.5-flash", "Gem", "gemini", 45, {})),
+    ):
+        bf_res = client.post("/api/tags/backfill", json={"year_key": "2025", "force": False})
+    assert bf_res.status_code == 200
+    bf_data = bf_res.json()
+    assert bf_data["updated_krs"] == 2
+    assert set(bf_data["tags"]) == {"画画", "身体健康"}
+
+    refreshed = next(g for g in client.get("/api/goals").json()["goals"] if g["id"] == old_g["id"])
+    assert refreshed["key_results"][0]["tag"] == "画画"
+    assert refreshed["key_results"][1]["tag"] == "身体健康"
+
+
+def test_draft_never_loses_structured_tasks_on_empty_variant_or_markdown_only(client):
+    # Case A: LLM populates top-level tasks, but leaves mode_variants[*].tasks = [] while filling markdown
+    reply_a = {
+        "title": "2026-12-22 日计划",
+        "summary": "测试变体空任务兜底",
+        "markdown": "## 日程\n- 09:30-11:00 核心开发",
+        "tasks": [
+            {"title": "P0 核心开发", "priority": "P0", "scheduled_date": "2026-12-22", "start_time": "09:30", "end_time": "11:00"},
+            {"title": "P1 联调测试", "priority": "P1", "scheduled_date": "2026-12-22", "start_time": "14:00", "end_time": "15:30"},
+        ],
+        "mode_variants": {
+            "hardcore": {"markdown": "## 硬核\n- 09:00-12:00 冲刺", "goal_progress_forecast": "画画+25%、身体健康+20%", "tasks": []},
+            "normal": {"markdown": "## 普通\n- 09:30-11:00 稳步", "goal_progress_forecast": ["画画：推进 +15%", "身体健康：推进 +10%"], "tasks": []},
+            "relaxed": {"markdown": "## 休闲\n- 10:00-11:30 轻量", "goal_progress_forecast": "画画+10%", "tasks": []},
+        },
+    }
+    with patch(
+        "backend.services.llm_router.llm_router.chat",
+        AsyncMock(return_value=LLMResponse(json.dumps(reply_a, ensure_ascii=False), "gemini/gemini-2.5-flash", "Gem", "gemini", 50, {})),
+    ):
+        res_a = client.post("/api/drafts/generate", json={"level": "day", "period_key": "2026-12-22"})
+    assert res_a.status_code == 200
+    st_a = res_a.json()["draft"]["latest_version"]["structured"]
+    assert len(st_a["tasks"]) == 2
+    assert len(st_a["mode_variants"]["hardcore"]["tasks"]) >= 1
+    assert len(st_a["mode_variants"]["normal"]["tasks"]) >= 1
+    assert len(st_a["mode_variants"]["relaxed"]["tasks"]) >= 1
+    # Forecast normalized to list (never raw `、` string)
+    assert isinstance(st_a["mode_variants"]["hardcore"]["goal_progress_forecast"], list)
+    assert len(st_a["mode_variants"]["hardcore"]["goal_progress_forecast"]) == 2
+
+    # Case B: LLM forgets JSON tasks completely everywhere, putting schedule ONLY in Markdown table/bullets
+    reply_b = {
+        "title": "2026-12-23 日计划",
+        "summary": "仅 Markdown 排期",
+        "markdown": "## 今日精确时间块排期\n| 时段 | 优先级 | 任务 | 说明 |\n| --- | --- | --- | --- |\n| 09:30-11:00 | P0 | 完成色彩作业第3张 | 保持光影层次 |\n| 14:30-16:00 | P1 | 有氧舞蹈训练 | 补水 1L |",
+        "tasks": [],
+        "mode_variants": {
+            "hardcore": {"markdown": "", "tasks": []},
+            "normal": {"markdown": "", "tasks": []},
+            "relaxed": {"markdown": "", "tasks": []},
+        },
+    }
+    with patch(
+        "backend.services.llm_router.llm_router.chat",
+        AsyncMock(return_value=LLMResponse(json.dumps(reply_b, ensure_ascii=False), "gemini/gemini-2.5-flash", "Gem", "gemini", 50, {})),
+    ):
+        res_b = client.post("/api/drafts/generate", json={"level": "day", "period_key": "2026-12-23"})
+    assert res_b.status_code == 200
+    st_b = res_b.json()["draft"]["latest_version"]["structured"]
+    assert len(st_b["tasks"]) == 2
+    assert st_b["tasks"][0]["title"] == "完成色彩作业第3张"
+    assert st_b["tasks"][0]["start_time"] == "09:30"
+    assert len(st_b["mode_variants"]["normal"]["tasks"]) == 2
+    assert len(st_b["mode_variants"]["relaxed"]["tasks"]) == 1
+
+
+def test_soft_delete_trash_restore_retention_and_auto_purge(client):
+    from datetime import datetime, timedelta, timezone
+    from backend.database import db
+    from backend.services.trash_service import trash_service
+
+    # Default retention is 14 days
+    st = client.get("/api/trash/settings").json()
+    assert st["retention_days"] == 14
+
+    # Seed task, goal, and tag
+    t = client.post("/api/tasks", json={"title": "可恢复测试任务", "priority": "P0", "scheduled_date": "2026-12-25"}).json()["task"]
+    g = client.post("/api/goals", json={"level": "year", "period_key": "2026", "title": "可恢复年度目标", "is_draft": False, "key_results": [{"title": "测试KR", "tag": "画画", "weight": 100}]}).json()["goal"]
+    tag_obj = client.get("/api/tags?year_key=2026").json()["tags"][0]
+
+    # Soft-delete (deprecate) task, goal, and tag
+    dt_res = client.delete(f"/api/tasks/{t['id']}")
+    assert dt_res.status_code == 200 and dt_res.json()["deprecated"] is True
+    dg_res = client.delete(f"/api/goals/{g['id']}")
+    assert dg_res.status_code == 200 and dg_res.json()["deprecated"] is True
+    dtag_res = client.delete(f"/api/tags/{tag_obj['id']}")
+    assert dtag_res.status_code == 200 and dtag_res.json()["deprecated"] is True
+
+    # Verify hidden from active endpoints
+    assert all(x["id"] != t["id"] for x in client.get("/api/tasks?scheduled_date=2026-12-25").json()["tasks"])
+    assert all(x["id"] != g["id"] for x in client.get("/api/goals").json()["goals"])
+    assert all(x["id"] != tag_obj["id"] for x in client.get("/api/tags?year_key=2026").json()["tags"])
+
+    # Verify present in /api/trash and inspect full detail endpoint
+    trash = client.get("/api/trash").json()
+    assert trash["retention_days"] == 14
+    assert trash["counts"]["task"] >= 1
+    assert trash["counts"]["goal"] >= 1
+    assert trash["counts"]["tag"] >= 1
+
+    goal_detail_res = client.get(f"/api/trash/goal/{g['id']}")
+    assert goal_detail_res.status_code == 200
+    gd = goal_detail_res.json()
+    assert gd["record"]["title"] == "可恢复年度目标"
+    assert len(gd["key_results"]) == 1
+    assert gd["days_left"] >= 13
+
+    # Restore task & tag -> immediately active again
+    assert client.post("/api/trash/restore", json={"entity_type": "task", "id": t["id"]}).status_code == 200
+    assert client.post("/api/trash/restore", json={"entity_type": "tag", "id": tag_obj["id"]}).status_code == 200
+    assert any(x["id"] == t["id"] for x in client.get("/api/tasks?scheduled_date=2026-12-25").json()["tasks"])
+    assert any(x["id"] == tag_obj["id"] for x in client.get("/api/tags?year_key=2026").json()["tags"])
+
+    # Backdate deprecated goal by 15 days -> exceeds 14-day retention -> auto-purged!
+    old_iso = (datetime.now(timezone.utc) - timedelta(days=15)).replace(microsecond=0).isoformat()
+    with db.session() as conn:
+        conn.execute("UPDATE goals SET deleted_at = ? WHERE id = ?", (old_iso, g["id"]))
+    purged = trash_service.purge_expired_for_current_user()
+    assert purged >= 1
+    with db.session() as conn:
+        still = conn.execute("SELECT id FROM goals WHERE id = ?", (g["id"],)).fetchone()
+    assert still is None
+
+    # Update retention days setting (e.g. 7 days)
+    upd = client.put("/api/trash/settings", json={"retention_days": 7})
+    assert upd.status_code == 200
+    assert upd.json()["retention_days"] == 7

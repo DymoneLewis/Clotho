@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+data/
+.pytest_cache/
+.DS_Store
+desktop/.build/
+Clotho.app/
+.deploy_host
+xcuserdata/
+mobile/ios/dist/

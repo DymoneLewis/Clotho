@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Clotho" />
+  <title>Clotho — Personal SOP Workspace</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg?v=6" />
+  <link rel="apple-touch-icon" sizes="192x192" href="/icons/icon-192.png?v=1" />
+  <script src="/js/theme-boot.js?v=70"></script>
+  <link rel="stylesheet" href="/css/styles.css?v=70" />
+</head>
+<body>
+  <!-- Interactive Starry Sky Dynamic Poster Background -->
+  <canvas id="clotho-starfield" class="starfield-canvas" aria-hidden="true"></canvas>
+
+  <!-- Liquid Glass Login & Register Gate -->
+  <div id="login-screen" class="login-screen hidden">
+    <div class="login-card">
+      <div class="login-header">
+        <img src="/icons/icon.svg?v=6" alt="Clotho" class="login-logo" />
+        <h1>Clotho</h1>
+        <p>你的个人 AI SOP 与 Notion 联动工作区</p>
+      </div>
+      <div class="apple-segmented auth-mode-tabs" role="tablist" aria-label="登录或注册">
+        <button type="button" class="apple-seg-btn active" id="auth-tab-login" data-auth-mode="login">账号登录</button>
+        <button type="button" class="apple-seg-btn" id="auth-tab-register" data-auth-mode="register">注册账号</button>
+      </div>
+
+      <form id="login-form">
+        <div class="form-group" style="margin-bottom:12px">
+          <label class="field-label" for="login-username">用户名</label>
+          <input id="login-username" type="text" class="input" placeholder="请输入用户名" autocomplete="username" />
+        </div>
+        <div class="form-group" style="margin-bottom:12px">
+          <label class="field-label" for="login-password">密码</label>
+          <input id="login-password" type="password" class="input" placeholder="请输入登录密码" autocomplete="current-password" required />
+        </div>
+        <button type="submit" class="btn btn-primary btn-block" id="login-btn" style="margin-top:6px">登录进入工作区</button>
+        <p id="login-error" class="form-error hidden"></p>
+      </form>
+
+      <form id="register-form" class="hidden">
+        <div class="form-group" style="margin-bottom:10px">
+          <label class="field-label" for="reg-username">用户名 *</label>
+          <input id="reg-username" type="text" class="input" placeholder="2–32 位中英文、数字或下划线" autocomplete="username" required />
+        </div>
+        <div class="form-group" style="margin-bottom:10px">
+          <label class="field-label" for="reg-display-name">显示昵称</label>
+          <input id="reg-display-name" type="text" class="input" placeholder="可选，用于页面右上角展示" />
+        </div>
+        <div class="form-group" style="margin-bottom:10px">
+          <label class="field-label" for="reg-email">邮箱（可选）</label>
+          <input id="reg-email" type="email" class="input" placeholder="you@example.com" autocomplete="email" />
+        </div>
+        <div class="form-group" style="margin-bottom:10px">
+          <label class="field-label" for="reg-password">设置密码 *</label>
+          <input id="reg-password" type="password" class="input" placeholder="至少 4 位字符" autocomplete="new-password" required />
+        </div>
+        <div class="form-group" style="margin-bottom:12px">
+          <label class="field-label" for="reg-password2">确认密码 *</label>
+          <input id="reg-password2" type="password" class="input" placeholder="再次输入密码" autocomplete="new-password" required />
+        </div>
+        <button type="submit" class="btn btn-primary btn-block" id="register-btn" style="margin-top:6px">注册并进入工作区</button>
+        <p id="register-error" class="form-error hidden"></p>
+      </form>
+    </div>
+  </div>
+
+  <!-- Liquid Glass App Shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <!-- Top-Left Collapsed Liquid Glass Nav Orb (Desktop Collapsed + Mobile) -->
+    <button class="liquid-nav-orb" id="sidebar-expand-btn" title="展开导航菜单" aria-label="展开导航菜单" aria-expanded="false">
+      <span class="liquid-orb-glyph" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2.8" y="3.5" width="14.4" height="13" rx="3.4"/>
+          <path d="M7.6 3.5v13"/>
+          <path d="M10.8 8.2h3.4M10.8 11.6h2.4"/>
+        </svg>
+      </span>
+      <span class="orb-notif-dot hidden" id="orb-drafts-dot"></span>
+    </button>
+
+    <!-- Mobile Tap-Outside Backdrop for Dropdown Liquid Glass Nav -->
+    <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
+
+    <!-- Floating Liquid Glass Left Navigation + Independent Quick Action Dock -->
+    <div class="left-nav-cluster" id="left-nav-cluster">
+      <aside class="sidebar" id="main-sidebar">
+        <div class="workspace-switcher">
+          <div class="workspace-avatar">C</div>
+          <div class="workspace-meta">
+            <div class="workspace-name">Clotho</div>
+            <div class="workspace-sub">Personal SOP</div>
+          </div>
+          <button class="ghost-icon-btn" id="sidebar-collapse-btn" title="收起为左上角悬浮图标" aria-label="收起导航栏">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.2 9.6L8 5.8l3.8 3.8M4.2 12.6L8 8.8l3.8 3.8"/></svg>
+          </button>
+        </div>
+
+        <div class="sidebar-section-label">工作区</div>
+        <nav class="sidebar-nav" id="desktop-nav">
+          <button class="nav-item active" data-view="today">
+            <svg class="nav-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.2" y="3" width="11.6" height="10.8" rx="2"/><path d="M2.2 6.4h11.6M5.2 1.8v2.2M10.8 1.8v2.2"/></svg>
+            <span>日程安排</span>
+          </button>
+          <button class="nav-item" data-view="drafts">
+            <svg class="nav-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3.5 2.5h6.5L13 5.5v8a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z"/><path d="M9.5 2.5v3.2H13M5.2 8.2h5.6M5.2 10.8h3.8"/></svg>
+            <span>计划拟定</span>
+            <span class="nav-badge hidden" id="drafts-badge">0</span>
+          </button>
+          <button class="nav-item" data-view="goals">
+            <svg class="nav-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.8"/><circle cx="8" cy="8" r="2.6"/><circle cx="8" cy="8" r="0.7" fill="currentColor"/></svg>
+            <span>目标制定</span>
+          </button>
+          <button class="nav-item" data-view="dashboard">
+            <svg class="nav-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 13.5V8.5M6.2 13.5V5.2M9.8 13.5V7.2M13.5 13.5V3.2" stroke-linecap="round"/></svg>
+            <span>执行看板</span>
+          </button>
+          <button class="nav-item" data-view="reviews">
+            <svg class="nav-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.6" y="2.2" width="10.8" height="11.6" rx="1.8"/><path d="M5.2 5.6h5.6M5.2 8.2h5.6M5.2 10.8h3.4" stroke-linecap="round"/></svg>
+            <span>周期复盘</span>
+          </button>
+          <button class="nav-item" data-view="trash">
+            <svg class="nav-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.2h11"/><path d="M5.8 4.2V2.9a.7.7 0 0 1 .7-.7h3a.7.7 0 0 1 .7.7v1.3"/><path d="M3.8 4.2l.7 8.9a1.1 1.1 0 0 0 1.1 1h4.8a1.1 1.1 0 0 0 1.1-1l.7-8.9"/><path d="M6.6 7v4.4M9.4 7v4.4"/></svg>
+            <span>废弃箱</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <button class="sidebar-status-row" id="active-model-pill" title="点击切换内置模型">
+            <span class="status-dot"></span>
+            <span class="status-text" id="active-model-text">未配置模型</span>
+          </button>
+          <button class="sidebar-status-row" id="notion-status-pill" title="配置或同步 Notion">
+            <span class="status-dot"></span>
+            <span class="status-text" id="notion-status-text">Notion 未连接</span>
+          </button>
+          <div class="sidebar-starlight-hud" id="starfield-hud-text" title="背景明亮星辰数量随今日日程完成占比实时增加">✦ 星空待点亮</div>
+        </div>
+      </aside>
+
+      <!-- Independent Liquid Glass Rounded-Square Action Icons (Horizontal under expanded nav / Vertical under collapsed orb) -->
+      <div class="left-quick-dock" id="left-quick-dock" aria-label="系统设置、主题、通知与退出快捷区">
+        <button class="liquid-quick-btn" id="sidebar-settings-btn" data-view="settings" title="系统设置" aria-label="系统设置">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+        <button class="liquid-quick-btn" id="theme-toggle-btn" title="切换深浅色主题" aria-label="切换主题">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55"><path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.5 5.5 0 1 0 7 7Z"/></svg>
+        </button>
+        <button class="liquid-quick-btn" id="notif-bell-btn" title="提醒与通知记录" aria-label="提醒与通知记录">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55"><path d="M4.2 6.5a3.8 3.8 0 0 1 7.6 0c0 3 1.2 4.2 1.2 4.2H3s1.2-1.2 1.2-4.2ZM6.6 12.8a1.5 1.5 0 0 0 2.8 0"/></svg>
+        </button>
+        <button class="liquid-quick-btn liquid-quick-btn-danger" id="logout-btn" title="退出登录" aria-label="退出登录">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55"><path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6M10.5 11l3-3-3-3M13.2 8H6.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Main Document Canvas -->
+    <main class="main-area">
+      <!-- Scroll-reactive Top Navigation Backdrop (Transparent at top -> Solid theme color on scroll) -->
+      <div id="topbar-scroll-backdrop" class="topbar-scroll-backdrop" aria-hidden="true"></div>
+
+      <!-- Modular Floating Liquid Glass Top Navigation (Clotho食用指南, Sync, Jobs, Model Switcher, User Profile) -->
+      <header class="topbar">
+        <button type="button" class="topbar-module topbar-guide-module" id="topbar-guide-btn" title="查看 Clotho食用指南" aria-label="Clotho食用指南">
+          <svg class="topbar-guide-svg" width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3.2 4.4A2.2 2.2 0 0 1 5.4 2.8h4.2a2.4 2.4 0 0 1 2.4 2.4v11.6a1.8 1.8 0 0 0-1.8-1.8H3.2V4.4Z"/>
+            <path d="M16.8 4.4A2.2 2.2 0 0 0 14.6 2.8h-2.2a2.4 2.4 0 0 0-2.4 2.4v11.6a1.8 1.8 0 0 1 1.8-1.8h5V4.4Z"/>
+          </svg>
+          <span class="topbar-guide-label">Clotho食用指南</span>
+        </button>
+
+        <div class="topbar-modules-right">
+          <button class="topbar-module topbar-icon-pill hidden" id="topbar-server-btn" title="切换服务器 / 同步手机原生提醒" aria-label="服务器设置">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="2.8" width="11" height="4.2" rx="1.2"/><rect x="2.5" y="9" width="11" height="4.2" rx="1.2"/><circle cx="5" cy="4.9" r="0.6" fill="currentColor"/><circle cx="5" cy="11.1" r="0.6" fill="currentColor"/></svg>
+          </button>
+
+          <!-- Independent Manual Data Sync Button -->
+          <button class="topbar-module topbar-icon-pill topbar-sync-btn" id="topbar-sync-btn" title="手动拉取最新云端数据" aria-label="拉取最新数据">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.62"/><path d="M13.5 2.8v2.7h-2.7"/></svg>
+          </button>
+
+          <!-- Independent AI Async Generation Queue Liquid Glass Module -->
+          <button class="topbar-module topbar-jobs-module" id="topbar-jobs-btn" title="查看 AI 异步生成队列（复盘 / 计划草案 / 动态重排 / OKR 提炼）" aria-label="AI 队列">
+            <span class="mini-spinner hidden" id="topbar-jobs-spin"></span>
+            <svg class="topbar-jobs-idle-icon" id="topbar-jobs-idle-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2l1.2 3.3 3.3 1.2-3.3 1.2L8 11.2 6.8 7.9 3.5 6.7l3.3-1.2L8 2.2Z"/><path d="M12.6 10.6l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5-1.5-.6 1.5-.6.6-1.5Z"/></svg>
+            <span id="topbar-jobs-label">AI 队列</span>
+          </button>
+
+          <!-- Independent Flow-Expanding Model Switcher Liquid Glass Module (auto-width, pushes jobs pill left on expand) -->
+          <div class="topbar-module model-switcher-module" id="topbar-model-module" tabindex="-1">
+            <button type="button" class="model-switcher-trigger" id="topbar-model-btn" aria-expanded="false" title="点击展开切换默认 AI 模型">
+              <span class="status-dot-inline" id="topbar-model-dot"></span>
+              <span id="topbar-model-label">未配置模型</span>
+              <svg class="model-switcher-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>
+            </button>
+            <div class="model-switcher-dropdown" id="topbar-model-dropdown" role="listbox" aria-label="切换 AI 模型"></div>
+          </div>
+
+          <!-- Independent Top-Right User Avatar & Username Liquid Glass Module -->
+          <button class="topbar-module topbar-user-module" id="topbar-user-btn" title="查看与修改个人信息">
+            <span class="topbar-user-avatar" id="topbar-user-avatar">C</span>
+            <span class="topbar-user-name" id="topbar-user-name">Owner</span>
+          </button>
+        </div>
+      </header>
+
+      <div id="view-container" class="view-container">
+        <!-- Rendered dynamically -->
+      </div>
+    </main>
+
+    <!-- iPhone Notion-style Bottom Tab Bar -->
+    <nav class="mobile-tabbar" id="mobile-nav">
+      <button class="tab-item active" data-view="today">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="14" height="13" rx="2.5"/><path d="M3 8h14M6.5 2.5v2.5M13.5 2.5v2.5"/></svg>
+        <small>日程</small>
+      </button>
+      <button class="tab-item" data-view="drafts">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4.5 3h7.5l3.5 3.5V16a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M11.5 3v4h4M6.5 10.2h7M6.5 13.2h4.5"/></svg>
+        <small>计划</small>
+      </button>
+      <button class="tab-item" data-view="goals">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="7"/><circle cx="10" cy="10" r="3.2"/><circle cx="10" cy="10" r="0.9" fill="currentColor"/></svg>
+        <small>目标</small>
+      </button>
+      <button class="tab-item" data-view="dashboard">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3.5 16.5V10.5M7.8 16.5V6.5M12.2 16.5V8.8M16.5 16.5V4" stroke-linecap="round"/></svg>
+        <small>看板</small>
+      </button>
+      <button class="tab-item" data-view="reviews">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3.5" y="2.8" width="13" height="14.4" rx="2"/><path d="M6.5 7h7M6.5 10.2h7M6.5 13.4h4.2" stroke-linecap="round"/></svg>
+        <small>复盘</small>
+      </button>
+      <button class="tab-item" data-view="settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+        <small>设置</small>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Notion-style Modal -->
+  <div id="modal-overlay" class="modal-overlay hidden">
+    <div class="modal-dialog" id="modal-dialog"></div>
+  </div>
+
+  <!-- Subtle Floating Toast -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="/js/starfield.js?v=70"></script>
+  <script src="/js/api.js?v=70"></script>
+  <script src="/js/pickers.js?v=70"></script>
+  <script src="/js/app.js?v=70"></script>
+</body>
+</html>

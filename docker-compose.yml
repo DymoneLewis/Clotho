@@ -1,0 +1,13 @@
+services:
+  clotho:
+    build: .
+    container_name: clotho
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - APP_PASSWORD=${APP_PASSWORD:-tempo1234}
+      - DEFAULT_TIMEZONE=${DEFAULT_TIMEZONE:-Asia/Shanghai}
+      - DATA_DIR=/app/data
+    volumes:
+      - ./data:/app/data

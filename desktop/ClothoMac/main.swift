@@ -1,0 +1,817 @@
+import AppKit
+import Foundation
+import WebKit
+
+// MARK: - Helpers
+
+func detectLANIPAddress() -> String? {
+    var address: String?
+    var ifaddr: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return nil }
+    defer { freeifaddrs(ifaddr) }
+
+    for ptr in sequence(first: firstAddr, next: { $0.pointee.ifa_next }) {
+        let flags = Int32(ptr.pointee.ifa_flags)
+        let addr = ptr.pointee.ifa_addr.pointee
+        if (flags & (IFF_UP | IFF_RUNNING | IFF_LOOPBACK)) == (IFF_UP | IFF_RUNNING),
+           addr.sa_family == UInt8(AF_INET) {
+            let name = String(cString: ptr.pointee.ifa_name)
+            if name.hasPrefix("en") {
+                var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                if getnameinfo(
+                    ptr.pointee.ifa_addr,
+                    socklen_t(addr.sa_len),
+                    &hostname,
+                    socklen_t(hostname.count),
+                    nil,
+                    0,
+                    NI_NUMERICHOST
+                ) == 0 {
+                    address = String(cString: hostname)
+                    if name == "en0" { break }
+                }
+            }
+        }
+    }
+    return address
+}
+
+func readDotEnvPort(projectDir: String) -> Int {
+    let envPath = (projectDir as NSString).appendingPathComponent(".env")
+    guard let content = try? String(contentsOfFile: envPath, encoding: .utf8) else {
+        return 8000
+    }
+    for rawLine in content.components(separatedBy: .newlines) {
+        let line = rawLine.trimmingCharacters(in: .whitespaces)
+        if line.isEmpty || line.hasPrefix("#") { continue }
+        if line.hasPrefix("PORT=") {
+            let val = line.dropFirst("PORT=".count)
+                .trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+            if let port = Int(val), port > 0, port < 65536 {
+                return port
+            }
+        }
+    }
+    return 8000
+}
+
+// MARK: - Server Connection Manager (Cloud-First)
+
+let DEFAULT_CLOUD_SERVER_URL = "https://clotho-server.top"
+
+final class BackendManager {
+    let projectDir: String
+    let port: Int
+    let serverURLString: String
+    let isRemoteCloud: Bool
+    private var serverProcess: Process?
+    private(set) var ownsProcess: Bool = false
+
+    var baseURL: URL {
+        URL(string: serverURLString) ?? URL(string: DEFAULT_CLOUD_SERVER_URL)!
+    }
+
+    var healthURL: URL {
+        URL(string: "\(serverURLString)/api/health") ?? URL(string: "\(DEFAULT_CLOUD_SERVER_URL)/api/health")!
+    }
+
+    init(projectDir: String) {
+        self.projectDir = projectDir
+        self.port = readDotEnvPort(projectDir: projectDir)
+        let rawEnv = (ProcessInfo.processInfo.environment["CLOTHO_SERVER_URL"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var resolved = rawEnv.isEmpty ? DEFAULT_CLOUD_SERVER_URL : rawEnv
+        while resolved.hasSuffix("/") {
+            resolved.removeLast()
+        }
+        self.serverURLString = resolved
+        let host = URL(string: resolved)?.host ?? ""
+        self.isRemoteCloud = !(host == "127.0.0.1" || host == "localhost")
+    }
+
+    func checkHealth(timeout: TimeInterval = 5.0, completion: @escaping (Bool) -> Void) {
+        var req = URLRequest(url: healthURL)
+        req.timeoutInterval = timeout
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        URLSession.shared.dataTask(with: req) { _, response, error in
+            if error == nil, let http = response as? HTTPURLResponse, http.statusCode == 200 {
+                completion(true)
+            } else {
+                completion(false)
+            }
+        }.resume()
+    }
+
+    func ensureRunning(completion: @escaping (Result<Void, Error>) -> Void) {
+        if isRemoteCloud {
+            checkHealth(timeout: 6.0) { [weak self] healthy in
+                guard let self = self else { return }
+                if healthy {
+                    DispatchQueue.main.async { completion(.success(())) }
+                } else {
+                    let err = NSError(
+                        domain: "ClothoDesktop",
+                        code: 103,
+                        userInfo: [
+                            NSLocalizedDescriptionKey: "暂时无法连接到云端 Clotho 服务：\(self.serverURLString)\n请检查网络连接或云服务器运行状态，也可点击菜单栏「视图 → 重新连接云端服务」重试。"
+                        ]
+                    )
+                    DispatchQueue.main.async { completion(.failure(err)) }
+                }
+            }
+            return
+        }
+        checkHealth(timeout: 1.0) { [weak self] healthy in
+            guard let self = self else { return }
+            if healthy {
+                // Attach to existing server (e.g. started via ./start.sh)
+                DispatchQueue.main.async { completion(.success(())) }
+                return
+            }
+            self.startLocalServer(completion: completion)
+        }
+    }
+
+    func startLocalServer(completion: @escaping (Result<Void, Error>) -> Void) {
+        let uvicornPath = (projectDir as NSString).appendingPathComponent(".venv/bin/uvicorn")
+        let fm = FileManager.default
+        guard fm.isExecutableFile(atPath: uvicornPath) else {
+            let err = NSError(
+                domain: "ClothoDesktop",
+                code: 101,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "未找到后端运行环境：\(uvicornPath)\n请确认 Clotho 项目路径正确，并先运行一次 ./start.sh 初始化虚拟环境。"
+                ]
+            )
+            DispatchQueue.main.async { completion(.failure(err)) }
+            return
+        }
+
+        // Ensure data directory and log file exist
+        let dataDir = (projectDir as NSString).appendingPathComponent("data")
+        try? fm.createDirectory(atPath: dataDir, withIntermediateDirectories: true)
+        let logPath = (dataDir as NSString).appendingPathComponent("desktop_server.log")
+        if !fm.fileExists(atPath: logPath) {
+            fm.createFile(atPath: logPath, contents: nil)
+        }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: uvicornPath)
+        proc.arguments = [
+            "backend.main:app",
+            "--host", "0.0.0.0",
+            "--port", "\(port)"
+        ]
+        proc.currentDirectoryURL = URL(fileURLWithPath: projectDir)
+
+        var env = ProcessInfo.processInfo.environment
+        env["PYTHONUNBUFFERED"] = "1"
+        proc.environment = env
+
+        if let logHandle = FileHandle(forWritingAtPath: logPath) {
+            logHandle.seekToEndOfFile()
+            let banner = "\n=== Clotho Desktop starting backend at \(Date()) ===\n"
+            if let data = banner.data(using: .utf8) {
+                logHandle.write(data)
+            }
+            proc.standardOutput = logHandle
+            proc.standardError = logHandle
+        }
+
+        do {
+            try proc.run()
+            self.serverProcess = proc
+            self.ownsProcess = true
+        } catch {
+            DispatchQueue.main.async { completion(.failure(error)) }
+            return
+        }
+
+        pollUntilHealthy(attemptsLeft: 40, completion: completion)
+    }
+
+    private func pollUntilHealthy(attemptsLeft: Int, completion: @escaping (Result<Void, Error>) -> Void) {
+        if let proc = serverProcess, !proc.isRunning {
+            let logPath = (projectDir as NSString).appendingPathComponent("data/desktop_server.log")
+            let err = NSError(
+                domain: "ClothoDesktop",
+                code: 102,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "Clotho 本地服务启动失败（退出码 \(proc.terminationStatus)）。\n请查看日志：\(logPath)"
+                ]
+            )
+            DispatchQueue.main.async { completion(.failure(err)) }
+            return
+        }
+
+        checkHealth(timeout: 0.8) { [weak self] ok in
+            guard let self = self else { return }
+            if ok {
+                DispatchQueue.main.async { completion(.success(())) }
+            } else if attemptsLeft <= 1 {
+                let err = NSError(
+                    domain: "ClothoDesktop",
+                    code: 103,
+                    userInfo: [NSLocalizedDescriptionKey: "等待 Clotho 本地服务启动超时，请检查端口 \(self.port) 是否被占用。"]
+                )
+                DispatchQueue.main.async { completion(.failure(err)) }
+            } else {
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.35) {
+                    self.pollUntilHealthy(attemptsLeft: attemptsLeft - 1, completion: completion)
+                }
+            }
+        }
+    }
+
+    func stopOwnedServer() {
+        guard ownsProcess, let proc = serverProcess, proc.isRunning else { return }
+        proc.terminate()
+        let deadline = Date().addingTimeInterval(2.0)
+        while proc.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if proc.isRunning {
+            kill(proc.processIdentifier, SIGKILL)
+        }
+        serverProcess = nil
+        ownsProcess = false
+    }
+
+    func restartOwnedServer(completion: @escaping (Result<Void, Error>) -> Void) {
+        if ownsProcess {
+            stopOwnedServer()
+            startLocalServer(completion: completion)
+        } else {
+            ensureRunning(completion: completion)
+        }
+    }
+}
+
+// MARK: - Main Application Delegate
+
+final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    private var window: NSWindow!
+    private var webView: WKWebView!
+    private var statusItem: NSStatusItem!
+    private var statusInfoMenuItem: NSMenuItem!
+    private var backend: BackendManager!
+    private var currentZoom: CGFloat = 1.0
+    private var isQuitting: Bool = false
+
+    private let themeModeKey = "clotho_desktop_theme_mode"
+    private let bgEffectKey = "clotho_desktop_bg_effect"
+
+    private func resolveStoredThemeIsDark() -> Bool {
+        let mode = (UserDefaults.standard.string(forKey: themeModeKey) ?? "system").lowercased()
+        if mode == "dark" { return true }
+        if mode == "light" { return false }
+        let match = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
+        return match == .darkAqua
+    }
+
+    private func applyWindowThemeAppearance() {
+        let mode = (UserDefaults.standard.string(forKey: themeModeKey) ?? "system").lowercased()
+        let isDark = resolveStoredThemeIsDark()
+        let isSnow = (UserDefaults.standard.string(forKey: bgEffectKey) ?? "stars") == "snow"
+        if mode == "dark" {
+            window?.appearance = NSAppearance(named: .darkAqua)
+        } else if mode == "light" {
+            window?.appearance = NSAppearance(named: .aqua)
+        } else {
+            window?.appearance = nil
+        }
+        if isDark {
+            window?.backgroundColor = isSnow
+                ? NSColor(red: 22/255.0, green: 25/255.0, blue: 32/255.0, alpha: 1.0)
+                : NSColor(red: 25/255.0, green: 25/255.0, blue: 25/255.0, alpha: 1.0)
+        } else {
+            window?.backgroundColor = isSnow
+                ? NSColor(red: 247/255.0, green: 250/255.0, blue: 255/255.0, alpha: 1.0)
+                : NSColor.white
+        }
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "clothoDesktop", let dict = message.body as? [String: Any] else { return }
+        if let action = dict["action"] as? String, action == "theme" {
+            if let mode = dict["mode"] as? String {
+                UserDefaults.standard.set(mode, forKey: themeModeKey)
+            }
+            if let bg = dict["bgEffect"] as? String {
+                UserDefaults.standard.set(bg, forKey: bgEffectKey)
+            }
+            DispatchQueue.main.async {
+                self.applyWindowThemeAppearance()
+            }
+        }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let projectDir = resolveProjectDirectory()
+        backend = BackendManager(projectDir: projectDir)
+
+        setupMainMenu()
+        setupStatusBarItem()
+        setupMainWindow()
+        loadSplashHTML(message: backend.isRemoteCloud ? "正在连接云端 Clotho 工作区（\(backend.baseURL.host ?? "clotho-server.top")）…" : "正在连接本地 Clotho 工作区…")
+        bootBackendAndLoad()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showMainWindow()
+        return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        backend.stopOwnedServer()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        // Keep alive in Dock & Menu Bar so schedule push reminders keep firing
+        return false
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if isQuitting { return true }
+        window.orderOut(nil)
+        return false
+    }
+
+    // MARK: Project Directory Discovery
+
+    private func resolveProjectDirectory() -> String {
+        if let envDir = ProcessInfo.processInfo.environment["CLOTHO_PROJECT_DIR"],
+           FileManager.default.fileExists(atPath: (envDir as NSString).appendingPathComponent("backend/main.py")) {
+            return envDir
+        }
+        if let configured = Bundle.main.object(forInfoDictionaryKey: "ClothoProjectPath") as? String,
+           !configured.isEmpty,
+           FileManager.default.fileExists(atPath: (configured as NSString).appendingPathComponent("backend/main.py")) {
+            return configured
+        }
+        // Fallback: parent folder of Clotho.app
+        let bundleParent = (Bundle.main.bundlePath as NSString).deletingLastPathComponent
+        if FileManager.default.fileExists(atPath: (bundleParent as NSString).appendingPathComponent("backend/main.py")) {
+            return bundleParent
+        }
+        return bundleParent
+    }
+
+    // MARK: Window & WKWebView Setup
+
+    private func setupMainWindow() {
+        let frame = NSRect(x: 0, y: 0, width: 1280, height: 840)
+        window = NSWindow(
+            contentRect: frame,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Clotho"
+        window.minSize = NSSize(width: 860, height: 620)
+        window.center()
+        window.setFrameAutosaveName("ClothoMainWindow")
+        window.delegate = self
+        window.isReleasedWhenClosed = false
+        window.collectionBehavior = [.fullScreenPrimary]
+
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        config.userContentController.add(self, name: "clothoDesktop")
+        config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        if #available(macOS 13.3, *) {
+            config.defaultWebpagePreferences.allowsContentJavaScript = true
+        }
+
+        webView = WKWebView(frame: window.contentView!.bounds, configuration: config)
+        webView.autoresizingMask = [.width, .height]
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.allowsBackForwardNavigationGestures = true
+        webView.setValue(false, forKey: "drawsBackground")
+        if #available(macOS 13.3, *) {
+            webView.isInspectable = true
+        }
+
+        window.contentView = webView
+        applyWindowThemeAppearance()
+        showMainWindow()
+    }
+
+    private func showMainWindow() {
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private func loadSplashHTML(message: String, isError: Bool = false) {
+        applyWindowThemeAppearance()
+        let isDark = resolveStoredThemeIsDark()
+        let isSnow = (UserDefaults.standard.string(forKey: bgEffectKey) ?? "stars") == "snow"
+        let bgHex = isDark ? (isSnow ? "#161920" : "#191919") : (isSnow ? "#f7faff" : "#ffffff")
+        let cardBg = isDark ? "rgba(36, 36, 40, 0.88)" : "rgba(255, 255, 255, 0.88)"
+        let borderCol = isDark ? "rgba(255, 255, 255, 0.12)" : "rgba(55, 53, 47, 0.12)"
+        let textCol = isDark ? "#e8e8e6" : "#37352f"
+        let logoBg = isDark ? "#e8e8e6" : "#1d1d1f"
+        let logoFg = isDark ? "#191919" : "#ffffff"
+        let btnBg = isDark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.05)"
+        let btnBorder = isDark ? "rgba(255,255,255,0.16)" : "rgba(0,0,0,0.12)"
+        let primaryBg = isDark ? "#0a84ff" : "#007aff"
+
+        let safeMsg = message
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\n", with: "<br/>")
+
+        let actionsHTML = isError ? """
+          <div class="actions">
+            <a class="btn primary" href="clotho-action://home">返回主页面</a>
+            <a class="btn" href="clotho-action://retry">重新连接</a>
+            <a class="btn" href="clotho-action://hard-reload">清缓存重进</a>
+          </div>
+        """ : """
+          <div class="spinner" aria-hidden="true"></div>
+        """
+
+        let html = """
+        <!doctype html>
+        <html><head><meta charset="utf-8"><style>
+          :root { color-scheme: \(isDark ? "dark" : "light"); }
+          body {
+            margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+            background: \(bgHex); color: \(textCol);
+          }
+          .card {
+            max-width: 460px; width: calc(100vw - 48px); padding: 28px 32px; border-radius: 18px;
+            background: \(cardBg); border: 1px solid \(borderCol); text-align: center;
+            box-shadow: 0 12px 36px rgba(0, 0, 0, \(isDark ? "0.42" : "0.08"));
+          }
+          .logo {
+            width: 52px; height: 52px; margin: 0 auto 14px; border-radius: 14px;
+            background: \(logoBg); color: \(logoFg); font-weight: 700; font-size: 26px;
+            display: flex; align-items: center; justify-content: center;
+          }
+          h2 { margin: 0 0 8px; font-size: 18px; font-weight: 600; }
+          p { margin: 0; font-size: 13.5px; opacity: 0.82; line-height: 1.65; word-break: break-word; }
+          .err { color: \(isDark ? "#ff6961" : "#d44c47"); opacity: 1; }
+          .spinner {
+            width: 20px; height: 20px; margin: 18px auto 0; border-radius: 50%;
+            border: 2px solid \(borderCol); border-top-color: \(primaryBg);
+            animation: spin 0.85s linear infinite;
+          }
+          @keyframes spin { to { transform: rotate(360deg); } }
+          .actions {
+            margin-top: 20px; display: flex; flex-wrap: wrap; gap: 10px; justify-content: center;
+          }
+          .btn {
+            display: inline-flex; align-items: center; justify-content: center;
+            height: 34px; padding: 0 15px; border-radius: 9px; font-size: 13px; font-weight: 500;
+            text-decoration: none; color: \(textCol); background: \(btnBg); border: 1px solid \(btnBorder);
+            transition: opacity 0.15s ease;
+          }
+          .btn:hover { opacity: 0.85; }
+          .btn.primary { background: \(primaryBg); color: #fff; border-color: \(primaryBg); }
+        </style></head>
+        <body>
+          <div class="card">
+            <div class="logo">C</div>
+            <h2>Clotho</h2>
+            <p class="\(isError ? "err" : "")">\(safeMsg)</p>
+            \(actionsHTML)
+          </div>
+        </body></html>
+        """
+        webView.loadHTMLString(html, baseURL: nil)
+    }
+
+    private func bootBackendAndLoad() {
+        updateStatusLabel(backend.isRemoteCloud ? "正在连接云端服务…" : "正在启动本地服务…")
+        backend.ensureRunning { [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .success:
+                if self.backend.isRemoteCloud {
+                    self.updateStatusLabel("云端已连接 · \(self.backend.baseURL.host ?? "clotho-server.top")")
+                } else {
+                    let mode = self.backend.ownsProcess ? "内置托管" : "已连接外部服务"
+                    self.updateStatusLabel("服务运行中（\(mode) · :\(self.backend.port)）")
+                }
+                // Clear HTTP disk/memory/SW cache on launch (keeps localStorage login token intact) so cloud updates apply immediately
+                let cacheTypes: Set<String> = [
+                    WKWebsiteDataTypeDiskCache,
+                    WKWebsiteDataTypeMemoryCache,
+                    WKWebsiteDataTypeFetchCache,
+                    WKWebsiteDataTypeServiceWorkerRegistrations,
+                ]
+                WKWebsiteDataStore.default().removeData(ofTypes: cacheTypes, modifiedSince: .distantPast) {
+                    let req = URLRequest(url: self.backend.baseURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData)
+                    self.webView.load(req)
+                }
+            case .failure(let error):
+                self.updateStatusLabel(self.backend.isRemoteCloud ? "云端连接失败" : "本地服务启动失败")
+                self.loadSplashHTML(message: error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    private func updateStatusLabel(_ text: String) {
+        DispatchQueue.main.async {
+            self.statusInfoMenuItem?.title = text
+        }
+    }
+
+    // MARK: Native Menu Bar (Edit shortcuts + View + Window)
+
+    private func setupMainMenu() {
+        let mainMenu = NSMenu()
+
+        // App Menu
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu(title: "Clotho")
+        appMenu.addItem(withTitle: "关于 Clotho", action: #selector(showAboutPanel), keyEquivalent: "")
+        appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(withTitle: "隐藏 Clotho", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = appMenu.addItem(withTitle: "隐藏其他", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(withTitle: "全部显示", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(withTitle: "退出 Clotho", action: #selector(quitApplication), keyEquivalent: "q")
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        // Edit Menu (enables Cmd+C/V/X/A/Z inside WKWebView!)
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "编辑")
+        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(NSMenuItem.separator())
+        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        // View Menu
+        let viewMenuItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "视图")
+        let goHome = viewMenu.addItem(withTitle: "返回主页面", action: #selector(goHomePage), keyEquivalent: "H")
+        goHome.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(withTitle: "刷新页面", action: #selector(reloadPage), keyEquivalent: "r")
+        let hardReload = viewMenu.addItem(withTitle: "清除缓存并强制刷新", action: #selector(hardReloadPage), keyEquivalent: "r")
+        hardReload.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(NSMenuItem.separator())
+        viewMenu.addItem(withTitle: "放大", action: #selector(zoomIn), keyEquivalent: "+")
+        viewMenu.addItem(withTitle: "缩小", action: #selector(zoomOut), keyEquivalent: "-")
+        viewMenu.addItem(withTitle: "实际大小", action: #selector(zoomReset), keyEquivalent: "0")
+        viewMenu.addItem(NSMenuItem.separator())
+        viewMenu.addItem(withTitle: "在浏览器中打开", action: #selector(openInBrowser), keyEquivalent: "b")
+        viewMenu.addItem(withTitle: "复制云端访问地址", action: #selector(copyLANURL), keyEquivalent: "")
+        viewMenu.addItem(NSMenuItem.separator())
+        viewMenu.addItem(withTitle: "重新连接云端服务", action: #selector(restartBackend), keyEquivalent: "")
+        viewMenuItem.submenu = viewMenu
+        mainMenu.addItem(viewMenuItem)
+
+        // Window Menu
+        let winMenuItem = NSMenuItem()
+        let winMenu = NSMenu(title: "窗口")
+        winMenu.addItem(withTitle: "关闭窗口（保持后台运行）", action: #selector(closeCurrentWindow), keyEquivalent: "w")
+        winMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        winMenu.addItem(withTitle: "缩放", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        winMenuItem.submenu = winMenu
+        mainMenu.addItem(winMenuItem)
+
+        NSApp.mainMenu = mainMenu
+        NSApp.windowsMenu = winMenu
+    }
+
+    // MARK: Status Bar Item (Top Mac Menu Bar)
+
+    private func setupStatusBarItem() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let btn = statusItem.button {
+            if let sym = NSImage(systemSymbolName: "clock.badge.checkmark", accessibilityDescription: "Clotho") {
+                sym.isTemplate = true
+                btn.image = sym
+            } else {
+                btn.title = "C"
+            }
+            btn.toolTip = "Clotho 个人 SOP 工作区"
+        }
+
+        let menu = NSMenu()
+        statusInfoMenuItem = NSMenuItem(title: "正在初始化…", action: nil, keyEquivalent: "")
+        statusInfoMenuItem.isEnabled = false
+        menu.addItem(statusInfoMenuItem)
+        menu.addItem(NSMenuItem.separator())
+
+        menu.addItem(withTitle: "打开 Clotho 桌面窗口", action: #selector(openWindowAction), keyEquivalent: "")
+        menu.addItem(withTitle: "返回主页面", action: #selector(goHomePage), keyEquivalent: "")
+        menu.addItem(withTitle: "在浏览器中打开 (\(backend.baseURL.host ?? "clotho-server.top"))", action: #selector(openInBrowser), keyEquivalent: "")
+        menu.addItem(withTitle: "复制访问地址", action: #selector(copyLANURL), keyEquivalent: "")
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(withTitle: "重新连接云端服务", action: #selector(restartBackend), keyEquivalent: "")
+        menu.addItem(withTitle: "退出 Clotho", action: #selector(quitApplication), keyEquivalent: "")
+        statusItem.menu = menu
+    }
+
+    // MARK: Actions
+
+    @objc private func openWindowAction() {
+        showMainWindow()
+    }
+
+    @objc private func closeCurrentWindow() {
+        window.orderOut(nil)
+    }
+
+    @objc private func goHomePage() {
+        showMainWindow()
+        let req = URLRequest(url: backend.baseURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData)
+        webView.load(req)
+    }
+
+    @objc private func reloadPage() {
+        if webView.url == nil || webView.url?.scheme == "about" {
+            goHomePage()
+            return
+        }
+        webView.reloadFromOrigin()
+    }
+
+    @objc private func hardReloadPage() {
+        let types: Set<String> = [
+            WKWebsiteDataTypeDiskCache,
+            WKWebsiteDataTypeMemoryCache,
+            WKWebsiteDataTypeFetchCache,
+            WKWebsiteDataTypeServiceWorkerRegistrations,
+        ]
+        WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: .distantPast) { [weak self] in
+            guard let self = self else { return }
+            let req = URLRequest(url: self.backend.baseURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData)
+            self.webView.load(req)
+        }
+    }
+
+    @objc private func zoomIn() {
+        currentZoom = min(1.5, currentZoom + 0.1)
+        webView.pageZoom = currentZoom
+    }
+
+    @objc private func zoomOut() {
+        currentZoom = max(0.75, currentZoom - 0.1)
+        webView.pageZoom = currentZoom
+    }
+
+    @objc private func zoomReset() {
+        currentZoom = 1.0
+        webView.pageZoom = 1.0
+    }
+
+    @objc private func openInBrowser() {
+        NSWorkspace.shared.open(backend.baseURL)
+    }
+
+    @objc private func copyLANURL() {
+        let urlStr = backend.isRemoteCloud ? backend.serverURLString : "http://\(detectLANIPAddress() ?? "127.0.0.1"):\(backend.port)"
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(urlStr, forType: .string)
+
+        let alert = NSAlert()
+        alert.messageText = "已复制访问地址"
+        alert.informativeText = "\(urlStr)\n\n可在任意浏览器或 iPhone 客户端中打开该地址，与 Mac 桌面端实时同步。"
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "好")
+        alert.runModal()
+    }
+
+    @objc private func restartBackend() {
+        loadSplashHTML(message: backend.isRemoteCloud ? "正在重新连接云端 Clotho 服务…" : "正在重启 Clotho 本地服务…")
+        backend.restartOwnedServer { [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .success:
+                if self.backend.isRemoteCloud {
+                    self.updateStatusLabel("云端已连接 · \(self.backend.baseURL.host ?? "clotho-server.top")")
+                } else {
+                    let mode = self.backend.ownsProcess ? "内置托管" : "已连接外部服务"
+                    self.updateStatusLabel("服务运行中（\(mode) · :\(self.backend.port)）")
+                }
+                self.webView.load(URLRequest(url: self.backend.baseURL))
+            case .failure(let error):
+                self.updateStatusLabel("连接失败")
+                self.loadSplashHTML(message: error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    @objc private func showAboutPanel() {
+        let alert = NSAlert()
+        alert.messageText = "Clotho Desktop"
+        alert.informativeText = """
+        你的个人 AI SOP、OKR 与 Notion 联动工作区
+
+        服务地址：\(backend.serverURLString)
+
+        关闭窗口时应用将保留在顶部菜单栏与程序坞中，随时点击即可呼出工作区。
+        """
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "好")
+        alert.runModal()
+    }
+
+    @objc private func quitApplication() {
+        isQuitting = true
+        backend.stopOwnedServer()
+        NSApp.terminate(nil)
+    }
+
+    // MARK: WKNavigationDelegate & WKUIDelegate
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.allow)
+            return
+        }
+        if url.scheme == "clotho-action" {
+            let action = url.host ?? ""
+            DispatchQueue.main.async {
+                if action == "home" {
+                    self.goHomePage()
+                } else if action == "retry" {
+                    self.restartBackend()
+                } else if action == "hard-reload" {
+                    self.hardReloadPage()
+                }
+            }
+            decisionHandler(.cancel)
+            return
+        }
+        let host = url.host ?? ""
+        let targetHost = backend.baseURL.host ?? "clotho-server.top"
+        let isAppHost = host == targetHost
+            || host.hasSuffix(".\(targetHost)")
+            || targetHost.hasSuffix(".\(host)")
+            || host == "127.0.0.1"
+            || host == "localhost"
+            || url.scheme == "about"
+            || url.scheme == "data"
+        if !isAppHost && (url.scheme == "http" || url.scheme == "https") {
+            NSWorkspace.shared.open(url)
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = navigationAction.request.url {
+            NSWorkspace.shared.open(url)
+        }
+        return nil
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        let alert = NSAlert()
+        alert.messageText = "Clotho 提示"
+        alert.informativeText = message
+        alert.addButton(withTitle: "确定")
+        alert.beginSheetModal(for: window) { _ in completionHandler() }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        let alert = NSAlert()
+        alert.messageText = "请确认"
+        alert.informativeText = message
+        alert.addButton(withTitle: "确定")
+        alert.addButton(withTitle: "取消")
+        alert.beginSheetModal(for: window) { resp in
+            completionHandler(resp == .alertFirstButtonReturn)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let nsErr = error as NSError
+        if nsErr.code == NSURLErrorCancelled { return }
+        loadSplashHTML(message: "无法连接到 Clotho 服务（\(backend.serverURLString)：\(error.localizedDescription)）。\n你可以点击下方「返回主页面」或「重新连接」立即恢复。", isError: true)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        let nsErr = error as NSError
+        if nsErr.code == NSURLErrorCancelled { return }
+        loadSplashHTML(message: "页面加载发生错误：\(error.localizedDescription)\n点击下方按钮即可返回主页面或重试。", isError: true)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        loadSplashHTML(message: "页面渲染进程意外中断，点击下方「返回主页面」即可恢复工作区。", isError: true)
+    }
+}
+
+// MARK: - Entry Point
+
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+let delegate = ClothoAppDelegate()
+app.delegate = delegate
+app.run()
