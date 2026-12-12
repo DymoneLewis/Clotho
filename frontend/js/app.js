@@ -354,7 +354,7 @@
         <div class="kw-cloud-section" id="${prefix}-kw-cloud">
           <div class="kw-cloud-head">
             <span class="kw-cloud-title">这次计划主要打算做什么呢？</span>
-            <span class="kw-cloud-hint">暂无活跃目标，可前往「目标制定」创建 OKR 后自动生成标签云图</span>
+            <span class="kw-cloud-hint">还没有进行中的目标，去「目标制定」建几个，这里就会自动冒出标签云图啦</span>
           </div>
         </div>`;
     }
@@ -404,7 +404,7 @@
             .join("")}
           <button type="button" class="btn btn-ghost btn-sm" data-kw-clear="${prefix}" style="height:22px;padding:0 8px;font-size:11.5px">清空</button>
         </div>`
-      : `<div class="kw-selected-strip"><span>按重要度依次点选上方标签块（标签下目标总体达成度越低面积越大，上限 30%）</span></div>`;
+      : `<div class="kw-selected-strip"><span>按想优先推进的顺序点上面的标签块就行，进度越落后的块越大</span></div>`;
 
     return `
       <div class="kw-cloud-section" id="${prefix}-kw-cloud">
@@ -805,7 +805,7 @@
       }).catch(() => null);
     }
     if (changed) {
-      toast(normalized === "agent" ? "已切换至对话模式（Agent 引导）" : "已切换至传统工作台模式", "info");
+      toast(normalized === "agent" ? "已切到对话模式，聊聊天就能理清目标和日程" : "已切回传统工作台模式", "info");
     }
     if (rerender) {
       if (state.view === "settings" && state.settingsTab === "appearance") {
@@ -2591,17 +2591,17 @@
     const orbGreeting = (() => {
       const g = getTimeGreeting();
       if (deferredCount >= 2) {
-        return `${g}，今天已有 ${deferredCount} 项日程顺延，需要我帮你重新减负排期吗？`;
+        return `今天有 ${deferredCount} 项任务顺延了，要不要帮你排到明天？`;
       }
-      if (nowHour >= 19 && state.tasks.length > 0 && doneCount < state.tasks.length) {
-        return `${g}，今天还剩 ${state.tasks.length - doneCount} 项待收尾，日程需要调整吗？`;
+      if (nowHour >= 17 && state.tasks.length > 0 && doneCount < state.tasks.length) {
+        return `快到下班点了，今天还剩 ${state.tasks.length - doneCount} 项没做完，要不要帮你收个尾或挪到明天？`;
       }
       if (!state.tasks.length) {
-        return `${g}，今日时间轴还空着，要一起编织今天的日程吗？`;
+        return `${g}，今天的时间轴还空着呢，要不要一起排一下？`;
       }
-      return `${g}，日程需要调整吗？`;
+      return `${g}，今天的日程需要调一调吗？`;
     })();
-    const hasProactiveNudge = deferredCount >= 2 || (nowHour >= 19 && state.tasks.length > 0 && doneCount < state.tasks.length);
+    const hasProactiveNudge = deferredCount >= 2 || (nowHour >= 17 && state.tasks.length > 0 && doneCount < state.tasks.length);
 
     const scheduleAssistantInnerHtml = `
           ${(isAgentMode || !state.tasks.length) ? renderGoalKeywordCloudHtml("today", "day", state.todaySelectedKeywords) : ""}
@@ -2627,8 +2627,8 @@
           ${renderRichTextBoxHtml(
             "today-situation-rte",
             state.tasks.length
-              ? "补充特别诉求或描述当前变化（支持 Markdown / 右下角加粗、高亮、列表），例如：刚醒 10:30 才能开工，下午 4 点要外出…"
-              : "补充你的特别诉求或约束（支持 Markdown / 右下角加粗、高亮、列表），例如：上午写方案、下午 4 点外出…"
+              ? "跟助手说说今天有什么变化（支持 Markdown），比如：刚起晚了 10:30 才能开工、下午 4 点得出去一趟…"
+              : "跟助手说说今天想重点忙什么（支持 Markdown），比如：上午专心写方案、下午 4 点要出门…"
           )}
           <div class="rte-submit-row">
             <button type="button" class="btn btn-primary resched-icon-submit-btn" id="btn-run-reschedule" title="${state.tasks.length ? "AI 生成重排方案" : "AI 生成今日日程"}" aria-label="${state.tasks.length ? "AI 生成重排方案" : "AI 生成今日日程"}">
@@ -2647,7 +2647,7 @@
             <div class="agent-now-focus-left">
               <div class="agent-now-focus-kicker">
                 <span class="agent-focus-dot ${focusTask.status === "in_progress" ? "is-live" : ""}"></span>
-                <span>${focusTask.status === "in_progress" ? "正在推进 · 此刻唯一焦点" : "下一项焦点"}</span>
+                <span>${focusTask.status === "in_progress" ? "正在做的这一件" : "接下来先做这件"}</span>
                 ${focusTask.start_time ? `<span class="agent-focus-time">${escapeHtml(focusTask.start_time)}${focusTask.end_time ? `–${escapeHtml(focusTask.end_time)}` : ""}</span>` : ""}
                 <span class="badge badge-${String(focusTask.priority || "P1").toLowerCase()}">${escapeHtml(focusTask.priority || "P1")}</span>
               </div>
@@ -2656,25 +2656,25 @@
             <div class="agent-now-focus-actions">
               ${
                 focusTask.status !== "in_progress"
-                  ? `<button type="button" class="btn btn-sm" id="agent-focus-start">开始</button>`
+                  ? `<button type="button" class="btn btn-sm" id="agent-focus-start">开始做</button>`
                   : ""
               }
-              <button type="button" class="btn btn-primary btn-sm" id="agent-focus-done">完成打卡</button>
+              <button type="button" class="btn btn-primary btn-sm" id="agent-focus-done">做完了</button>
               <button type="button" class="btn btn-sm" id="agent-focus-stuck">卡住了</button>
             </div>
           </div>`
         : `
           <div class="agent-now-focus-bar is-calm">
             <div class="agent-now-focus-left">
-              <div class="agent-now-focus-kicker">此刻状态</div>
+              <div class="agent-now-focus-kicker">今天的状态</div>
               <div class="agent-now-focus-title">${
                 state.tasks.length
-                  ? `今日 ${doneCount} 项日程已全部收尾，可以轻松休息或提前编织明日计划`
-                  : "今日时间轴还是空的，点击右下角日程助手，选几个目标标签即可织出今日安排"
+                  ? `今天的 ${doneCount} 件事都收尾啦，好好休息，或者提前把明天的排好？`
+                  : "今天还没排任务呢，点右下角小圆球，挑几个标签就能帮你排好"
               }</div>
             </div>
             <div class="agent-now-focus-actions">
-              <button type="button" class="btn btn-primary btn-sm" id="agent-focus-open-orb">${state.tasks.length ? "安排明日" : "唤起日程助手"}</button>
+              <button type="button" class="btn btn-primary btn-sm" id="agent-focus-open-orb">${state.tasks.length ? "排一下明天" : "叫出日程助手"}</button>
             </div>
           </div>`
       : "";
@@ -2738,11 +2738,11 @@
         ${
           effectiveSchedMode === "timeline"
             ? `<div class="timeline-shell" id="today-task-list">
-                ${state.tasks.length === 0 ? `<div class="empty-state">${isAgentMode ? "今日时间轴暂无安排。点击右下角日程助手悬浮球，或下方「+ 新建一条任务」开始编织今日日程。" : "今日暂无安排。点击下方「+ 新建一条任务」，或让 AI 在「计划拟定」中为你起草。"}</div>` : renderScheduleTimelineHtml(state.tasks)}
+                ${state.tasks.length === 0 ? `<div class="empty-state">${isAgentMode ? "今天的时间轴还是空的。点右下角的小圆球，或者点下面「+ 新建一条任务」开始吧。" : "今天还没排任务呢。点下面「+ 新建一条任务」，或者去「计划拟定」让助手帮你起草一份。"}</div>` : renderScheduleTimelineHtml(state.tasks)}
                 <button class="db-add-row tl-add-row" id="btn-db-add-row">+ 新建一条任务</button>
               </div>`
             : `<div class="db-table" id="today-task-list">
-                ${state.tasks.length === 0 ? `<div class="empty-state">${isAgentMode ? "今日暂无安排。点击右下角日程助手悬浮球，或下方「+ 新建一条任务」开始编织今日日程。" : "今日暂无安排。点击下方「+ 新建一条任务」，或让 AI 在「计划拟定」中为你起草。"}</div>` : state.tasks.map(renderTaskRow).join("")}
+                ${state.tasks.length === 0 ? `<div class="empty-state">${isAgentMode ? "今天还没排任务呢。点右下角的小圆球，或者点下面「+ 新建一条任务」开始吧。" : "今天还没排任务呢。点下面「+ 新建一条任务」，或者去「计划拟定」让助手帮你起草一份。"}</div>` : state.tasks.map(renderTaskRow).join("")}
                 <button class="db-add-row" id="btn-db-add-row">+ 新建一条任务</button>
               </div>`
         }
@@ -2934,7 +2934,7 @@
             setOrbOpen(true);
             setRichTextContent(
               "today-situation-rte",
-              `我在「${focusTask.title}」这里卡住了，请帮我把它拆轻一点或重新调整后面的日程节奏。`
+              `我在「${focusTask.title}」这里有点卡住了，帮我拆小一点，或者把后面的安排调松些。`
             );
           };
         }
@@ -3190,20 +3190,20 @@
           ${(
             targetStatus === "deferred"
               ? [
-                  "推进约 50%，剩余部分顺延至目标日期",
-                  "被临时事务打断，尚未启动，整体顺延",
-                  "前置依赖未就绪，已记录卡点并顺延",
+                  "做了一半左右，剩下的挪到后面继续",
+                  "被临时事情打断了，还没来得及开始",
+                  "卡在前置配合上了，先往后放放",
                 ]
               : targetStatus === "interrupted"
                 ? [
-                    "推进约 50% 时被临时紧急事项打断",
-                    "已完成前半段核心步骤，剩余部分待续做",
-                    "临时插队中断，已保存当前进度现场",
+                    "做到一半被临时急事叫停了",
+                    "前半段做完了，剩下的待会儿接上",
+                    "临时插进来一件事，先记个进度回头续上",
                   ]
                 : [
-                    "按计划完成全部核心产出",
-                    "已完成主要交付物，细节已收尾",
-                    "超预期完成，已同步推进对应 KR 进度",
+                    "按计划都做完了",
+                    "核心部分搞定了，收了个尾",
+                    "比预期顺利，顺手推进了不少",
                   ]
           )
             .map((phrase) => `<button type="button" class="chip-btn pn-quick-phrase" data-phrase="${escapeHtml(phrase)}">${escapeHtml(phrase)}</button>`)
@@ -4967,14 +4967,14 @@
     return `
       <div class="agent-questions-wrap ${isInteractive ? "is-live" : "is-readonly"}" data-msg-id="${escapeHtml(msg.id)}">
         <div class="agent-questions-head">
-          <span class="agent-questions-label">${isInteractive ? "点选最贴近你当前状态的方向（也支持自行补充）" : "已讨论的细化问题"}</span>
+          <span class="agent-questions-label">${isInteractive ? "随便点选最贴近你现在状态的选项（也可以直接打字补充）" : "刚才聊过的细化问题"}</span>
         </div>
         ${questions
           .map((q, qIdx) => {
             const opts = Array.isArray(q.options) ? q.options : [];
             const recOpt = String(q.recommended_option || "").trim();
             const qText = String(q.question || q.prompt || "").trim();
-            const qPlaceholder = String(q.placeholder || "或直接写下你的想法（可选）…");
+            const qPlaceholder = String(q.placeholder || "都不太像？直接写下你的想法就行…");
             return `
               <div class="agent-q-block" data-q-id="${escapeHtml(q.id || `q${qIdx + 1}`)}" data-q-text="${escapeHtml(qText)}">
                 <div class="agent-q-prompt">
@@ -5014,10 +5014,10 @@
             ? `
           <div class="agent-q-actions">
             <button type="button" class="btn btn-sm agent-btn-use-recommended" data-action="use-recommended">
-              拿不准，按 AI 推荐继续
+              拿不准，按你推荐的继续
             </button>
             <button type="button" class="btn btn-primary btn-sm agent-btn-submit-choices" data-action="submit-choices">
-              提交选择，继续细化
+              选好了，继续
             </button>
           </div>`
             : ""
@@ -5073,9 +5073,9 @@
           canAdopt
             ? `
           <div class="agent-draft-footer">
-            <span class="agent-draft-hint">如需删减、调整权重或改方向，直接在下方输入框告诉我即可</span>
+            <span class="agent-draft-hint">觉得权重不对、太满或想改方向？直接在下面跟我说就行</span>
             <button type="button" class="btn btn-primary btn-sm agent-adopt-btn" data-adopt-session="${escapeHtml(session.id)}">
-              采纳并发布为正式 OKR
+              就按这个定下来
             </button>
           </div>`
             : ""
@@ -5194,9 +5194,9 @@
           canAdopt
             ? `
           <div class="agent-draft-footer">
-            <span class="agent-draft-hint">想调松一点或换排期？在下方继续提修改意见即可</span>
+            <span class="agent-draft-hint">想调松一点、换个时间？直接在下面告诉我</span>
             <button type="button" class="btn btn-primary btn-sm agent-adopt-btn" data-adopt-session="${escapeHtml(session.id)}" data-adopt-mode="${escapeHtml(resolvedMode)}">
-              采纳「${escapeHtml(modeLabel)}」并落盘日程
+              采用「${escapeHtml(modeLabel)}」写入日程
             </button>
           </div>`
             : ""
@@ -5251,24 +5251,24 @@
     const userName = getCurrentUserDisplayName();
     const greeting = getTimeGreeting();
     const welcomeTitle = isGoals
-      ? `${greeting}，${userName}。先把你想达成的目标告诉我吧`
-      : `${greeting}，${userName}。今天想把哪些想法，织进这段日程？`;
+      ? `${greeting}，${userName}。最近心里有什么想达成的事？随口聊聊就行`
+      : `${greeting}，${userName}。这段时间想重点忙些什么？`;
     const welcomeSub = isGoals
-      ? "无需自己整理 OKR 模板，随口说说你的想法，我会通过选择题帮你量化细化并做现实负载体检。"
-      : "告诉我你最近最想推进的事或精力约束，我会结合已有 OKR 与真实负载，共创三档节奏方案。";
+      ? "不用自己凑什么标准模板，随便说说你的想法，我出几道选择题帮你理清楚，顺便看看时间够不够用。"
+      : "告诉我你最近想推的事或者哪天比较忙，我帮你结合现有目标，直接出三档松紧不同的方案。";
 
     const icebreakers = isGoals
       ? [
-          { title: "制定年度多维目标", text: "今年我想同时顾好工作进阶、每周运动和副业学习，但不知道怎么量化和分配精力。" },
-          { title: "把模糊愿望变清晰 KR", text: "我心里有个大概目标，想通过你的提问把它拆成可执行、能衡量的月度里程碑。" },
-          { title: "目标太多需要做减法", text: "我列了一堆想做的事但每次都半途而废，帮我做一下优先级排序和现实负载体检。" },
-          { title: "碎片时间养成习惯", text: "工作日只有晚上 1 小时和周末半天，想稳定推进一项新技能的学习目标。" },
+          { title: "工作、副业和健康都想顾上", text: "今年工作想再进一步，也想坚持运动和学点新东西，但老觉得时间不够分，不知道怎么定目标靠谱。" },
+          { title: "心里有个模糊想法，帮我理清楚", text: "我脑子里有个大概想做的方向，但不知道怎么拆成每月能看得到进展的小目标，你问我几道题帮我梳理下吧。" },
+          { title: "想做的太多，帮我做做减法", text: "我每次列一堆计划最后都坚持不下来，帮我看看哪些先做、哪些先放放，别排太满。" },
+          { title: "每天只有下班后 1 小时", text: "工作日只有晚上大概 1 小时，周末能多抽半天，想稳稳学完一门新技能。" },
         ]
       : [
-          { title: "规划本周核心节奏", text: "帮我规划这周的计划安排，优先推进目前进度最滞后的关键结果，每天别排太满。" },
-          { title: "留足缓冲防打断", text: "最近经常有临时事务插队，帮我出一份留出缓冲时间、抗打断的周度计划草案。" },
-          { title: "编织明日日程", text: "明天想专心啃下最核心的产出，帮我对比硬核、普通、休闲三档节奏的日程安排。" },
-          { title: "低负担重启节奏", text: "前几天拖延了不少任务，想用最轻松可持续的节奏重新把计划拉回正轨。" },
+          { title: "先帮我把这周的节奏理一理", text: "帮我排一下这周的计划吧，优先把进度落后的目标往前推一推，每天别塞太满。" },
+          { title: "最近老被临时事情打断", text: "最近总有突发状况插进来，帮我排一份留有空档、不容易崩的周计划。" },
+          { title: "帮我排一下明天的安排", text: "明天想踏实搞定最重要的一两件事，帮我出硬核、普通、休闲三档让我挑一个。" },
+          { title: "前几天拖延了，想轻松重启", text: "前几天落下了不少任务，有点焦虑，想先用最轻松的节奏把状态找回来。" },
         ];
 
     const msgs = activeSession && Array.isArray(activeSession.messages) ? activeSession.messages : [];
@@ -5314,29 +5314,29 @@
       if (!isArchived || !activeSession) return null;
       if (isGoals && activeSession.level === "year") {
         return {
-          label: "基于此目标，开启月度拆解对话 →",
+          label: "接着拆成这个月的目标 →",
           targetModule: "goals",
           level: "month",
           periodKey: defaultPeriodForAgentLevel("month"),
-          prompt: `我刚刚采纳了年度目标「${activeSession.title}」，请帮我基于它细化拆解本月（${defaultPeriodForAgentLevel("month")}）的核心月度 OKR，并控制在我能稳定完成的负载内。`,
+          prompt: `我刚定下了年度目标「${activeSession.title}」，帮我顺手拆一下这个月（${defaultPeriodForAgentLevel("month")}）最该先抓的月度目标吧，别排太满。`,
         };
       }
       if (isGoals && activeSession.level === "month") {
         return {
-          label: "基于此目标，开启周度拆解对话 →",
+          label: "接着拆成本周的小目标 →",
           targetModule: "goals",
           level: "week",
           periodKey: defaultPeriodForAgentLevel("week"),
-          prompt: `我刚刚采纳了月度目标「${activeSession.title}」，请帮我拆解本周（${defaultPeriodForAgentLevel("week")}）最关键的周度 OKR 里程碑。`,
+          prompt: `我刚定下了月度目标「${activeSession.title}」，帮我拆一下这周（${defaultPeriodForAgentLevel("week")}）最关键的几个小里程碑吧。`,
         };
       }
       if (isGoals && activeSession.level === "week") {
         return {
-          label: "去计划拟定编排本周日程 →",
+          label: "顺手把这周日程也排了 →",
           targetModule: "drafts",
           level: "week",
           periodKey: activeSession.period_key || defaultPeriodForAgentLevel("week"),
-          prompt: `我刚刚采纳了周度目标「${activeSession.title}」，请帮我结合它生成本周的计划草案（包含硬核、普通、休闲三档节奏）。`,
+          prompt: `我刚定下了这周的目标「${activeSession.title}」，帮我顺手出一版这周的日程安排吧（给我硬核、普通、休闲三档挑挑）。`,
         };
       }
       return null;
@@ -5402,26 +5402,26 @@
 
           <div class="agent-rail-scroll">
             <div class="agent-rail-group">
-              <div class="agent-rail-group-label">讨论中 (${activeList.length})</div>
+              <div class="agent-rail-group-label">聊到一半 (${activeList.length})</div>
               ${
                 activeList.length
                   ? activeList.map(renderSessionRow).join("")
-                  : `<div class="agent-rail-empty">暂无进行中的对话</div>`
+                  : `<div class="agent-rail-empty">还没有聊一半的对话</div>`
               }
             </div>
             <div class="agent-rail-group">
-              <div class="agent-rail-group-label">已采纳归档 (${archivedList.length})</div>
+              <div class="agent-rail-group-label">已定案归档 (${archivedList.length})</div>
               ${
                 archivedList.length
                   ? archivedList.map(renderSessionRow).join("")
-                  : `<div class="agent-rail-empty">采纳方案后自动归档留存</div>`
+                  : `<div class="agent-rail-empty">定下来的方案会收在这里</div>`
               }
             </div>
           </div>
 
           <div class="agent-rail-footer">
             <button type="button" class="btn btn-sm agent-classic-link-btn" id="agent-open-classic-btn">
-              ${isGoals ? "查看已落盘 OKR 清单 →" : "查看已落盘计划草案 →"}
+              ${isGoals ? "去看看已经定好的 OKR →" : "去看看已经落盘的草案 →"}
             </button>
           </div>
         </aside>
@@ -5489,7 +5489,7 @@
                   </div>
                   <div class="agent-thinking-bubble">
                     <span class="agent-thinking-dots"><i></i><i></i><i></i></span>
-                    <span>Clotho 正在梳理你的想法与现实负载…</span>
+                    <span>Clotho 正在帮你理思路、顺便核对下最近的时间负载…</span>
                   </div>
                 </div>
               </div>`
@@ -5503,7 +5503,7 @@
               <div class="agent-archived-banner">
                 <div class="agent-archived-text">
                   <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.6"/><path d="M5.2 7V5a2.8 2.8 0 1 1 5.6 0v2"/></svg>
-                  <span>该对话方案已采纳并归档，禁止继续沟通。</span>
+                  <span>这套方案已经定下来归档啦，这篇对话就先封存了。有新想法随时开一篇新对话。</span>
                 </div>
                 <div class="agent-archived-actions">
                   ${
@@ -5511,7 +5511,7 @@
                       ? `<button type="button" class="btn btn-primary btn-sm" id="agent-next-chain-btn">${escapeHtml(nextDecomposeMeta.label)}</button>`
                       : ""
                   }
-                  <button type="button" class="btn btn-sm" id="agent-archived-new-btn">+ 开启新对话</button>
+                  <button type="button" class="btn btn-sm" id="agent-archived-new-btn">+ 开一篇新对话</button>
                 </div>
               </div>`
                 : `
@@ -5520,7 +5520,7 @@
                   id="agent-chat-input"
                   class="agent-chat-textarea"
                   rows="1"
-                  placeholder="${isGoals ? "说说你的目标或想法（支持 Markdown，Enter 发送，Shift+Enter 换行）…" : "说说这段时间想重点推进什么、有什么精力约束（支持 Markdown）…"}"
+                  placeholder="${isGoals ? "想到什么说什么就行（支持 Markdown，Enter 发送，Shift+Enter 换行）…" : "说说这段时间想重点做什么、或者哪天比较忙（支持 Markdown）…"}"
                 ></textarea>
                 <div class="agent-composer-footer">
                   <span class="agent-composer-hint">支持 Markdown · Enter 发送 · Shift+Enter 换行</span>
@@ -5739,7 +5739,7 @@
             }
           });
           if (!answers.length) {
-            toast("请至少点选一项，或直接点击「拿不准，按 AI 推荐继续」", "info");
+            toast("先随便点一个选项，或者直接点「拿不准，按你推荐的继续」就行", "info");
             return;
           }
           sendAgentMessage({ selectedAnswers: answers });
@@ -6820,7 +6820,7 @@
               </div>`
             )
             .join("")
-        : `<div class="glass-panel"><div class="empty-state">暂无年度 OKR，点击右上角「AI 生成年度目标」或「+ 新建 OKR」开始制定</div></div>`;
+        : `<div class="glass-panel"><div class="empty-state">还没有年度目标呢，点右上角「AI 生成年度目标」聊几句就能出草案，或者点「+ 新建 OKR」自己写</div></div>`;
     } else if (state.goalsFilter === "week") {
       const weeks = {};
       for (const g of formalGoals.filter((x) => x.level === "week")) {
@@ -6842,7 +6842,7 @@
               </div>`;
             })
             .join("")
-        : `<div class="glass-panel"><div class="empty-state">暂无周度 OKR，可在月度 OKR 卡片上点击「拆解周 OKR」一键生成</div></div>`;
+        : `<div class="glass-panel"><div class="empty-state">还没有周度目标呢，去月度目标卡片上点一下「拆解周 OKR」就能直接拆出来</div></div>`;
     } else {
       // "all" or "month": group cleanly by Month Dimension (Monthly OKRs + nested Weekly OKRs of that month!)
       const yearList = state.goalsFilter === "all" ? formalGoals.filter((g) => g.level === "year") : [];
@@ -9105,24 +9105,24 @@
       <div class="agent-review-brief-card" id="agent-review-brief-card">
         <div class="agent-review-brief-head">
           <div>
-            <div class="agent-draft-kicker">30 秒复盘简报 · 低负担抓重点</div>
-            <div class="agent-review-brief-sub">看完这 3 条即可直接带入下一周期计划，无需通读长报告</div>
+            <div class="agent-draft-kicker">30 秒速览 · 不用硬啃长复盘</div>
+            <div class="agent-review-brief-sub">瞄一眼这 3 条就够了，直接带去聊下周计划</div>
           </div>
           <button type="button" class="btn btn-primary btn-sm" id="btn-review-handoff-plan">
-            带入下周计划对话 →
+            带着这条去聊下周计划 →
           </button>
         </div>
         <div class="agent-review-brief-grid">
           <div class="agent-review-brief-cell">
-            <div class="agent-review-brief-label">做得最好的 1 件事</div>
+            <div class="agent-review-brief-label">这段时间做得最好的 1 件事</div>
             <div class="agent-review-brief-val">${escapeHtml(brief.best_win)}</div>
           </div>
           <div class="agent-review-brief-cell">
-            <div class="agent-review-brief-label">拖慢节奏的 1 个原因</div>
+            <div class="agent-review-brief-label">最拖慢节奏的 1 个原因</div>
             <div class="agent-review-brief-val">${escapeHtml(brief.main_blocker)}</div>
           </div>
           <div class="agent-review-brief-cell is-action">
-            <div class="agent-review-brief-label">下周期只需改动的 1 个小动作</div>
+            <div class="agent-review-brief-label">下周期只需微调的 1 个小动作</div>
             <div class="agent-review-brief-val">${escapeHtml(brief.next_tiny_action)}</div>
           </div>
         </div>
@@ -9132,7 +9132,7 @@
 
   function renderReviewDetailHtml(activeRev) {
     if (!activeRev) {
-      return `<div class="empty-state">选择左侧复盘报告阅读全文，或点击右上角生成新的复盘报告</div>`;
+      return `<div class="empty-state">点左边的一份复盘就能看详情，或者点右上角让助手帮你总结一份新的</div>`;
     }
     const isChartMode = state.reviewDisplayMode !== "text";
     const okrVisual = isChartMode ? renderReviewOkrVisuals(activeRev) : { html: "", hasVisual: false };
@@ -9176,7 +9176,7 @@
           module: "drafts",
           level: "week",
           periodKey: defaultPeriodForAgentLevel("week"),
-          prompt: `这是我上一周期（${activeRev.period_key}）的 30 秒复盘结论：\n- 做得最好的 1 件事：${brief.best_win}\n- 拖慢节奏的原因：${brief.main_blocker}\n- 本次只需改动的 1 个小动作：${brief.next_tiny_action}\n\n请直接基于这个调整方向，帮我规划下周计划（给出硬核 / 普通 / 休闲三档节奏）。`,
+          prompt: `我刚看完上一周期（${activeRev.period_key}）的 30 秒速览：\n- 做得最好的 1 件事：${brief.best_win}\n- 最拖慢节奏的原因：${brief.main_blocker}\n- 这次只想微调的 1 个小动作：${brief.next_tiny_action}\n\n顺着这个方向，帮我排一下下周计划吧（给我硬核、普通、休闲三档挑挑）。`,
         };
         switchView("drafts");
       };
@@ -10163,11 +10163,11 @@
         <div class="bg-effect-grid">
           <button type="button" class="theme-mode-card ${curInteractionMode === "traditional" ? "active" : ""}" data-settings-interaction="traditional">
             <div class="theme-mode-name">传统工作台模式</div>
-            <div class="theme-mode-desc">完整表单与面板操作 · 适合精细化直接编辑 OKR、草案与日程</div>
+            <div class="theme-mode-desc">经典表单与面板视图 · 适合习惯自己动手微调每一条 OKR、草案和日程</div>
           </button>
           <button type="button" class="theme-mode-card ${curInteractionMode === "agent" ? "active" : ""}" data-settings-interaction="agent">
             <div class="theme-mode-name">对话引导模式（Agent）</div>
-            <div class="theme-mode-desc">低思考负担对话共创 · 选择题细化目标、现实负载体检、悬浮球日程助手与 30 秒复盘</div>
+            <div class="theme-mode-desc">像跟搭档聊天一样轻松规划 · 做选择题定目标、右下角悬浮球调日程、30 秒看懂复盘</div>
           </button>
         </div>
       </div>

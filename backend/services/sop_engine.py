@@ -4204,25 +4204,25 @@ class SOPEngine:
         best_win = str(brief_30s_raw.get("best_win") or "").strip()
         if not best_win:
             if metrics["completed_tasks"] > 0:
-                best_win = f"完成 {metrics['completed_tasks']}/{metrics['total_tasks']} 项任务（完成率 {metrics['completion_rate']}%），P0 达成率 {metrics['p0_rate']}%"
+                best_win = f"完成了 {metrics['completed_tasks']}/{metrics['total_tasks']} 件事（完成率 {metrics['completion_rate']}%），重点 P0 达成 {metrics['p0_rate']}%"
             else:
-                best_win = "已开始记录周期任务，建议先从每天 1 件核心 P0 建立完成节拍"
+                best_win = "已经开始记录日程了，下周期先从每天啃下 1 件最重要的事起手"
         main_blocker = str(brief_30s_raw.get("main_blocker") or "").strip()
         if not main_blocker:
             defer_reasons = metrics.get("defer_reasons") or {}
             if defer_reasons:
                 top_reason = max(defer_reasons.items(), key=lambda kv: kv[1])
-                main_blocker = f"主要顺延诱因：{top_reason[0]}（{top_reason[1]} 次）"
+                main_blocker = f"最常打乱节奏的是「{top_reason[0]}」（发生了 {top_reason[1]} 次）"
             elif metrics["deferred_tasks"] > 0:
-                main_blocker = f"本周期有 {metrics['deferred_tasks']} 项日程顺延，单日负载偏紧"
+                main_blocker = f"这周期有 {metrics['deferred_tasks']} 件事往后挪了，单天排得有点满"
             else:
-                main_blocker = "本周期整体节奏平稳，无明显集中卡点"
+                main_blocker = "这段时间整体走得挺顺，没有明显卡壳的地方"
         next_tiny_action = str(brief_30s_raw.get("next_tiny_action") or "").strip()
         if not next_tiny_action:
             if metrics["completion_rate"] < 65:
-                next_tiny_action = "下周期把每日核心任务控制在 2–3 件，预留 20% 机动缓冲"
+                next_tiny_action = "下周期每天只留 2–3 件核心事，留出两成空档应付突发"
             else:
-                next_tiny_action = "保持当前节奏，优先把最难的 P0 排在上午精力高峰段"
+                next_tiny_action = "保持现在的手感，继续把最难的那件事放上午精力最好的时候做"
         brief_30s = {
             "best_win": best_win,
             "main_blocker": main_blocker,

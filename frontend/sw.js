@@ -1,4 +1,4 @@
-const CACHE_NAME = "clotho-v71";
+const CACHE_NAME = "clotho-v72";
 const ASSETS = ["/", "/css/styles.css", "/js/theme-boot.js", "/js/starfield.js", "/js/api.js", "/js/pickers.js", "/js/app.js", "/manifest.json", "/icons/icon.svg", "/icons/icon-192.png"];
 
 self.addEventListener("install", (event) => {

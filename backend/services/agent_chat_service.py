@@ -241,7 +241,7 @@ class AgentChatService:
                     "question": q_text,
                     "hint": str(q.get("hint") or "").strip(),
                     "recommended_option": rec,
-                    "placeholder": str(q.get("placeholder") or "也可以直接输入你自己的想法…").strip(),
+                    "placeholder": str(q.get("placeholder") or "都不太像？直接写下你的想法就行…").strip(),
                     "options": opts,
                 }
             )
@@ -377,7 +377,7 @@ class AgentChatService:
         if not session:
             raise KeyError("未找到该对话会话。")
         if session["status"] == "archived":
-            raise ValueError("该对话已采纳并归档，禁止继续沟通。请开启新对话。")
+            raise ValueError("这套方案已经定下来归档啦，这篇对话先封存了，有新想法可以开一篇新对话。")
 
         answers_list = answers or []
         kw_list = [str(k).strip() for k in (priority_keywords or []) if str(k).strip()]
@@ -388,19 +388,27 @@ class AgentChatService:
             rec_lines = []
             for q in (session.get("questions") or []):
                 if q.get("recommended_option"):
-                    rec_lines.append(f"- {q.get('question')} → 按 AI 推荐：{q.get('recommended_option')}")
-            user_parts.append("拿不准，按 AI 推荐的稳健方案继续：\n" + "\n".join(rec_lines) if rec_lines else "拿不准，请按你最推荐的稳健方案帮我定稿。")
+                    rec_lines.append(f"- {q.get('question')} → 就按你推荐的来：{q.get('recommended_option')}")
+            user_parts.append("有点拿不准，就按你推荐的稳妥节奏继续吧：\n" + "\n".join(rec_lines) if rec_lines else "有点拿不准，直接按你觉得最稳妥的节奏帮我出方案吧。")
         elif answers_list:
-            ans_lines = [f"- {a.get('question', '选择')}：{a.get('answer', '')}" for a in answers_list if str(a.get("answer") or "").strip()]
+            ans_lines = []
+            for a in answers_list:
+                if not isinstance(a, dict):
+                    continue
+                val = str(a.get("answer") or "").strip()
+                if not val:
+                    val = "；".join(p for p in [str(a.get("choice") or "").strip(), str(a.get("custom") or "").strip()] if p)
+                if val:
+                    ans_lines.append(f"- {a.get('question', '我的选择')}：{val}")
             if ans_lines:
                 user_parts.append("\n".join(ans_lines))
         if kw_list:
-            user_parts.append("优先推进目标标签：" + " > ".join(f"{i + 1}.{k}" for i, k in enumerate(kw_list)))
+            user_parts.append("这次优先想推这几个方向：" + " > ".join(f"{i + 1}.{k}" for i, k in enumerate(kw_list)))
         if content and content.strip():
             user_parts.append(content.strip())
         user_text = "\n\n".join(user_parts).strip()
         if not user_text:
-            raise ValueError("请输入你的想法或选择至少一个选项。")
+            raise ValueError("先随便写点想法，或者点选一个选项吧。")
 
         now = utc_now_iso()
         user_msg_id = new_id("agm")
@@ -491,37 +499,37 @@ class AgentChatService:
 
 严格执行以下三步意图状态机：
 1. **意图识别（必须先判断相关性）**：
-   - 如果用户输入与「{module_cn} / 目标梳理 / 时间规划 / 精力取舍 / 调整当前草案」完全无关（例如闲聊天气、写诗、讲笑话、问编程语法、八卦等），必须返回 `"intent": "off_topic"`，并用温和清晰的中文回复说明「这里专注于{module_cn}，请告诉我你近期想推进的目标或计划想法」。此时 `questions` 为 `[]`，`draft` 为 `null`。
+   - 如果用户输入与「{module_cn} / 目标梳理 / 时间规划 / 精力取舍 / 调整当前草案」完全无关（例如闲聊天气、写诗、讲笑话、问编程语法、八卦等），必须返回 `"intent": "off_topic"`，并用自然口语的中文礼貌提醒：「哈哈，这个聊偏啦～这里主要是帮你梳理{module_cn}的，有什么近期想做的事，随时告诉我！」此时 `questions` 为 `[]`，`draft` 为 `null`。
 2. **细化判断与现实负载体检（当与主题相关但信息尚不够细致，且尚未生成草案时）**：
    - 如果用户的描述过于宽泛、缺少时间/重点取舍，或者明显贪多超过其近 7 天真实承载力（见 `workload_stats_7d`），返回 `"intent": "needs_clarification"`。
-   - 提出 **2–3 道极简、直观的可交互开放性选择题（`questions`）**，每道题提供 3 个有区分度的选项，**每个选项附带简短的节奏代价提示 `pace_hint`**（如 `稳健 · 约 30 分钟/天`），并指定 `recommended_option` 以便拿不定主意的用户一键按推荐继续。
-   - 若用户目标偏多或负荷偏高，同时输出 `workload_check` 提醒每周预计耗时与做减法建议。
+   - 提出 **2–3 道极简、口语化、一眼就能选的开放性选择题（`questions`）**，每道题提供 3 个有区分度的选项，**每个选项附带简短的节奏代价提示 `pace_hint`**（如 `稳妥 · 每天约 30 分钟`），并指定 `recommended_option` 以便拿不定主意的用户一键按推荐继续。
+   - 若用户目标偏多或负荷偏高，同时输出 `workload_check`，用聊天口吻提醒每周大概会花多少小时，并给出好执行的减法建议。
 3. **产出草案与迭代修订**：
-   - 如果用户已经给出足够细节、或刚回答了选择题、或点击了「按 AI 推荐继续」，返回 `"intent": "ready_with_draft"` 并输出完整量化 `draft`（同时给出 `workload_check`）。
+   - 如果用户已经给出足够细节、或刚回答了选择题、或点击了「按推荐继续」，返回 `"intent": "ready_with_draft"` 并输出完整量化 `draft`（同时给出 `workload_check`）。
    - 如果当前会话已有草案（`has_existing_draft=true`）且用户提出了修改意见，返回 `"intent": "revise_draft"` 并输出修订后的完整 `draft`！
-   - 严禁在回复、标题、选项中使用任何 emoji。
+   - **说话风格要求**：全程像一个靠谱、体贴、懂节奏的搭档在自然聊天，多用短句、口语化表达（如“要不要先…”、“看起来有点紧，咱们把…挪轻一点”），**避免机械的说明书口吻和官腔**，且严禁在回复、标题、选项中使用任何 emoji。
 
 请严格输出合法 JSON：
 {{
   "intent": "off_topic | needs_clarification | ready_with_draft | revise_draft",
-  "reply": "给用户的简洁自然语言回复（2-4句话，说人话、有温度、不啰嗦）",
+  "reply": "给用户的自然口语回复（2-3句，像搭档聊天一样轻松清晰、不啰嗦）",
   "workload_check": {{
     "status": "ok | warning | overload",
     "estimated_weekly_hours": 10.5,
-    "summary": "结合你近 7 天真实完成率与专注时长的现实负载评估（1-2句话）",
-    "suggestion": "若负荷偏高给出具体做减法建议，否则给出节奏肯定"
+    "summary": "结合近 7 天真实完成率与专注时长的口语化负载提醒（1-2句话）",
+    "suggestion": "如果偏满就给出具体做减法的小建议，如果刚好就肯定这个节奏"
   }},
   "questions": [
     {{
       "id": "q1",
-      "question": "清晰具体的决策问题",
-      "hint": "简短说明不同选择的取舍",
-      "recommended_option": "最推荐的稳健选项 label",
-      "placeholder": "也可以直接输入你自己的想法…",
+      "question": "像聊天一样的决策问题（例如：这周你大概能抽出多少时间在这件事上？）",
+      "hint": "一句大白话解释选不同档位的区别",
+      "recommended_option": "最推荐的稳妥选项 label",
+      "placeholder": "都不太像？直接写下你的想法就行…",
       "options": [
-        {{"label": "选项A文案", "pace_hint": "冲刺 · 约 1.5h/天"}},
-        {{"label": "选项B文案", "pace_hint": "稳健 · 约 45m/天"}},
-        {{"label": "选项C文案", "pace_hint": "保底 · 约 20m/天"}}
+        {{"label": "选项A文案", "pace_hint": "冲刺 · 每天约 1.5 小时"}},
+        {{"label": "选项B文案", "pace_hint": "稳妥 · 每天约 45 分钟"}},
+        {{"label": "选项C文案", "pace_hint": "保底 · 每天约 20 分钟"}}
       ]
     }}
   ],
@@ -560,7 +568,7 @@ class AgentChatService:
 
         reply_text = str(parsed.get("reply") or "").strip()
         if intent == "off_topic" and not reply_text:
-            reply_text = f"这个话题和{module_cn}无关哦。请告诉我你近期想推进的目标、时间约束或想法，我来帮你梳理落地。"
+            reply_text = f"这个话题和{module_cn}不太沾边哦。这里专门帮你理顺目标和安排，说说最近想推进什么事吧？"
 
         questions = [] if intent == "off_topic" else self._normalize_questions(parsed.get("questions"))
         workload_check = {} if intent == "off_topic" else self._normalize_workload_check(parsed.get("workload_check"), ctx["workload_stats_7d"])
@@ -691,7 +699,7 @@ class AgentChatService:
             adopted_entity_type = "goal"
             adopted_entity_id = gid
             result_meta = {"goal_id": gid, "level": lvl, "period_key": pk, "kr_count": len(krs)}
-            sys_msg = f"已采纳并正式发布 OKR《{draft.get('title') or session['title']}》（含 {len(krs)} 条 KR）。当前对话已归档锁定。"
+            sys_msg = f"已经把《{draft.get('title') or session['title']}》（含 {len(krs)} 条关键结果）正式定下来啦，这篇对话就先归档封存了。"
         else:
             lvl = draft.get("level") if draft.get("level") in ("day", "week", "month", "year") else "week"
             pk = str(draft.get("period_key") or session.get("period_key") or "").strip()
@@ -744,8 +752,8 @@ class AgentChatService:
                 "created_goals_count": len(approved.get("created_goals") or []),
             }
             sys_msg = (
-                f"已采纳「{mode_cn}」计划方案并写入工作区"
-                f"（新增 {result_meta['created_tasks_count']} 项日程/交付物）。当前对话已归档锁定。"
+                f"已经按「{mode_cn}」把方案落进日程里啦"
+                f"（一共写入 {result_meta['created_tasks_count']} 项安排），这篇对话就先归档封存了。"
             )
 
         with self.db.session() as conn:
