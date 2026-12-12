@@ -3653,3 +3653,63 @@ def test_review_generates_brief_30s(client: TestClient):
     assert rev["brief_30s"]["best_win"] == "按时完成核心 P0 任务，上午专注度高"
     metrics = json.loads(rev["metrics_json"])
     assert metrics["brief_30s"]["next_tiny_action"] == "下周继续把核心任务放在 09:30 启动"
+
+
+def test_agent_chat_retry_last_message_without_duplicating_user(client: TestClient):
+    s = client.post(
+        "/api/agent/sessions",
+        json={"module": "drafts", "level": "week", "period_key": "2026-W50"},
+    )
+    assert s.status_code == 200
+    sid = s.json()["session"]["id"]
+
+    # First call fails mid-LLM AFTER persisting user message
+    with patch(
+        "backend.services.agent_chat_service.llm_router.chat",
+        new=AsyncMock(side_effect=RuntimeError("simulated upstream 503")),
+    ):
+        r_fail = client.post(
+            f"/api/agent/sessions/{sid}/message",
+            json={"content": "帮我排一下下周计划，每天留出复盘时间"},
+        )
+    assert r_fail.status_code >= 400
+
+    # User message MUST already be persisted in DB so user never loses input
+    detail_after_fail = client.get(f"/api/agent/sessions/{sid}")
+    assert detail_after_fail.status_code == 200
+    msgs_after_fail = detail_after_fail.json()["session"]["messages"]
+    assert len(msgs_after_fail) == 1
+    assert msgs_after_fail[0]["role"] == "user"
+
+    # Retry endpoint regenerates reply WITHOUT duplicating the user message
+    mock_ok = {
+        "intent": "clarify",
+        "reply": "收到啦，先确认一下你每天最方便专注的时间段：",
+        "questions": [
+            {
+                "id": "q1",
+                "question": "你一天中哪段时间最不容易被打断？",
+                "options": ["早上 9-11 点", "下午 2-4 点", "晚上 8-10 点"],
+                "recommended": "早上 9-11 点",
+            }
+        ],
+    }
+    with patch(
+        "backend.services.agent_chat_service.llm_router.chat",
+        new=AsyncMock(
+            return_value=LLMResponse(
+                content=json.dumps(mock_ok, ensure_ascii=False),
+                model_used="mock-agent",
+                provider_name="mock",
+                provider_type="openai_compatible",
+                latency_ms=12,
+                usage={},
+            )
+        ),
+    ):
+        r_retry = client.post(f"/api/agent/sessions/{sid}/retry", json={})
+    assert r_retry.status_code == 200
+    msgs_after_retry = r_retry.json()["session"]["messages"]
+    assert len(msgs_after_retry) == 2
+    assert [m["role"] for m in msgs_after_retry] == ["user", "assistant"]
+    assert msgs_after_retry[1]["payload"]["questions"][0]["id"] == "q1"

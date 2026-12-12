@@ -79,6 +79,20 @@ async def send_agent_message(session_id: str, payload: AgentMessageSend):
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@router.post("/sessions/{session_id}/retry")
+async def retry_agent_message(session_id: str, provider_id: Optional[str] = None):
+    try:
+        return await agent_chat_service.send_message(
+            session_id,
+            provider_id=provider_id,
+            retry_last=True,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc.args[0]))
+    except (ValueError, LLMError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @router.post("/sessions/{session_id}/adopt")
 def adopt_agent_session(session_id: str, payload: AgentSessionAdopt):
     try:

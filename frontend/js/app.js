@@ -52,9 +52,13 @@
     bgEffect: localStorage.getItem("clotho_bg_effect") === "snow" ? "snow" : "stars",
     interactionMode: localStorage.getItem("clotho_interaction_mode") === "agent" ? "agent" : "traditional",
     agentSessionsByModule: { goals: [], drafts: [] },
-    activeAgentSessionByModule: { goals: null, drafts: null },
+    activeAgentSessionByModule: {
+      goals: sessionStorage.getItem("clotho_agent_sess_goals") || null,
+      drafts: sessionStorage.getItem("clotho_agent_sess_drafts") || null,
+    },
     agentActiveDraftTab: {},
-    agentSending: false,
+    agentInFlightSessions: {},
+    agentDrawerOpen: { goals: false, drafts: false },
     agentShowClassicSubView: { goals: false, drafts: false },
     agentTodayOrbOpen: false,
     agentPendingSeedPrompt: null,
@@ -868,10 +872,12 @@
     const normalized = mode === "agent" ? "agent" : "traditional";
     const changed = state.interactionMode !== normalized;
     applyInteractionMode(normalized);
-    // Reset temporary classic overlay when switching into Agent mode
+    // Reset temporary classic overlay when switching interaction mode
     if (normalized === "agent") {
       state.agentShowClassicSubView = { goals: false, drafts: false };
       state.agentTodayOrbOpen = false;
+    } else {
+      closeAgentDrawer({ keepState: false });
     }
     if (persist && state.userProfile) {
       if (!state.appSettings) state.appSettings = {};
@@ -1996,13 +2002,6 @@
       await pollExtractionJobs(true);
       startExtractionPolling();
       renderLatestAiJobBanner("drafts");
-    const backAgentDraftsBtn = document.getElementById("btn-back-agent-drafts");
-    if (backAgentDraftsBtn) {
-      backAgentDraftsBtn.onclick = () => {
-        state.agentShowClassicSubView.drafts = false;
-        renderDraftsView();
-      };
-    }
       if (state.view === "drafts" && state.selectedDraftId === job.id) {
         await renderDraftsView();
       }
@@ -2572,6 +2571,8 @@
     const navCtx = { navSeq, signal: ac.signal };
 
     state.view = viewName;
+    // Unmount visible agent drawer DOM when leaving its module (preserve state.agentDrawerOpen so returning restores it)
+    unmountAgentDrawerDom();
     if (isMobileViewport()) setMobileNavOpen(false);
     document.querySelectorAll(".sidebar .nav-item, #left-quick-dock [data-view], #mobile-nav .tab-item").forEach((el) => {
       el.classList.toggle("active", el.dataset.view === viewName);
@@ -5170,6 +5171,37 @@
     `;
   }
 
+  function renderForecastUlHtml(rawForecast) {
+    let list = [];
+    if (Array.isArray(rawForecast)) {
+      list = rawForecast.map((x) => String(x || "").trim()).filter(Boolean);
+    } else if (typeof rawForecast === "string" && rawForecast.trim()) {
+      const parts = rawForecast.split(/[\r\n]+|[；;]+/).map((s) => s.replace(/^[-*•·]\s*/, "").trim()).filter(Boolean);
+      list = parts.length === 1 && parts[0].includes("、")
+        ? parts[0].split("、").map((s) => s.trim()).filter(Boolean)
+        : parts;
+    }
+    if (!list.length) list = ["稳步推进当前周期核心 OKR"];
+    return `<ul class="draft-forecast-list">${list.map((it) => `<li>${escapeHtml(it)}</li>`).join("")}</ul>`;
+  }
+
+  function renderStructuredPointsHtml(rawText, fallbackText) {
+    const text = String(rawText || fallbackText || "").trim();
+    if (!text) return "";
+    const chunks = text
+      .split(/[\r\n]+|[；;。]+/)
+      .map((s) => s.replace(/^[-*•·]\s*/, "").trim())
+      .filter(Boolean);
+    const items = chunks.length > 1
+      ? chunks
+      : text.includes("，") && text.length > 26
+      ? text.split(/，+/).map((s) => s.trim()).filter(Boolean)
+      : [text];
+    return `<div class="draft-mode-kv-list">${items
+      .map((pt) => `<div class="draft-mode-kv-item"><span class="draft-mode-kv-bullet"></span><span>${escapeHtml(pt)}</span></div>`)
+      .join("")}</div>`;
+  }
+
   function renderAgentPlanDraftHtml(msg, session, isLatestDraft) {
     const meta = msg.payload || msg.meta || {};
     const draft = meta.draft || meta.draft_payload;
@@ -5291,12 +5323,193 @@
     `;
   }
 
+  function setActiveAgentSession(moduleName, sessionId) {
+    const val = sessionId ? String(sessionId) : null;
+    state.activeAgentSessionByModule[moduleName] = val;
+    const storageKey = `clotho_agent_sess_${moduleName}`;
+    try {
+      if (val) sessionStorage.setItem(storageKey, val);
+      else sessionStorage.removeItem(storageKey);
+    } catch {}
+  }
+
+  let _agentDrawerKeyHandler = null;
+  let _agentMountSeq = 0;
+
+  function unmountAgentDrawerDom() {
+    const existing = document.getElementById("agent-drawer-root");
+    if (existing) existing.remove();
+    if (_agentDrawerKeyHandler) {
+      document.removeEventListener("keydown", _agentDrawerKeyHandler);
+      _agentDrawerKeyHandler = null;
+    }
+    document.body.classList.remove("agent-drawer-open");
+  }
+
+  function closeAgentDrawer({ moduleName = null, keepState = false } = {}) {
+    unmountAgentDrawerDom();
+    if (!keepState) {
+      if (moduleName) state.agentDrawerOpen[moduleName] = false;
+      else {
+        state.agentDrawerOpen.goals = false;
+        state.agentDrawerOpen.drafts = false;
+      }
+    }
+  }
+
+  function renderAgentResumeStripHtml(moduleName) {
+    const sessions = Array.isArray(state.agentSessionsByModule[moduleName]) ? state.agentSessionsByModule[moduleName] : [];
+    const unfinished = sessions.filter((s) => s.status !== "archived" || Boolean(state.agentInFlightSessions[s.id]));
+    if (!unfinished.length) return "";
+    const isGoals = moduleName === "goals";
+    return `
+      <div class="agent-resume-strip" data-resume-module="${moduleName}">
+        <div class="agent-resume-strip-label">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 1 1.6 3.9L2.5 13.5V9.8"/></svg>
+          <span>聊到一半的${isGoals ? "目标" : "计划"}对话 (${unfinished.length})</span>
+        </div>
+        <div class="agent-resume-chips">
+          ${unfinished
+            .slice(0, 6)
+            .map((s) => {
+              const busy = Boolean(state.agentInFlightSessions[s.id]);
+              return `
+                <button type="button" class="agent-resume-chip ${busy ? "is-busy" : ""}" data-resume-sess-id="${escapeHtml(s.id)}">
+                  ${busy ? `<span class="agent-live-dot" aria-hidden="true"></span>` : ""}
+                  <span class="agent-resume-chip-title">${escapeHtml(s.title || "未命名对话")}</span>
+                  <span class="agent-resume-chip-meta">${busy ? "生成中…" : escapeHtml(`${LEVEL_CN[s.level] || ""}${s.period_key ? " · " + s.period_key : ""}`)}</span>
+                </button>
+              `;
+            })
+            .join("")}
+        </div>
+      </div>
+    `;
+  }
+
+  function bindAgentResumeStrip(scopeEl, moduleName) {
+    if (!scopeEl) return;
+    scopeEl.querySelectorAll(`[data-resume-module="${moduleName}"] [data-resume-sess-id]`).forEach((btn) => {
+      btn.onclick = () => {
+        const sid = btn.dataset.resumeSessId;
+        if (sid) openAgentDrawer(moduleName, { sessionId: sid });
+      };
+    });
+  }
+
+  async function refreshAgentResumeStripInPlace(moduleName) {
+    const expectedView = moduleName === "goals" ? "goals" : "drafts";
+    if (state.view !== expectedView) return;
+    const slot = document.getElementById(`agent-resume-slot-${moduleName}`);
+    if (!slot) return;
+    try {
+      const sessRes = await request(`/api/agent/sessions?module=${encodeURIComponent(moduleName)}`).catch(() => null);
+      if (sessRes && Array.isArray(sessRes.sessions)) {
+        state.agentSessionsByModule[moduleName] = sessRes.sessions;
+      }
+      slot.innerHTML = renderAgentResumeStripHtml(moduleName);
+      bindAgentResumeStrip(slot, moduleName);
+      const histBtn = document.getElementById(moduleName === "goals" ? "btn-agent-history-goal" : "btn-agent-history-draft");
+      if (histBtn) {
+        const total = (state.agentSessionsByModule[moduleName] || []).length;
+        histBtn.textContent = `对话记录 (${total})`;
+      }
+    } catch {}
+  }
+
+  async function openAgentDrawer(moduleName, { sessionId = undefined, newSession = false } = {}) {
+    const isGoals = moduleName === "goals";
+    if (newSession) {
+      setActiveAgentSession(moduleName, null);
+    } else if (sessionId !== undefined) {
+      setActiveAgentSession(moduleName, sessionId);
+    }
+    state.agentDrawerOpen[moduleName] = true;
+
+    let root = document.getElementById("agent-drawer-root");
+    if (!root) {
+      root = document.createElement("div");
+      root.id = "agent-drawer-root";
+      root.className = "agent-drawer-overlay";
+      root.setAttribute("role", "dialog");
+      root.setAttribute("aria-modal", "true");
+      root.setAttribute("aria-label", isGoals ? "目标制定对话窗口" : "计划拟定对话窗口");
+      root.innerHTML = `
+        <div class="agent-drawer-backdrop" id="agent-drawer-backdrop"></div>
+        <div class="agent-drawer-sheet" id="agent-drawer-sheet">
+          <div class="agent-drawer-topbar">
+            <div class="agent-drawer-topbar-title">
+              <img src="/icons/icon.svg?v=6" alt="" width="18" height="18" aria-hidden="true" />
+              <span>${isGoals ? "新建 / 继续目标对话" : "新建 / 继续计划对话"}</span>
+            </div>
+            <button type="button" class="modal-close-btn agent-drawer-close-btn" id="agent-drawer-close-btn" aria-label="收起对话窗口" title="收起对话窗口">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg>
+            </button>
+          </div>
+          <div class="agent-drawer-body" id="agent-drawer-body">
+            <div class="empty-state" style="padding:48px 20px">正在加载对话…</div>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(root);
+      document.body.classList.add("agent-drawer-open");
+      requestAnimationFrame(() => root.classList.add("is-open"));
+    }
+
+    const doClose = () => {
+      closeAgentDrawer({ moduleName, keepState: false });
+      refreshAgentResumeStripInPlace(moduleName);
+    };
+
+    const backdrop = root.querySelector("#agent-drawer-backdrop");
+    if (backdrop) backdrop.onclick = doClose;
+    const closeBtn = root.querySelector("#agent-drawer-close-btn");
+    if (closeBtn) closeBtn.onclick = doClose;
+
+    if (_agentDrawerKeyHandler) {
+      document.removeEventListener("keydown", _agentDrawerKeyHandler);
+    }
+    _agentDrawerKeyHandler = (e) => {
+      if (e.key === "Escape") doClose();
+    };
+    document.addEventListener("keydown", _agentDrawerKeyHandler);
+
+    const drawerBody = root.querySelector("#agent-drawer-body");
+    await renderAgentWorkspaceInto(drawerBody, moduleName, {
+      isDrawer: true,
+      onCloseDrawer: doClose,
+      onAdopted: async () => {
+        // Refresh the underlying Goals or Drafts view silently while keeping drawer visible
+        if (moduleName === "goals" && state.view === "goals") {
+          await renderGoalsView(null, { keepDrawer: true });
+        } else if (moduleName === "drafts" && state.view === "drafts") {
+          await renderDraftsView(null, { keepDrawer: true });
+        }
+      },
+    });
+  }
+
   async function renderAgentWorkspaceView(moduleName, navCtx = null) {
+    const container = document.getElementById("view-container");
+    return renderAgentWorkspaceInto(container, moduleName, { navCtx, isDrawer: false });
+  }
+
+  async function renderAgentWorkspaceInto(mountEl, moduleName, opts = {}) {
+    if (!mountEl) return;
+    const { navCtx = null, isDrawer = false, onCloseDrawer = null, onAdopted = null } = opts;
+    const mountSeq = ++_agentMountSeq;
     const seq = navCtx ? navCtx.navSeq : state._navSeq;
     const signal = navCtx ? navCtx.signal : undefined;
     const reqOpts = signal ? { signal } : {};
     const isGoals = moduleName === "goals";
     const expectedView = isGoals ? "goals" : "drafts";
+
+    const isStaleMount = () => {
+      if (mountSeq !== _agentMountSeq) return true;
+      if (!document.body.contains(mountEl)) return true;
+      if (isNavStale({ navSeq: seq }, expectedView)) return true;
+      return false;
+    };
 
     // Handle pending cross-module handoff (e.g. from Review 30s Brief or Annual Goal decomposition)
     const pendingSeed =
@@ -5310,7 +5523,7 @@
     const [sessRes] = await Promise.all([
       request(`/api/agent/sessions?module=${encodeURIComponent(moduleName)}`, reqOpts).catch(() => ({ sessions: [] })),
     ]);
-    if (isNavStale({ navSeq: seq }, expectedView)) return;
+    if (isStaleMount()) return;
 
     const sessions = Array.isArray(sessRes.sessions) ? sessRes.sessions : [];
     state.agentSessionsByModule[moduleName] = sessions;
@@ -5318,21 +5531,22 @@
     let activeId = state.activeAgentSessionByModule[moduleName];
     if (pendingSeed) {
       activeId = null;
+      setActiveAgentSession(moduleName, null);
     } else if (activeId && !sessions.some((s) => s.id === activeId)) {
       activeId = null;
+      setActiveAgentSession(moduleName, null);
     }
 
     let activeSession = null;
     if (activeId) {
       const detailRes = await request(`/api/agent/sessions/${encodeURIComponent(activeId)}`, reqOpts).catch(() => null);
-      if (isNavStale({ navSeq: seq }, expectedView)) return;
+      if (isStaleMount()) return;
       activeSession = detailRes && detailRes.session ? detailRes.session : null;
     }
 
     const activeList = sessions.filter((s) => s.status !== "archived");
     const archivedList = sessions.filter((s) => s.status === "archived");
     const defaultLevel = isGoals ? (state._agentGoalLevel || "year") : (state._agentDraftLevel || "week");
-    const defaultPeriod = defaultPeriodForAgentLevel(defaultLevel);
 
     const userName = getCurrentUserDisplayName();
     const greeting = getTimeGreeting();
@@ -5358,8 +5572,13 @@
         ];
 
     const msgs = activeSession && Array.isArray(activeSession.messages) ? activeSession.messages : [];
-    const showWelcome = !activeSession || msgs.length === 0;
+    const inFlight = activeSession ? state.agentInFlightSessions[activeSession.id] || null : null;
+    const showWelcome = !activeSession || (msgs.length === 0 && !inFlight);
     const isArchived = Boolean(activeSession && activeSession.status === "archived");
+
+    // Check if the last persisted message is an unanswered user message (e.g. previous request timed out or errored)
+    const lastMsg = msgs.length ? msgs[msgs.length - 1] : null;
+    const needsRetryReply = Boolean(!inFlight && !isArchived && activeSession && lastMsg && lastMsg.role === "user");
 
     // Identify latest assistant message with questions & latest message with draft
     let latestQuestionMsgId = null;
@@ -5379,14 +5598,15 @@
     const renderSessionRow = (s) => {
       const isAct = activeSession && activeSession.id === s.id;
       const isArch = s.status === "archived";
+      const isBusy = Boolean(state.agentInFlightSessions[s.id]);
       return `
         <div class="agent-sess-item ${isAct ? "active" : ""} ${isArch ? "is-archived" : ""}">
           <button type="button" class="agent-sess-select-btn" data-sess-id="${escapeHtml(s.id)}" aria-current="${isAct ? "true" : "false"}">
-            <span class="agent-sess-title">${escapeHtml(s.title || "新对话")}</span>
+            <span class="agent-sess-title">${isBusy ? `<span class="agent-live-dot" aria-hidden="true"></span>` : ""}${escapeHtml(s.title || "新对话")}</span>
             <span class="agent-sess-meta">
               <span>${escapeHtml(LEVEL_CN[s.level] || s.level || "")}</span>
               ${s.period_key ? `<span>· ${escapeHtml(s.period_key)}</span>` : ""}
-              ${isArch ? `<span class="agent-sess-lock">已归档</span>` : ""}
+              ${isBusy ? `<span class="agent-sess-busy">生成中…</span>` : isArch ? `<span class="agent-sess-lock">已归档</span>` : ""}
             </span>
           </button>
           <button type="button" class="ghost-icon-btn agent-sess-del-btn" data-del-sess="${escapeHtml(s.id)}" title="删除对话" aria-label="删除对话「${escapeHtml(s.title || "新对话")}」">
@@ -5448,14 +5668,22 @@
         }
         const meta = m.payload || m.meta || {};
         const isOffTopic = meta.intent === "off_topic";
-        const wcHtml = renderAgentWorkloadCardHtml(meta.workload_check);
-        const qHtml = renderAgentQuestionsHtml(m, !isArchived && m.id === latestQuestionMsgId);
-        const hasDraftObj = Boolean(meta.draft || meta.draft_payload);
-        const draftHtml = hasDraftObj
-          ? isGoals
-            ? renderAgentGoalDraftHtml(m, activeSession, m.id === latestDraftMsgId)
-            : renderAgentPlanDraftHtml(m, activeSession, m.id === latestDraftMsgId)
-          : "";
+        let wcHtml = "";
+        let qHtml = "";
+        let draftHtml = "";
+        try {
+          wcHtml = renderAgentWorkloadCardHtml(meta.workload_check);
+          qHtml = renderAgentQuestionsHtml(m, !isArchived && !inFlight && !needsRetryReply && m.id === latestQuestionMsgId);
+          const hasDraftObj = Boolean(meta.draft || meta.draft_payload);
+          draftHtml = hasDraftObj
+            ? isGoals
+              ? renderAgentGoalDraftHtml(m, activeSession, m.id === latestDraftMsgId)
+              : renderAgentPlanDraftHtml(m, activeSession, m.id === latestDraftMsgId)
+            : "";
+        } catch (renderErr) {
+          console.error("Agent message card render failed:", renderErr);
+          draftHtml = `<div class="agent-retry-bar"><span>这条方案卡片渲染遇到了一点格式异常，已保留上方文字说明。</span></div>`;
+        }
         return `
           <div class="agent-msg agent-msg-assistant">
             <div class="agent-avatar-mark" aria-hidden="true">
@@ -5473,15 +5701,41 @@
       })
       .join("");
 
+    // If an in-flight request's optimistic user message hasn't been persisted in `msgs` yet, append it visually
+    const optimisticInFlightBubbleHtml =
+      inFlight &&
+      inFlight.optimisticText &&
+      !(lastMsg && lastMsg.role === "user" && String(lastMsg.content || "").trim() === String(inFlight.optimisticText).trim())
+        ? `
+          <div class="agent-msg agent-msg-user">
+            <div class="agent-msg-bubble user-bubble">
+              <div class="md-body">${renderMarkdown(inFlight.optimisticText)}</div>
+            </div>
+          </div>
+        `
+        : "";
+
+    const retryBarHtml = needsRetryReply
+      ? `
+        <div class="agent-retry-bar" id="agent-retry-bar">
+          <div class="agent-retry-bar-text">
+            <span>上一条还没收到回复（可能是网络波动或模型超时），可以直接重试，不用再输入一遍。</span>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="agent-retry-last-btn">
+            重新生成回复
+          </button>
+        </div>
+      `
+      : "";
+
     const levelOptions = isGoals ? ["year", "month", "week"] : ["day", "week", "month", "year"];
 
-    const container = document.getElementById("view-container");
-    container.innerHTML = `
-      <div class="agent-workspace" data-agent-module="${moduleName}">
+    mountEl.innerHTML = `
+      <div class="agent-workspace ${isDrawer ? "is-drawer" : ""}" data-agent-module="${moduleName}">
         <aside class="agent-sessions-rail" id="agent-sessions-rail">
           <div class="agent-rail-head">
             <span class="agent-rail-title">${isGoals ? "目标对话" : "计划对话"}</span>
-            <button type="button" class="btn btn-sm agent-new-chat-btn" id="agent-btn-new-session">
+            <button type="button" class="btn btn-sm agent-new-chat-btn" data-agent-new-btn>
               + 新对话
             </button>
           </div>
@@ -5506,9 +5760,11 @@
           </div>
 
           <div class="agent-rail-footer">
-            <button type="button" class="btn btn-sm agent-classic-link-btn" id="agent-open-classic-btn">
-              ${isGoals ? "去看看已经定好的 OKR →" : "去看看已经落盘的草案 →"}
-            </button>
+            ${
+              isDrawer
+                ? `<button type="button" class="btn btn-sm agent-classic-link-btn" data-agent-close-drawer>收起对话，返回${isGoals ? "目标" : "计划"}列表</button>`
+                : `<button type="button" class="btn btn-sm agent-classic-link-btn" data-agent-open-classic>${isGoals ? "去看看已经定好的 OKR →" : "去看看已经落盘的草案 →"}</button>`
+            }
           </div>
         </aside>
 
@@ -5519,17 +5775,17 @@
             <div class="agent-stage-topbar">
               <div class="agent-stage-title-wrap">
                 <span class="agent-stage-title">${escapeHtml(activeSession.title || "对话共创")}</span>
-                <span class="badge ${isArchived ? "badge-approved" : "badge-draft"}">${isArchived ? "已采纳归档" : "讨论中"}</span>
+                <span class="badge ${isArchived ? "badge-approved" : "badge-draft"}">${isArchived ? "已采纳归档" : inFlight ? "思考中…" : "讨论中"}</span>
                 <span class="agent-stage-scope">${escapeHtml(LEVEL_CN[activeSession.level] || "")} · ${escapeHtml(activeSession.period_key || "")}</span>
               </div>
               <div class="agent-stage-actions">
-                <button type="button" class="btn btn-sm" id="agent-stage-new-btn">+ 新对话</button>
+                <button type="button" class="btn btn-sm" data-agent-new-btn>+ 新对话</button>
               </div>
             </div>`
               : ""
           }
 
-          <div class="agent-chat-scroll ${showWelcome ? "is-welcome" : ""}" id="agent-chat-scroll">
+          <div class="agent-chat-scroll ${showWelcome ? "is-welcome" : ""}" data-agent-chat-scroll>
             ${
               showWelcome
                 ? `
@@ -5567,9 +5823,11 @@
                 </div>
               </div>`
                 : `
-              <div class="agent-thread" id="agent-thread">
+              <div class="agent-thread" data-agent-thread>
                 ${threadMessagesHtml}
-                <div class="agent-thinking-row hidden" id="agent-thinking-row">
+                ${optimisticInFlightBubbleHtml}
+                ${retryBarHtml}
+                <div class="agent-thinking-row ${inFlight ? "" : "hidden"}" data-agent-thinking-row>
                   <div class="agent-avatar-mark" aria-hidden="true">
                     <img src="/icons/icon.svg?v=6" alt="" width="20" height="20" />
                   </div>
@@ -5594,24 +5852,25 @@
                 <div class="agent-archived-actions">
                   ${
                     nextDecomposeMeta
-                      ? `<button type="button" class="btn btn-primary btn-sm" id="agent-next-chain-btn">${escapeHtml(nextDecomposeMeta.label)}</button>`
+                      ? `<button type="button" class="btn btn-primary btn-sm" data-agent-next-chain>${escapeHtml(nextDecomposeMeta.label)}</button>`
                       : ""
                   }
-                  <button type="button" class="btn btn-sm" id="agent-archived-new-btn">+ 开一篇新对话</button>
+                  <button type="button" class="btn btn-sm" data-agent-new-btn>+ 开一篇新对话</button>
                 </div>
               </div>`
                 : `
-              <div class="agent-composer-box" id="agent-composer-box">
+              <div class="agent-composer-box">
                 <textarea
-                  id="agent-chat-input"
                   class="agent-chat-textarea"
+                  data-agent-chat-input
                   rows="1"
-                  placeholder="${isGoals ? "想到什么说什么就行（支持 Markdown，Enter 发送，Shift+Enter 换行）…" : "说说这段时间想重点做什么、或者哪天比较忙（支持 Markdown）…"}"
+                  ${inFlight ? "disabled" : ""}
+                  placeholder="${inFlight ? "正在等待 Clotho 回复，切换其他页面也不会打断生成…" : isGoals ? "想到什么说什么就行（支持 Markdown，Enter 发送，Shift+Enter 换行）…" : "说说这段时间想重点做什么、或者哪天比较忙（支持 Markdown）…"}"
                 ></textarea>
                 <div class="agent-composer-footer">
                   <span class="agent-composer-hint">支持 Markdown · Enter 发送 · Shift+Enter 换行</span>
-                  <button type="button" class="btn btn-primary btn-sm agent-send-btn" id="agent-send-btn" aria-label="发送">
-                    <span>发送</span>
+                  <button type="button" class="btn btn-primary btn-sm agent-send-btn" data-agent-send-btn aria-label="发送" ${inFlight ? "disabled" : ""}>
+                    <span>${inFlight ? "生成中…" : "发送"}</span>
                     <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <path d="M17.5 2.5L9.2 10.8"/>
                       <path d="M17.5 2.5L12.2 17.5L9.2 10.8L2.5 7.8L17.5 2.5Z"/>
@@ -5626,25 +5885,61 @@
     `;
 
     // Scroll thread to bottom if viewing an existing session
-    const chatScroll = document.getElementById("agent-chat-scroll");
+    const chatScroll = mountEl.querySelector("[data-agent-chat-scroll]");
     if (chatScroll && !showWelcome) {
       chatScroll.scrollTop = chatScroll.scrollHeight;
     }
 
-    // Helper: create session if needed, then send message
+    const rerenderSelf = () => renderAgentWorkspaceInto(mountEl, moduleName, { isDrawer, onCloseDrawer, onAdopted });
+
+    const finishInFlightRefresh = async (sessId, succeeded) => {
+      delete state.agentInFlightSessions[sessId];
+      // Update resume strip if user is on the same module with drawer closed
+      refreshAgentResumeStripInPlace(moduleName);
+
+      const viewingSameModule = state.view === expectedView;
+      const mountStillAlive = document.body.contains(mountEl);
+      const stillOnThisSession = state.activeAgentSessionByModule[moduleName] === sessId;
+
+      if (viewingSameModule && mountStillAlive && stillOnThisSession) {
+        await rerenderSelf();
+      } else if (succeeded) {
+        toast(
+          `刚才的${isGoals ? "目标" : "计划"}对话回复已经生成好了，随时可以点开继续`,
+          "success"
+        );
+      }
+    };
+
+    // Helper: create session if needed, then send message (survives tab switches!)
     const sendAgentMessage = async ({ content = "", selectedAnswers = null, useRecommended = false, seedLevel = null, seedPeriod = null, parentGoalId = null } = {}) => {
-      if (state.agentSending) return;
+      if (activeSession && state.agentInFlightSessions[activeSession.id]) return;
       const trimmed = String(content || "").trim();
       if (!trimmed && !selectedAnswers && !useRecommended) return;
 
-      state.agentSending = true;
-      const sendBtn = document.getElementById("agent-send-btn");
-      const textarea = document.getElementById("agent-chat-input");
+      const sendBtn = mountEl.querySelector("[data-agent-send-btn]");
+      const textarea = mountEl.querySelector("[data-agent-chat-input]");
       if (sendBtn) sendBtn.disabled = true;
       if (textarea) textarea.disabled = true;
+      mountEl.querySelectorAll(".agent-questions-wrap.is-live button").forEach((b) => { b.disabled = true; });
+
+      const displayUserText =
+        trimmed ||
+        (useRecommended
+          ? "我拿不准，请按 AI 推荐的稳妥节奏帮我直接推进。"
+          : Array.isArray(selectedAnswers) && selectedAnswers.length
+          ? selectedAnswers
+              .map((a, idx) => {
+                const pick = [a.choice, a.custom].filter(Boolean).join(" / ");
+                return `${idx + 1}. ${a.question ? `${a.question}：` : ""}${pick}`;
+              })
+              .join("\n")
+          : "已提交细化选择，请帮我继续梳理。");
+
+      let sessId = activeSession ? activeSession.id : null;
+      let succeeded = false;
 
       try {
-        let sessId = activeSession ? activeSession.id : null;
         if (!sessId) {
           const chosenLevel = seedLevel || (isGoals ? (state._agentGoalLevel || "year") : (state._agentDraftLevel || "week"));
           const chosenPeriod = seedPeriod || defaultPeriodForAgentLevel(chosenLevel);
@@ -5658,22 +5953,26 @@
             }),
           });
           sessId = created.session.id;
-          state.activeAgentSessionByModule[moduleName] = sessId;
+          setActiveAgentSession(moduleName, sessId);
           activeSession = created.session;
         }
 
+        state.agentInFlightSessions[sessId] = {
+          module: moduleName,
+          optimisticText: displayUserText,
+          startedAt: Date.now(),
+        };
+
         // Optimistically show user message & thinking state immediately
-        const threadEl = document.getElementById("agent-thread");
+        const threadEl = mountEl.querySelector("[data-agent-thread]");
+        const retryBar = mountEl.querySelector("#agent-retry-bar");
+        if (retryBar) retryBar.remove();
+
         if (threadEl) {
-          const displayUserText =
-            trimmed ||
-            (useRecommended
-              ? "我拿不准，请按 AI 推荐的稳妥节奏帮我直接推进。"
-              : "已提交细化选择，请帮我继续梳理。");
           const optBubble = document.createElement("div");
           optBubble.className = "agent-msg agent-msg-user";
           optBubble.innerHTML = `<div class="agent-msg-bubble user-bubble"><div class="md-body">${renderMarkdown(displayUserText)}</div></div>`;
-          const thinkRow = document.getElementById("agent-thinking-row");
+          const thinkRow = mountEl.querySelector("[data-agent-thinking-row]");
           if (thinkRow) {
             threadEl.insertBefore(optBubble, thinkRow);
             thinkRow.classList.remove("hidden");
@@ -5682,16 +5981,13 @@
           }
           if (chatScroll) chatScroll.scrollTop = chatScroll.scrollHeight;
         } else if (chatScroll) {
-          const displayUserText =
-            trimmed ||
-            (useRecommended ? "我拿不准，请按 AI 推荐继续。" : "已提交细化选择。");
           chatScroll.classList.remove("is-welcome");
           chatScroll.innerHTML = `
-            <div class="agent-thread" id="agent-thread">
+            <div class="agent-thread" data-agent-thread>
               <div class="agent-msg agent-msg-user">
                 <div class="agent-msg-bubble user-bubble"><div class="md-body">${renderMarkdown(displayUserText)}</div></div>
               </div>
-              <div class="agent-thinking-row" id="agent-thinking-row">
+              <div class="agent-thinking-row" data-agent-thinking-row>
                 <div class="agent-avatar-mark" aria-hidden="true"><img src="/icons/icon.svg?v=6" alt="" width="20" height="20" /></div>
                 <div class="agent-thinking-bubble">
                   <span class="agent-thinking-dots"><i></i><i></i><i></i></span>
@@ -5702,6 +5998,7 @@
           `;
         }
 
+        // Never pass navigation AbortSignal so switching views never cancels LLM generation
         await request(`/api/agent/sessions/${encodeURIComponent(sessId)}/message`, {
           method: "POST",
           body: JSON.stringify({
@@ -5710,28 +6007,72 @@
             use_recommended: useRecommended,
           }),
         });
+        succeeded = true;
       } catch (err) {
-        toast((err && err.message) || "发送失败，请稍后重试", "error");
+        toast((err && err.message) || "回复生成失败，可以点击「重新生成回复」重试", "error");
       } finally {
-        state.agentSending = false;
+        if (sessId) {
+          await finishInFlightRefresh(sessId, succeeded);
+        } else {
+          if (sendBtn) sendBtn.disabled = false;
+          if (textarea) textarea.disabled = false;
+          mountEl.querySelectorAll(".agent-questions-wrap.is-live button").forEach((b) => { b.disabled = false; });
+        }
       }
-      await renderAgentWorkspaceView(moduleName);
     };
+
+    const retryAgentMessage = async (sessId) => {
+      if (!sessId || state.agentInFlightSessions[sessId]) return;
+      state.agentInFlightSessions[sessId] = {
+        module: moduleName,
+        optimisticText: "",
+        startedAt: Date.now(),
+      };
+      const retryBar = mountEl.querySelector("#agent-retry-bar");
+      if (retryBar) retryBar.remove();
+      const thinkRow = mountEl.querySelector("[data-agent-thinking-row]");
+      if (thinkRow) thinkRow.classList.remove("hidden");
+      const sendBtn = mountEl.querySelector("[data-agent-send-btn]");
+      const textarea = mountEl.querySelector("[data-agent-chat-input]");
+      if (sendBtn) sendBtn.disabled = true;
+      if (textarea) textarea.disabled = true;
+      if (chatScroll) chatScroll.scrollTop = chatScroll.scrollHeight;
+
+      let succeeded = false;
+      try {
+        await request(`/api/agent/sessions/${encodeURIComponent(sessId)}/retry`, {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        succeeded = true;
+      } catch (err) {
+        toast((err && err.message) || "重新生成失败，请稍后再试", "error");
+      } finally {
+        await finishInFlightRefresh(sessId, succeeded);
+      }
+    };
+
+    // Bind retry last unanswered user message button
+    const retryLastBtn = mountEl.querySelector("#agent-retry-last-btn");
+    if (retryLastBtn && activeSession) {
+      retryLastBtn.onclick = () => retryAgentMessage(activeSession.id);
+    }
 
     // Bind new session buttons
     const startNewSession = () => {
-      state.activeAgentSessionByModule[moduleName] = null;
-      renderAgentWorkspaceView(moduleName);
+      setActiveAgentSession(moduleName, null);
+      rerenderSelf();
     };
-    const btnNew = document.getElementById("agent-btn-new-session");
-    if (btnNew) btnNew.onclick = startNewSession;
-    const btnStageNew = document.getElementById("agent-stage-new-btn");
-    if (btnStageNew) btnStageNew.onclick = startNewSession;
-    const btnArchNew = document.getElementById("agent-archived-new-btn");
-    if (btnArchNew) btnArchNew.onclick = startNewSession;
+    mountEl.querySelectorAll("[data-agent-new-btn]").forEach((b) => {
+      b.onclick = startNewSession;
+    });
 
-    // Bind classic list overlay toggle
-    const classicBtn = document.getElementById("agent-open-classic-btn");
+    // Bind drawer close / classic list overlay toggle
+    const drawerCloseLink = mountEl.querySelector("[data-agent-close-drawer]");
+    if (drawerCloseLink && onCloseDrawer) {
+      drawerCloseLink.onclick = onCloseDrawer;
+    }
+    const classicBtn = mountEl.querySelector("[data-agent-open-classic]");
     if (classicBtn) {
       classicBtn.onclick = () => {
         state.agentShowClassicSubView[moduleName] = true;
@@ -5741,16 +6082,16 @@
     }
 
     // Bind session rail clicks & delete (keyboard-accessible native buttons)
-    container.querySelectorAll(".agent-sess-select-btn").forEach((btn) => {
+    mountEl.querySelectorAll(".agent-sess-select-btn").forEach((btn) => {
       btn.onclick = () => {
         const sid = btn.dataset.sessId;
         if (sid) {
-          state.activeAgentSessionByModule[moduleName] = sid;
-          renderAgentWorkspaceView(moduleName);
+          setActiveAgentSession(moduleName, sid);
+          rerenderSelf();
         }
       };
     });
-    container.querySelectorAll(".agent-sess-del-btn").forEach((btn) => {
+    mountEl.querySelectorAll(".agent-sess-del-btn").forEach((btn) => {
       btn.onclick = async (e) => {
         e.stopPropagation();
         const sid = btn.dataset.delSess;
@@ -5764,10 +6105,11 @@
         try {
           await request(`/api/agent/sessions/${encodeURIComponent(sid)}`, { method: "DELETE" });
           if (state.activeAgentSessionByModule[moduleName] === sid) {
-            state.activeAgentSessionByModule[moduleName] = null;
+            setActiveAgentSession(moduleName, null);
           }
           toast("对话已删除", "success");
-          await renderAgentWorkspaceView(moduleName);
+          await rerenderSelf();
+          refreshAgentResumeStripInPlace(moduleName);
         } catch (err) {
           toast(err.message, "error");
         }
@@ -5775,17 +6117,17 @@
     });
 
     // Bind welcome scope pills
-    container.querySelectorAll("[data-agent-lvl]").forEach((btn) => {
+    mountEl.querySelectorAll("[data-agent-lvl]").forEach((btn) => {
       btn.onclick = () => {
         const lvl = btn.dataset.agentLvl;
         if (isGoals) state._agentGoalLevel = lvl;
         else state._agentDraftLevel = lvl;
-        container.querySelectorAll("[data-agent-lvl]").forEach((b) => b.classList.toggle("active", b.dataset.agentLvl === lvl));
+        mountEl.querySelectorAll("[data-agent-lvl]").forEach((b) => b.classList.toggle("active", b.dataset.agentLvl === lvl));
       };
     });
 
     // Bind cold-start icebreakers
-    container.querySelectorAll("[data-icebreaker]").forEach((btn) => {
+    mountEl.querySelectorAll("[data-icebreaker]").forEach((btn) => {
       btn.onclick = () => {
         const text = btn.dataset.icebreaker || "";
         if (text) sendAgentMessage({ content: text });
@@ -5793,7 +6135,7 @@
     });
 
     // Bind interactive open-choice questions
-    const liveQWrap = container.querySelector(".agent-questions-wrap.is-live");
+    const liveQWrap = mountEl.querySelector(".agent-questions-wrap.is-live");
     if (liveQWrap) {
       liveQWrap.querySelectorAll(".agent-q-block").forEach((block) => {
         block.querySelectorAll(".agent-q-opt-btn").forEach((btn) => {
@@ -5831,28 +6173,6 @@
         };
       }
     }
-
-    // Bind 3-mode connected tab switching inside Agent Plan Draft card
-    container.querySelectorAll("[data-agent-plan-mode]").forEach((btn) => {
-      btn.onclick = () => {
-        const mode = btn.dataset.agentPlanMode;
-        const tabKey = btn.dataset.agentTabKey;
-        if (!mode || !tabKey) return;
-        state.agentActiveDraftTab[tabKey] = mode;
-        const card = btn.closest(".agent-plan-draft-card");
-        const msgObj = msgs.find((m) => `${activeSession.id}:${m.id}` === tabKey);
-        if (card && msgObj) {
-          const tmp = document.createElement("div");
-          tmp.innerHTML = renderAgentPlanDraftHtml(msgObj, activeSession, msgObj.id === latestDraftMsgId);
-          const nextCard = tmp.firstElementChild;
-          if (nextCard) {
-            card.replaceWith(nextCard);
-            // Re-bind clicks inside the replaced card
-            bindAgentDraftCardEvents(nextCard);
-          }
-        }
-      };
-    });
 
     const bindAgentDraftCardEvents = (scopeEl) => {
       scopeEl.querySelectorAll("[data-agent-plan-mode]").forEach((btn) => {
@@ -5900,7 +6220,10 @@
                 : `已采纳落盘（写入 ${res.created_tasks_count ?? res.created_tasks ?? 0} 项日程），本对话已归档锁定`,
               "success"
             );
-            await renderAgentWorkspaceView(moduleName);
+            await rerenderSelf();
+            if (typeof onAdopted === "function") {
+              await onAdopted(res);
+            }
           } catch (err) {
             btn.disabled = false;
             toast(err.message, "error");
@@ -5909,10 +6232,10 @@
       });
     };
 
-    bindAgentDraftCardEvents(container);
+    bindAgentDraftCardEvents(mountEl);
 
     // Bind archived next-chain decomposition CTA (年→月→周一键续聊)
-    const chainBtn = document.getElementById("agent-next-chain-btn");
+    const chainBtn = mountEl.querySelector("[data-agent-next-chain]");
     if (chainBtn && nextDecomposeMeta) {
       chainBtn.onclick = () => {
         state.agentPendingSeedPrompt = {
@@ -5923,16 +6246,17 @@
           prompt: nextDecomposeMeta.prompt,
         };
         if (nextDecomposeMeta.targetModule !== moduleName) {
+          state.agentDrawerOpen[nextDecomposeMeta.targetModule] = true;
           switchView(nextDecomposeMeta.targetModule);
         } else {
-          renderAgentWorkspaceView(moduleName);
+          rerenderSelf();
         }
       };
     }
 
     // Bind bottom 1-line auto-grow Markdown textarea & right-aligned Send button
-    const chatInput = document.getElementById("agent-chat-input");
-    const sendBtn = document.getElementById("agent-send-btn");
+    const chatInput = mountEl.querySelector("[data-agent-chat-input]");
+    const sendBtn = mountEl.querySelector("[data-agent-send-btn]");
     if (chatInput) {
       const autoResize = () => {
         chatInput.style.height = "auto";
@@ -5979,29 +6303,37 @@
     }
   }
 
-  async function renderDraftsView(navCtx = null) {
-    if (state.interactionMode === "agent" && !state.agentShowClassicSubView.drafts) {
-      return await renderAgentWorkspaceView("drafts", navCtx);
-    }
+  async function renderDraftsView(navCtx = null, opts = {}) {
     const seq = navCtx ? navCtx.navSeq : state._navSeq;
     const signal = navCtx ? navCtx.signal : undefined;
     const reqOpts = signal ? { signal } : {};
     const preSelectedId = state.selectedDraftId;
+    const isAgentMode = state.interactionMode === "agent";
 
-    // Fetch draft list, active goals (for keyword cloud), and currently selected draft detail IN PARALLEL
+    // Fetch draft list, active goals (for keyword cloud), currently selected draft detail, and agent sessions IN PARALLEL
     const needGoals = !state._goalsFetchedAt || Date.now() - state._goalsFetchedAt > 45000 || !state.goals.length;
-    const [res, preDetail, goalRes] = await Promise.all([
+    const [res, preDetail, goalRes, agentSessRes] = await Promise.all([
       request("/api/drafts", reqOpts),
       preSelectedId ? request(`/api/drafts/${preSelectedId}`, reqOpts).catch(() => null) : Promise.resolve(null),
       needGoals ? request("/api/goals?status=active", reqOpts).catch(() => null) : Promise.resolve(null),
+      isAgentMode ? request("/api/agent/sessions?module=drafts", reqOpts).catch(() => ({ sessions: [] })) : Promise.resolve(null),
     ]);
     if (isNavStale({ navSeq: seq }, "drafts")) return;
     if (goalRes && Array.isArray(goalRes.goals)) {
       state.goals = goalRes.goals;
       state._goalsFetchedAt = Date.now();
     }
+    if (agentSessRes && Array.isArray(agentSessRes.sessions)) {
+      state.agentSessionsByModule.drafts = agentSessRes.sessions;
+    }
 
     state.drafts = res.drafts || [];
+
+    // Cold start in Agent Mode (zero existing drafts): show full-page welcoming Agent Workspace
+    if (isAgentMode && state.drafts.length === 0 && !state.agentShowClassicSubView.drafts) {
+      return await renderAgentWorkspaceView("drafts", navCtx);
+    }
+
     if (!state.selectedDraftId && state.drafts.length > 0) {
       state.selectedDraftId = state.drafts[0].id;
     }
@@ -6033,6 +6365,7 @@
       state.providers.find((p) => p.is_default) ||
       state.providers[0];
     const planningModelLabel = planningProv ? `${planningProv.name} (${planningProv.model_name})` : "未配置模型";
+    const draftAgentSessions = state.agentSessionsByModule.drafts || [];
 
     const container = document.getElementById("view-container");
     container.innerHTML = `
@@ -6042,20 +6375,31 @@
             <div class="notion-page-title-wrap">
               <h1 class="page-title">计划拟定</h1>
             </div>
-            <p class="page-sub">参考上级高维度计划、已度过日期进展与 OKR 进度生成草案；每次同步输出硬核 / 普通 / 休闲三档推进方案</p>
+            <p class="page-sub">${
+              isAgentMode
+                ? "当前已落盘的计划草案都在这里；想排一份新计划，点右上角「+ 新建计划对话」就能展开 AI 对话窗口"
+                : "参考上级高维度计划、已度过日期进展与 OKR 进度生成草案；每次同步输出硬核 / 普通 / 休闲三档推进方案"
+            }</p>
           </div>
           <div class="form-row">
             ${
-              state.interactionMode === "agent"
-                ? `<button type="button" class="btn btn-sm" id="btn-back-agent-drafts">← 返回对话工作台</button>`
-                : ""
+              isAgentMode
+                ? `
+                  ${draftAgentSessions.length ? `<button type="button" class="btn btn-sm" id="btn-agent-history-draft">对话记录 (${draftAgentSessions.length})</button>` : ""}
+                  <button type="button" class="btn btn-primary btn-sm" id="btn-agent-new-draft">+ 新建计划对话</button>
+                `
+                : `<span class="badge badge-draft" title="当前用于拟定与修订计划草案的模型">模型：${escapeHtml(planningModelLabel)}</span>`
             }
-            <span class="badge badge-draft" title="当前用于拟定与修订计划草案的模型">模型：${escapeHtml(planningModelLabel)}</span>
           </div>
         </div>
       </div>
 
-      <!-- Inline Step-by-Step Draft Composer -->
+      ${isAgentMode ? `<div id="agent-resume-slot-drafts">${renderAgentResumeStripHtml("drafts")}</div>` : ""}
+
+      ${
+        !isAgentMode
+          ? `
+      <!-- Inline Step-by-Step Draft Composer (Traditional Mode) -->
       <div class="draft-composer-bar">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap">
           <strong style="font-size:13.5px;color:var(--text-strong);white-space:nowrap">新建计划草案</strong>
@@ -6082,7 +6426,9 @@
             </svg>
           </button>
         </div>
-      </div>
+      </div>`
+          : ""
+      }
 
       <!-- Latest Draft Job Inline Status -->
       <div id="drafts-latest-job-slot" class="latest-job-slot"></div>
@@ -6098,7 +6444,7 @@
           </div>
           ${
             state.drafts.length === 0
-              ? `<div class="empty-state" style="padding:24px 8px">暂无计划草案，在上方选好时间点击「生成计划草案」即可开始</div>`
+              ? `<div class="empty-state" style="padding:24px 8px">暂无计划草案，点击上方「+ 新建计划对话」即可开始</div>`
               : state.drafts
                   .map(
                     (d) => `
@@ -6115,7 +6461,7 @@
         </div>
 
         <div id="draft-detail-pane">
-          ${state.activeDraft ? renderDraftDetailHtml(state.activeDraft) : `<div class="glass-panel"><div class="empty-state">点击草案列表查看进度与审阅正文，或在上方选择时间生成一份新草案。</div></div>`}
+          ${state.activeDraft ? renderDraftDetailHtml(state.activeDraft) : `<div class="glass-panel"><div class="empty-state">点击草案列表查看进度与审阅正文，或新建一份计划草案。</div></div>`}
         </div>
       </div>
 
@@ -6126,93 +6472,118 @@
       </button>
     `;
 
-    // Mount intuitive period picker based on selected level
+    // Bind Agent Drawer entry points when in Agent Mode
+    if (isAgentMode) {
+      bindAgentResumeStrip(container, "drafts");
+      const btnNewAgentDraft = document.getElementById("btn-agent-new-draft");
+      if (btnNewAgentDraft) {
+        btnNewAgentDraft.onclick = () => openAgentDrawer("drafts", { newSession: true });
+      }
+      const btnHistAgentDraft = document.getElementById("btn-agent-history-draft");
+      if (btnHistAgentDraft) {
+        btnHistAgentDraft.onclick = () => {
+          const preferred =
+            state.activeAgentSessionByModule.drafts ||
+            (draftAgentSessions.find((s) => s.status !== "archived") || draftAgentSessions[0] || {}).id ||
+            null;
+          openAgentDrawer("drafts", { sessionId: preferred });
+        };
+      }
+      const hasPendingSeed = Boolean(state.agentPendingSeedPrompt && state.agentPendingSeedPrompt.module === "drafts");
+      if (!opts.keepDrawer && (state.agentDrawerOpen.drafts || hasPendingSeed)) {
+        openAgentDrawer("drafts", {
+          sessionId: hasPendingSeed ? null : state.activeAgentSessionByModule.drafts,
+          newSession: hasPendingSeed,
+        });
+      }
+    }
+
+    // Mount intuitive period picker based on selected level (Traditional Mode only)
     const periodSlot = document.getElementById("draft-period-picker-slot");
     let getSelectedPeriod = () => "";
-    if (state.draftComposerLevel === "day") {
-      const dp = window.NotionPickers.mountDatePicker(periodSlot, {
-        id: "draft-comp-date",
-        value: todayStr(1),
-      });
-      getSelectedPeriod = () => dp.getValue();
-    } else if (state.draftComposerLevel === "week") {
-      const opts = buildWeekOptions(8);
-      periodSlot.innerHTML = `<select id="draft-comp-select" class="select">${opts.map((o, i) => `<option value="${o.key}" ${i === 1 ? "selected" : ""}>${escapeHtml(o.label)}</option>`).join("")}</select>`;
-      getSelectedPeriod = () => document.getElementById("draft-comp-select").value;
-    } else if (state.draftComposerLevel === "month") {
-      const opts = buildMonthOptions(12);
-      periodSlot.innerHTML = `<select id="draft-comp-select" class="select">${opts.map((o, i) => `<option value="${o.key}" ${i === 1 ? "selected" : ""}>${escapeHtml(o.label)}</option>`).join("")}</select>`;
-      getSelectedPeriod = () => document.getElementById("draft-comp-select").value;
-    } else {
-      const opts = buildYearOptions();
-      periodSlot.innerHTML = `<select id="draft-comp-select" class="select">${opts.map((o, i) => `<option value="${o.key}" ${i === 1 ? "selected" : ""}>${escapeHtml(o.label)}</option>`).join("")}</select>`;
-      getSelectedPeriod = () => document.getElementById("draft-comp-select").value;
-    }
-
-    document.querySelectorAll("[data-comp-lvl]").forEach((btn) => {
-      btn.onclick = () => {
-        state.draftComposerLevel = btn.dataset.compLvl;
-        state.draftSelectedKeywords = [];
-        renderDraftsView();
-      };
-    });
-    document.querySelectorAll("[data-pacing-mode]").forEach((btn) => {
-      btn.onclick = () => {
-        state.draftPacingMode = btn.dataset.pacingMode || "normal";
-        document.querySelectorAll("[data-pacing-mode]").forEach((el) => {
-          const active = el.dataset.pacingMode === state.draftPacingMode;
-          el.classList.toggle("active", active);
-          el.setAttribute("aria-pressed", active ? "true" : "false");
+    if (periodSlot) {
+      if (state.draftComposerLevel === "day") {
+        const dp = window.NotionPickers.mountDatePicker(periodSlot, {
+          id: "draft-comp-date",
+          value: todayStr(1),
         });
-      };
-    });
-    bindRichTextBox("draft-focus-rte");
-    bindGoalKeywordCloud(
-      "draft",
-      state.draftComposerLevel,
-      () => state.draftSelectedKeywords,
-      (next) => { state.draftSelectedKeywords = next; }
-    );
-    renderLatestAiJobBanner("drafts");
-    const backAgentDraftsBtn = document.getElementById("btn-back-agent-drafts");
-    if (backAgentDraftsBtn) {
-      backAgentDraftsBtn.onclick = () => {
-        state.agentShowClassicSubView.drafts = false;
-        renderDraftsView();
-      };
-    }
-
-    document.getElementById("btn-composer-generate").onclick = async () => {
-      const btn = document.getElementById("btn-composer-generate");
-      const origIconHtml = btn.innerHTML;
-      btn.disabled = true;
-      btn.innerHTML = `<span class="mini-spinner" style="border-top-color:currentColor"></span>`;
-      try {
-        const res = await request("/api/drafts/generate-async", {
-          method: "POST",
-          body: JSON.stringify({
-            level: state.draftComposerLevel,
-            period_key: getSelectedPeriod(),
-            pacing_mode: state.draftPacingMode || "normal",
-            priority_keywords: state.draftSelectedKeywords || [],
-            user_focus: getRichTextAsMarkdown("draft-focus-rte"),
-          }),
-        });
-        state.selectedDraftId = res.draft.id;
-        state.selectedDraftVersion = null;
-        state.selectedDraftViewMode = state.draftPacingMode || "normal";
-        state.draftSelectedKeywords = [];
-        state.prevDraftStatusMap[res.draft.id] = "pending";
-        toast("已启动后台生成，AI 正在同步规划硬核 / 普通 / 休闲三档方案…", "success");
-        await pollExtractionJobs(true);
-        startExtractionPolling();
-        await renderDraftsView();
-      } catch (err) {
-        toast(err.message, "error");
-        btn.disabled = false;
-        btn.innerHTML = origIconHtml;
+        getSelectedPeriod = () => dp.getValue();
+      } else if (state.draftComposerLevel === "week") {
+        const opts = buildWeekOptions(8);
+        periodSlot.innerHTML = `<select id="draft-comp-select" class="select">${opts.map((o, i) => `<option value="${o.key}" ${i === 1 ? "selected" : ""}>${escapeHtml(o.label)}</option>`).join("")}</select>`;
+        getSelectedPeriod = () => document.getElementById("draft-comp-select").value;
+      } else if (state.draftComposerLevel === "month") {
+        const opts = buildMonthOptions(12);
+        periodSlot.innerHTML = `<select id="draft-comp-select" class="select">${opts.map((o, i) => `<option value="${o.key}" ${i === 1 ? "selected" : ""}>${escapeHtml(o.label)}</option>`).join("")}</select>`;
+        getSelectedPeriod = () => document.getElementById("draft-comp-select").value;
+      } else {
+        const opts = buildYearOptions();
+        periodSlot.innerHTML = `<select id="draft-comp-select" class="select">${opts.map((o, i) => `<option value="${o.key}" ${i === 1 ? "selected" : ""}>${escapeHtml(o.label)}</option>`).join("")}</select>`;
+        getSelectedPeriod = () => document.getElementById("draft-comp-select").value;
       }
-    };
+
+      document.querySelectorAll("[data-comp-lvl]").forEach((btn) => {
+        btn.onclick = () => {
+          state.draftComposerLevel = btn.dataset.compLvl;
+          state.draftSelectedKeywords = [];
+          renderDraftsView();
+        };
+      });
+      document.querySelectorAll("[data-pacing-mode]").forEach((btn) => {
+        btn.onclick = () => {
+          state.draftPacingMode = btn.dataset.pacingMode || "normal";
+          document.querySelectorAll("[data-pacing-mode]").forEach((el) => {
+            const active = el.dataset.pacingMode === state.draftPacingMode;
+            el.classList.toggle("active", active);
+            el.setAttribute("aria-pressed", active ? "true" : "false");
+          });
+        };
+      });
+      bindRichTextBox("draft-focus-rte");
+      bindGoalKeywordCloud(
+        "draft",
+        state.draftComposerLevel,
+        () => state.draftSelectedKeywords,
+        (next) => { state.draftSelectedKeywords = next; }
+      );
+    }
+
+    renderLatestAiJobBanner("drafts");
+
+    const genBtn = document.getElementById("btn-composer-generate");
+    if (genBtn) {
+      genBtn.onclick = async () => {
+        const btn = genBtn;
+        const origIconHtml = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = `<span class="mini-spinner" style="border-top-color:currentColor"></span>`;
+        try {
+          const res = await request("/api/drafts/generate-async", {
+            method: "POST",
+            body: JSON.stringify({
+              level: state.draftComposerLevel,
+              period_key: getSelectedPeriod(),
+              pacing_mode: state.draftPacingMode || "normal",
+              priority_keywords: state.draftSelectedKeywords || [],
+              user_focus: getRichTextAsMarkdown("draft-focus-rte"),
+            }),
+          });
+          state.selectedDraftId = res.draft.id;
+          state.selectedDraftVersion = null;
+          state.selectedDraftViewMode = state.draftPacingMode || "normal";
+          state.draftSelectedKeywords = [];
+          state.prevDraftStatusMap[res.draft.id] = "pending";
+          toast("已启动后台生成，AI 正在同步规划硬核 / 普通 / 休闲三档方案…", "success");
+          await pollExtractionJobs(true);
+          startExtractionPolling();
+          await renderDraftsView();
+        } catch (err) {
+          toast(err.message, "error");
+          btn.disabled = false;
+          btn.innerHTML = origIconHtml;
+        }
+      };
+    }
 
     const draftDrawer = document.getElementById("draft-list-drawer");
     const draftFab = document.getElementById("mobile-drafts-fab");
@@ -6414,37 +6785,6 @@
     const displayMarkdown = (activeVariant && activeVariant.markdown) || curVer.markdown_content;
     const goals = (activeVariant && Array.isArray(activeVariant.goals) && activeVariant.goals.length ? activeVariant.goals : structured.goals) || [];
     const tasks = (activeVariant && Array.isArray(activeVariant.tasks) && activeVariant.tasks.length ? activeVariant.tasks : structured.tasks) || [];
-
-    const renderForecastUlHtml = (rawForecast) => {
-      let list = [];
-      if (Array.isArray(rawForecast)) {
-        list = rawForecast.map((x) => String(x || "").trim()).filter(Boolean);
-      } else if (typeof rawForecast === "string" && rawForecast.trim()) {
-        const parts = rawForecast.split(/[\r\n]+|[；;]+/).map((s) => s.replace(/^[-*•·]\s*/, "").trim()).filter(Boolean);
-        list = parts.length === 1 && parts[0].includes("、")
-          ? parts[0].split("、").map((s) => s.trim()).filter(Boolean)
-          : parts;
-      }
-      if (!list.length) list = ["稳步推进当前周期核心 OKR"];
-      return `<ul class="draft-forecast-list">${list.map((it) => `<li>${escapeHtml(it)}</li>`).join("")}</ul>`;
-    };
-
-    const renderStructuredPointsHtml = (rawText, fallbackText) => {
-      const text = String(rawText || fallbackText || "").trim();
-      if (!text) return "";
-      const chunks = text
-        .split(/[\r\n]+|[；;。]+/)
-        .map((s) => s.replace(/^[-*•·]\s*/, "").trim())
-        .filter(Boolean);
-      const items = chunks.length > 1
-        ? chunks
-        : text.includes("，") && text.length > 26
-        ? text.split(/，+/).map((s) => s.trim()).filter(Boolean)
-        : [text];
-      return `<div class="draft-mode-kv-list">${items
-        .map((pt) => `<div class="draft-mode-kv-item"><span class="draft-mode-kv-bullet"></span><span>${escapeHtml(pt)}</span></div>`)
-        .join("")}</div>`;
-    };
 
     const modeKeys = modeVariants ? ["hardcore", "normal", "relaxed"].filter((m) => modeVariants[m]) : [];
     const activeModeIdx = modeKeys.indexOf(activeMode);
@@ -6850,23 +7190,30 @@
     return `${m[1]}年 ${Number(m[2])}月`;
   }
 
-  async function renderGoalsView(navCtx = null) {
-    if (state.interactionMode === "agent" && !state.agentShowClassicSubView.goals) {
-      return await renderAgentWorkspaceView("goals", navCtx);
-    }
+  async function renderGoalsView(navCtx = null, opts = {}) {
     const seq = navCtx ? navCtx.navSeq : state._navSeq;
     const signal = navCtx ? navCtx.signal : undefined;
     const reqOpts = signal ? { signal } : {};
     const curYear = todayStr(0).slice(0, 4);
-    const [res, tagRes] = await Promise.all([
+    const isAgentMode = state.interactionMode === "agent";
+    const [res, tagRes, agentSessRes] = await Promise.all([
       request("/api/goals", reqOpts),
       request(`/api/tags?year_key=${encodeURIComponent(curYear)}`, reqOpts).catch(() => null),
+      isAgentMode ? request("/api/agent/sessions?module=goals", reqOpts).catch(() => ({ sessions: [] })) : Promise.resolve(null),
     ]);
     if (isNavStale({ navSeq: seq }, "goals")) return;
     state.goals = res.goals || [];
     state._goalsFetchedAt = Date.now();
     if (tagRes && Array.isArray(tagRes.tags)) {
       state.goalTagsByYear[curYear] = tagRes.tags;
+    }
+    if (agentSessRes && Array.isArray(agentSessRes.sessions)) {
+      state.agentSessionsByModule.goals = agentSessRes.sessions;
+    }
+
+    // Cold start in Agent Mode (zero existing goals): show full-page welcoming Agent Workspace
+    if (isAgentMode && state.goals.length === 0 && !state.agentShowClassicSubView.goals) {
+      return await renderAgentWorkspaceView("goals", navCtx);
     }
     const curYearTags = state.goalTagsByYear[curYear] || [];
     const goalById = Object.fromEntries(state.goals.map((g) => [g.id, g]));
@@ -6998,6 +7345,7 @@
       groupedHtml = yearsSection + monthsSection;
     }
 
+    const goalAgentSessions = state.agentSessionsByModule.goals || [];
     const container = document.getElementById("view-container");
     container.innerHTML = `
       <div class="notion-page-header">
@@ -7006,24 +7354,36 @@
             <div class="notion-page-title-wrap">
               <h1 class="page-title">目标制定</h1>
             </div>
-            <p class="page-sub">支持 AI 对话式生成年度目标并一键拆解月度 / 周度 OKR；未归类周度 OKR 支持一键关联月度目标</p>
+            <p class="page-sub">${
+              isAgentMode
+                ? "当前已制定的 OKR 目标都在这里；想立新目标或拆解新周期，点右上角「+ 新建目标对话」展开对话窗口"
+                : "支持 AI 对话式生成年度目标并一键拆解月度 / 周度 OKR；未归类周度 OKR 支持一键关联月度目标"
+            }</p>
           </div>
           <div class="form-row">
-            ${
-              state.interactionMode === "agent"
-                ? `<button class="btn btn-sm" id="btn-back-agent-goals">← 返回对话工作台</button>`
-                : ""
-            }
             <button class="btn btn-sm" id="btn-manage-tags">
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8.5V3.5a1 1 0 0 1 1-1h5l5.3 5.3a1.4 1.4 0 0 1 0 2l-3.5 3.5a1.4 1.4 0 0 1-2 0L2.5 8.5z"/><circle cx="5.5" cy="5.5" r="0.9" fill="currentColor" stroke="none"/></svg>
               <span>目标标签 (${curYearTags.length}/12)</span>
             </button>
-            <button class="btn btn-sm" id="btn-annual-wizard">AI 生成年度目标</button>
-            <button class="btn btn-sm" id="btn-go-review">复盘回写进度</button>
-            <button class="btn btn-primary btn-sm" id="btn-new-goal">+ 新建 OKR</button>
+            ${
+              isAgentMode
+                ? `
+                  ${goalAgentSessions.length ? `<button class="btn btn-sm" id="btn-agent-history-goal">对话记录 (${goalAgentSessions.length})</button>` : ""}
+                  <button class="btn btn-sm" id="btn-go-review">复盘回写进度</button>
+                  <button class="btn btn-sm" id="btn-new-goal">+ 手动新建</button>
+                  <button class="btn btn-primary btn-sm" id="btn-agent-new-goal">+ 新建目标对话</button>
+                `
+                : `
+                  <button class="btn btn-sm" id="btn-annual-wizard">AI 生成年度目标</button>
+                  <button class="btn btn-sm" id="btn-go-review">复盘回写进度</button>
+                  <button class="btn btn-primary btn-sm" id="btn-new-goal">+ 新建 OKR</button>
+                `
+            }
           </div>
         </div>
       </div>
+
+      ${isAgentMode ? `<div id="agent-resume-slot-goals">${renderAgentResumeStripHtml("goals")}</div>` : ""}
 
       <div id="goals-latest-job-slot" class="latest-job-slot"></div>
 
@@ -7052,14 +7412,33 @@
     document.getElementById("btn-new-goal").onclick = () =>
       openGoalModal(null, state.goalsFilter === "all" ? "month" : state.goalsFilter);
     document.getElementById("btn-manage-tags").onclick = () => openGoalTagsModal(curYear);
-    document.getElementById("btn-annual-wizard").onclick = () => openAnnualGoalWizardModal();
+    const annualWizBtn = document.getElementById("btn-annual-wizard");
+    if (annualWizBtn) annualWizBtn.onclick = () => openAnnualGoalWizardModal();
     document.getElementById("btn-go-review").onclick = () => switchView("reviews");
-    const backAgentGoalsBtn = document.getElementById("btn-back-agent-goals");
-    if (backAgentGoalsBtn) {
-      backAgentGoalsBtn.onclick = () => {
-        state.agentShowClassicSubView.goals = false;
-        renderGoalsView();
-      };
+
+    if (isAgentMode) {
+      bindAgentResumeStrip(container, "goals");
+      const btnNewAgentGoal = document.getElementById("btn-agent-new-goal");
+      if (btnNewAgentGoal) {
+        btnNewAgentGoal.onclick = () => openAgentDrawer("goals", { newSession: true });
+      }
+      const btnHistAgentGoal = document.getElementById("btn-agent-history-goal");
+      if (btnHistAgentGoal) {
+        btnHistAgentGoal.onclick = () => {
+          const preferred =
+            state.activeAgentSessionByModule.goals ||
+            (goalAgentSessions.find((s) => s.status !== "archived") || goalAgentSessions[0] || {}).id ||
+            null;
+          openAgentDrawer("goals", { sessionId: preferred });
+        };
+      }
+      const hasPendingSeed = Boolean(state.agentPendingSeedPrompt && state.agentPendingSeedPrompt.module === "goals");
+      if (!opts.keepDrawer && (state.agentDrawerOpen.goals || hasPendingSeed)) {
+        openAgentDrawer("goals", {
+          sessionId: hasPendingSeed ? null : state.activeAgentSessionByModule.goals,
+          newSession: hasPendingSeed,
+        });
+      }
     }
     renderLatestAiJobBanner("goals");
 

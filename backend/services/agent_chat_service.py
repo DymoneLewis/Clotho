@@ -372,6 +372,7 @@ class AgentChatService:
         use_recommended: bool = False,
         priority_keywords: Optional[List[str]] = None,
         provider_id: Optional[str] = None,
+        retry_last: bool = False,
     ) -> Dict[str, Any]:
         session = self.get_session(session_id)
         if not session:
@@ -379,54 +380,64 @@ class AgentChatService:
         if session["status"] == "archived":
             raise ValueError("这套方案已经定下来归档啦，这篇对话先封存了，有新想法可以开一篇新对话。")
 
+        existing_msgs = list(session.get("messages") or [])
         answers_list = answers or []
         kw_list = [str(k).strip() for k in (priority_keywords or []) if str(k).strip()]
 
-        # Assemble user display message cleanly
-        user_parts: List[str] = []
-        if use_recommended:
-            rec_lines = []
-            for q in (session.get("questions") or []):
-                if q.get("recommended_option"):
-                    rec_lines.append(f"- {q.get('question')} → 就按你推荐的来：{q.get('recommended_option')}")
-            user_parts.append("有点拿不准，就按你推荐的稳妥节奏继续吧：\n" + "\n".join(rec_lines) if rec_lines else "有点拿不准，直接按你觉得最稳妥的节奏帮我出方案吧。")
-        elif answers_list:
-            ans_lines = []
-            for a in answers_list:
-                if not isinstance(a, dict):
-                    continue
-                val = str(a.get("answer") or "").strip()
-                if not val:
-                    val = "；".join(p for p in [str(a.get("choice") or "").strip(), str(a.get("custom") or "").strip()] if p)
-                if val:
-                    ans_lines.append(f"- {a.get('question', '我的选择')}：{val}")
-            if ans_lines:
-                user_parts.append("\n".join(ans_lines))
-        if kw_list:
-            user_parts.append("这次优先想推这几个方向：" + " > ".join(f"{i + 1}.{k}" for i, k in enumerate(kw_list)))
-        if content and content.strip():
-            user_parts.append(content.strip())
-        user_text = "\n\n".join(user_parts).strip()
-        if not user_text:
-            raise ValueError("先随便写点想法，或者点选一个选项吧。")
+        if retry_last:
+            last_user = next((m for m in reversed(existing_msgs) if m.get("role") == "user"), None)
+            if not last_user:
+                raise ValueError("当前对话还没有可重试的用户消息。")
+            user_text = str(last_user.get("content") or "").strip()
+            # Exclude the last user message from prior history so it is passed cleanly as latest_user_message
+            history_source = [m for m in existing_msgs if m.get("id") != last_user.get("id")]
+        else:
+            # Assemble user display message cleanly
+            user_parts: List[str] = []
+            if use_recommended:
+                rec_lines = []
+                for q in (session.get("questions") or []):
+                    if q.get("recommended_option"):
+                        rec_lines.append(f"- {q.get('question')} → 就按你推荐的来：{q.get('recommended_option')}")
+                user_parts.append("有点拿不准，就按你推荐的稳妥节奏继续吧：\n" + "\n".join(rec_lines) if rec_lines else "有点拿不准，直接按你觉得最稳妥的节奏帮我出方案吧。")
+            elif answers_list:
+                ans_lines = []
+                for a in answers_list:
+                    if not isinstance(a, dict):
+                        continue
+                    val = str(a.get("answer") or "").strip()
+                    if not val:
+                        val = "；".join(p for p in [str(a.get("choice") or "").strip(), str(a.get("custom") or "").strip()] if p)
+                    if val:
+                        ans_lines.append(f"- {a.get('question', '我的选择')}：{val}")
+                if ans_lines:
+                    user_parts.append("\n".join(ans_lines))
+            if kw_list:
+                user_parts.append("这次优先想推这几个方向：" + " > ".join(f"{i + 1}.{k}" for i, k in enumerate(kw_list)))
+            if content and content.strip():
+                user_parts.append(content.strip())
+            user_text = "\n\n".join(user_parts).strip()
+            if not user_text:
+                raise ValueError("先随便写点想法，或者点选一个选项吧。")
 
-        now = utc_now_iso()
-        user_msg_id = new_id("agm")
-        with self.db.session() as conn:
-            conn.execute(
-                "INSERT INTO agent_messages (id, session_id, role, content, payload_json, created_at) VALUES (?, ?, 'user', ?, ?, ?)",
-                (user_msg_id, session_id, user_text, json.dumps({"answers": answers_list, "use_recommended": use_recommended, "priority_keywords": kw_list}, ensure_ascii=False), now),
-            )
-            # Auto-name untitled session on first user message
-            if session["title"] in ("新目标对话", "新计划对话", "") and len(session.get("messages") or []) == 0:
-                first_line = user_text.splitlines()[0].lstrip("-*# ").strip()
-                auto_title = first_line[:22] + ("…" if len(first_line) > 22 else "")
-                conn.execute("UPDATE agent_sessions SET title = ?, updated_at = ? WHERE id = ?", (auto_title, now, session_id))
+            now = utc_now_iso()
+            user_msg_id = new_id("agm")
+            with self.db.session() as conn:
+                conn.execute(
+                    "INSERT INTO agent_messages (id, session_id, role, content, payload_json, created_at) VALUES (?, ?, 'user', ?, ?, ?)",
+                    (user_msg_id, session_id, user_text, json.dumps({"answers": answers_list, "use_recommended": use_recommended, "priority_keywords": kw_list}, ensure_ascii=False), now),
+                )
+                # Auto-name untitled session on first user message
+                if session["title"] in ("新目标对话", "新计划对话", "") and len(existing_msgs) == 0:
+                    first_line = user_text.splitlines()[0].lstrip("-*# ").strip()
+                    auto_title = first_line[:22] + ("…" if len(first_line) > 22 else "")
+                    conn.execute("UPDATE agent_sessions SET title = ?, updated_at = ? WHERE id = ?", (auto_title, now, session_id))
+            history_source = existing_msgs
 
         ctx = self._gather_agent_context(session)
         history_msgs = [
             {"role": m["role"], "content": m["content"][:1200]}
-            for m in (session.get("messages") or [])[-10:]
+            for m in history_source[-10:]
             if m["role"] in ("user", "assistant")
         ]
         has_draft = bool(session.get("draft") and (session["draft"].get("title") or session["draft"].get("key_results") or session["draft"].get("tasks")))
