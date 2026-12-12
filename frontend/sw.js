@@ -1,5 +1,25 @@
-const CACHE_NAME = "clotho-v74";
-const ASSETS = ["/", "/css/styles.css", "/js/theme-boot.js", "/js/starfield.js", "/js/api.js", "/js/pickers.js", "/js/app.js", "/manifest.json", "/icons/icon.svg", "/icons/icon-192.png"];
+const CACHE_NAME = "clotho-v75";
+const ASSETS = [
+  "/",
+  "/css/tokens.css",
+  "/css/layout.css",
+  "/css/components.css",
+  "/css/views.css",
+  "/css/agent.css",
+  "/js/theme-boot.js",
+  "/js/starfield.js",
+  "/js/api.js",
+  "/js/pickers.js",
+  "/js/ui-kit.js",
+  "/js/agent-ui.js",
+  "/js/analytics-ui.js",
+  "/js/settings-ui.js",
+  "/js/guide.js",
+  "/js/app.js",
+  "/manifest.json",
+  "/icons/icon.svg",
+  "/icons/icon-192.png",
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
