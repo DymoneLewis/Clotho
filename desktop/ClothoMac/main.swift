@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import UserNotifications
 import WebKit
 
 // MARK: - Helpers
@@ -281,18 +282,44 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         }
         if isDark {
             window?.backgroundColor = isSnow
-                ? NSColor(red: 22/255.0, green: 25/255.0, blue: 32/255.0, alpha: 1.0)
+                ? NSColor(red: 21/255.0, green: 26/255.0, blue: 36/255.0, alpha: 1.0)
                 : NSColor(red: 25/255.0, green: 25/255.0, blue: 25/255.0, alpha: 1.0)
         } else {
             window?.backgroundColor = isSnow
-                ? NSColor(red: 247/255.0, green: 250/255.0, blue: 255/255.0, alpha: 1.0)
+                ? NSColor(red: 246/255.0, green: 250/255.0, blue: 255/255.0, alpha: 1.0)
                 : NSColor.white
+        }
+    }
+
+    private func postNativeNotification(title: String, body: String) {
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { settings in
+            let deliver = {
+                let content = UNMutableNotificationContent()
+                content.title = title
+                content.body = body
+                content.sound = .default
+                let req = UNNotificationRequest(
+                    identifier: "clotho_mac_\(UUID().uuidString)",
+                    content: content,
+                    trigger: UNTimeIntervalNotificationTrigger(timeInterval: 0.2, repeats: false)
+                )
+                center.add(req, withCompletionHandler: nil)
+            }
+            if settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional {
+                deliver()
+            } else if settings.authorizationStatus == .notDetermined {
+                center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+                    if granted { deliver() }
+                }
+            }
         }
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "clothoDesktop", let dict = message.body as? [String: Any] else { return }
-        if let action = dict["action"] as? String, action == "theme" {
+        guard let action = dict["action"] as? String else { return }
+        if action == "theme" {
             if let mode = dict["mode"] as? String {
                 UserDefaults.standard.set(mode, forKey: themeModeKey)
             }
@@ -302,6 +329,10 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             DispatchQueue.main.async {
                 self.applyWindowThemeAppearance()
             }
+        } else if action == "localNotification" {
+            let title = dict["title"] as? String ?? "Clotho 提醒"
+            let body = dict["body"] as? String ?? ""
+            postNativeNotification(title: title, body: body)
         }
     }
 
@@ -362,11 +393,13 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         let frame = NSRect(x: 0, y: 0, width: 1280, height: 840)
         window = NSWindow(
             contentRect: frame,
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         window.title = "Clotho"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
         window.minSize = NSSize(width: 860, height: 620)
         window.center()
         window.setFrameAutosaveName("ClothoMainWindow")
@@ -406,15 +439,17 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         applyWindowThemeAppearance()
         let isDark = resolveStoredThemeIsDark()
         let isSnow = (UserDefaults.standard.string(forKey: bgEffectKey) ?? "stars") == "snow"
-        let bgHex = isDark ? (isSnow ? "#161920" : "#191919") : (isSnow ? "#f7faff" : "#ffffff")
-        let cardBg = isDark ? "rgba(36, 36, 40, 0.88)" : "rgba(255, 255, 255, 0.88)"
-        let borderCol = isDark ? "rgba(255, 255, 255, 0.12)" : "rgba(55, 53, 47, 0.12)"
-        let textCol = isDark ? "#e8e8e6" : "#37352f"
-        let logoBg = isDark ? "#e8e8e6" : "#1d1d1f"
-        let logoFg = isDark ? "#191919" : "#ffffff"
-        let btnBg = isDark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.05)"
-        let btnBorder = isDark ? "rgba(255,255,255,0.16)" : "rgba(0,0,0,0.12)"
-        let primaryBg = isDark ? "#0a84ff" : "#007aff"
+        // Exact DESIGN-TOKENS.json v2.0 4-matrix AA palette
+        let bgHex = isDark ? (isSnow ? "#151a24" : "#191919") : (isSnow ? "#f6faff" : "#ffffff")
+        let cardBg = isDark ? (isSnow ? "rgba(28, 36, 50, 0.90)" : "rgba(34, 34, 36, 0.90)") : (isSnow ? "rgba(252, 253, 255, 0.92)" : "rgba(255, 255, 255, 0.92)")
+        let borderCol = isDark ? (isSnow ? "rgba(176, 208, 248, 0.22)" : "rgba(255, 255, 255, 0.18)") : (isSnow ? "rgba(44, 78, 126, 0.20)" : "rgba(60, 60, 67, 0.16)")
+        let textCol = isDark ? (isSnow ? "#ebf3ff" : "#f5f5f7") : (isSnow ? "#182334" : "#1d1d1f")
+        let mutedCol = isDark ? (isSnow ? "rgba(206, 224, 250, 0.78)" : "rgba(235, 235, 245, 0.74)") : (isSnow ? "rgba(34, 52, 78, 0.80)" : "rgba(42, 42, 48, 0.78)")
+        let primaryBg = isDark ? (isSnow ? "#e6f0ff" : "#f5f5f7") : (isSnow ? "#1c2c42" : "#1d1d1f")
+        let primaryFg = isDark ? (isSnow ? "#151a24" : "#191919") : (isSnow ? "#f6faff" : "#ffffff")
+        let btnBg = isDark ? (isSnow ? "rgba(176, 208, 248, 0.10)" : "rgba(255, 255, 255, 0.08)") : (isSnow ? "rgba(44, 78, 126, 0.06)" : "rgba(0, 0, 0, 0.045)")
+        let btnBorder = isDark ? (isSnow ? "rgba(176, 208, 248, 0.30)" : "rgba(255, 255, 255, 0.26)") : (isSnow ? "rgba(44, 78, 126, 0.30)" : "rgba(60, 60, 67, 0.28)")
+        let errCol = isDark ? "#ff827a" : "#c41224"
 
         let safeMsg = message
             .replacingOccurrences(of: "&", with: "&amp;")
@@ -434,26 +469,28 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
 
         let html = """
         <!doctype html>
-        <html><head><meta charset="utf-8"><style>
+        <html lang="zh-CN"><head><meta charset="utf-8"><style>
           :root { color-scheme: \(isDark ? "dark" : "light"); }
           body {
             margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center;
             font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
             background: \(bgHex); color: \(textCol);
+            -webkit-font-smoothing: antialiased;
           }
           .card {
-            max-width: 460px; width: calc(100vw - 48px); padding: 28px 32px; border-radius: 18px;
+            max-width: 460px; width: calc(100% - 48px); padding: 28px 32px; border-radius: 18px;
             background: \(cardBg); border: 1px solid \(borderCol); text-align: center;
-            box-shadow: 0 12px 36px rgba(0, 0, 0, \(isDark ? "0.42" : "0.08"));
+            box-shadow: 0 14px 40px rgba(0, 0, 0, \(isDark ? "0.46" : "0.08"));
           }
           .logo {
             width: 52px; height: 52px; margin: 0 auto 14px; border-radius: 14px;
-            background: \(logoBg); color: \(logoFg); font-weight: 700; font-size: 26px;
+            background: \(primaryBg); color: \(primaryFg); font-weight: 700; font-size: 24px;
             display: flex; align-items: center; justify-content: center;
           }
-          h2 { margin: 0 0 8px; font-size: 18px; font-weight: 600; }
-          p { margin: 0; font-size: 13.5px; opacity: 0.82; line-height: 1.65; word-break: break-word; }
-          .err { color: \(isDark ? "#ff6961" : "#d44c47"); opacity: 1; }
+          h2 { margin: 0 0 4px; font-size: 19px; font-weight: 700; letter-spacing: -0.015em; }
+          .slogan { margin: 0 0 14px; font-size: 12.5px; color: \(mutedCol); }
+          p.msg { margin: 0; font-size: 13.5px; color: \(mutedCol); line-height: 1.6; word-break: break-word; }
+          p.msg.err { color: \(errCol); }
           .spinner {
             width: 20px; height: 20px; margin: 18px auto 0; border-radius: 50%;
             border: 2px solid \(borderCol); border-top-color: \(primaryBg);
@@ -465,18 +502,23 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
           }
           .btn {
             display: inline-flex; align-items: center; justify-content: center;
-            height: 34px; padding: 0 15px; border-radius: 9px; font-size: 13px; font-weight: 500;
+            height: 34px; padding: 0 15px; border-radius: 10px; font-size: 13px; font-weight: 600;
             text-decoration: none; color: \(textCol); background: \(btnBg); border: 1px solid \(btnBorder);
-            transition: opacity 0.15s ease;
+            transition: opacity 0.15s ease, transform 0.14s cubic-bezier(0.23, 1, 0.32, 1);
           }
-          .btn:hover { opacity: 0.85; }
-          .btn.primary { background: \(primaryBg); color: #fff; border-color: \(primaryBg); }
+          .btn:hover { opacity: 0.88; }
+          .btn:active { transform: scale(0.96); }
+          .btn.primary { background: \(primaryBg); color: \(primaryFg); border-color: \(primaryBg); }
+          @media (prefers-reduced-motion: reduce) {
+            .btn { transition: none; }
+          }
         </style></head>
         <body>
           <div class="card">
-            <div class="logo">C</div>
+            <div class="logo" aria-hidden="true">C</div>
             <h2>Clotho</h2>
-            <p class="\(isError ? "err" : "")">\(safeMsg)</p>
+            <div class="slogan">把想法，织进每一天的日程。</div>
+            <p class="msg \(isError ? "err" : "")">\(safeMsg)</p>
             \(actionsHTML)
           </div>
         </body></html>
@@ -596,7 +638,7 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             } else {
                 btn.title = "C"
             }
-            btn.toolTip = "Clotho 个人 SOP 工作区"
+            btn.toolTip = "Clotho — 把想法，织进每一天的日程。"
         }
 
         let menu = NSMenu()
@@ -678,12 +720,14 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         pb.clearContents()
         pb.setString(urlStr, forType: .string)
 
-        let alert = NSAlert()
-        alert.messageText = "已复制访问地址"
-        alert.informativeText = "\(urlStr)\n\n可在任意浏览器或 iPhone 客户端中打开该地址，与 Mac 桌面端实时同步。"
-        alert.alertStyle = .informational
-        alert.addButton(withTitle: "好")
-        alert.runModal()
+        let prevStatus = statusInfoMenuItem?.title ?? ""
+        updateStatusLabel("已复制访问地址：\(urlStr)")
+        postNativeNotification(title: "已复制 Clotho 访问地址", body: "\(urlStr)（可在浏览器或 iPhone 端直接打开）")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+            if !prevStatus.isEmpty {
+                self?.updateStatusLabel(prevStatus)
+            }
+        }
     }
 
     @objc private func restartBackend() {
@@ -708,16 +752,17 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
 
     @objc private func showAboutPanel() {
         let alert = NSAlert()
-        alert.messageText = "Clotho Desktop"
+        alert.messageText = "Clotho"
         alert.informativeText = """
-        你的个人 AI SOP、OKR 与 Notion 联动工作区
+        把想法，织进每一天的日程。
+        Weave your ideas into every day.
 
         服务地址：\(backend.serverURLString)
 
-        关闭窗口时应用将保留在顶部菜单栏与程序坞中，随时点击即可呼出工作区。
+        关闭窗口时应用会保留在顶部菜单栏与程序坞中，随时点击即可呼出工作区。
         """
         alert.alertStyle = .informational
-        alert.addButton(withTitle: "好")
+        alert.addButton(withTitle: "关闭")
         alert.runModal()
     }
 
@@ -782,9 +827,9 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
         let alert = NSAlert()
-        alert.messageText = "请确认"
+        alert.messageText = "确认继续操作？"
         alert.informativeText = message
-        alert.addButton(withTitle: "确定")
+        alert.addButton(withTitle: "继续")
         alert.addButton(withTitle: "取消")
         alert.beginSheetModal(for: window) { resp in
             completionHandler(resp == .alertFirstButtonReturn)

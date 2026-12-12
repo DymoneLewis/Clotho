@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -12,8 +12,8 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg?v=6" />
   <link rel="apple-touch-icon" sizes="192x192" href="/icons/icon-192.png?v=1" />
-  <script src="/js/theme-boot.js?v=72"></script>
-  <link rel="stylesheet" href="/css/styles.css?v=72" />
+  <script src="/js/theme-boot.js?v=73"></script>
+  <link rel="stylesheet" href="/css/styles.css?v=73" />
 </head>
 <body>
   <!-- Interactive Starry Sky Dynamic Poster Background -->
@@ -75,6 +75,7 @@
 
   <!-- Liquid Glass App Shell -->
   <div id="app-shell" class="app-shell hidden">
+    <a href="#view-container" class="skip-to-content">跳到主内容</a>
     <!-- Top-Left Collapsed Liquid Glass Nav Orb (Desktop Collapsed + Mobile) -->
     <button class="liquid-nav-orb" id="sidebar-expand-btn" title="展开导航菜单" aria-label="展开导航菜单" aria-expanded="false">
       <span class="liquid-orb-glyph" aria-hidden="true">
@@ -220,7 +221,7 @@
         </div>
       </header>
 
-      <div id="view-container" class="view-container">
+      <div id="view-container" class="view-container" tabindex="-1">
         <!-- Rendered dynamically -->
       </div>
     </main>
@@ -256,15 +257,15 @@
 
   <!-- Notion-style Modal -->
   <div id="modal-overlay" class="modal-overlay hidden">
-    <div class="modal-dialog" id="modal-dialog"></div>
+    <div class="modal-dialog" id="modal-dialog" role="dialog" aria-modal="true" tabindex="-1"></div>
   </div>
 
-  <!-- Subtle Floating Toast -->
-  <div id="toast-container" class="toast-container"></div>
+  <!-- Subtle Floating Toast (Live Region) -->
+  <div id="toast-container" class="toast-container" role="status" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="/js/starfield.js?v=72"></script>
-  <script src="/js/api.js?v=72"></script>
-  <script src="/js/pickers.js?v=72"></script>
-  <script src="/js/app.js?v=72"></script>
+  <script src="/js/starfield.js?v=73"></script>
+  <script src="/js/api.js?v=73"></script>
+  <script src="/js/pickers.js?v=73"></script>
+  <script src="/js/app.js?v=73"></script>
 </body>
 </html>

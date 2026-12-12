@@ -126,14 +126,16 @@
       const prev = document.getElementById("clotho-confirm-overlay");
       if (prev) prev.remove();
 
+      const prevFocus = document.activeElement;
       const overlay = document.createElement("div");
       overlay.id = "clotho-confirm-overlay";
       overlay.className = "confirm-overlay";
-      overlay.setAttribute("role", "dialog");
+      overlay.setAttribute("role", "alertdialog");
       overlay.setAttribute("aria-modal", "true");
+      overlay.setAttribute("aria-labelledby", "clotho-confirm-title");
       overlay.innerHTML = `
         <div class="confirm-dialog">
-          <h3 class="confirm-title">${escapeHtml(title)}</h3>
+          <h3 class="confirm-title" id="clotho-confirm-title">${escapeHtml(title)}</h3>
           ${message ? `<p class="confirm-message">${escapeHtml(message)}</p>` : ""}
           ${detail ? `<div class="confirm-detail">${escapeHtml(detail)}</div>` : ""}
           <div class="confirm-actions">
@@ -143,22 +145,33 @@
         </div>
       `;
       document.body.appendChild(overlay);
+      const appShell = document.getElementById("app-shell");
+      if (appShell) appShell.inert = true;
 
       const cleanup = (result) => {
         document.removeEventListener("keydown", onKey);
         overlay.remove();
+        const modalOpen = !document.getElementById("modal-overlay")?.classList.contains("hidden");
+        if (appShell && !modalOpen) appShell.inert = false;
+        if (prevFocus && typeof prevFocus.focus === "function" && document.contains(prevFocus)) {
+          prevFocus.focus();
+        }
         resolve(result);
       };
       const onKey = (e) => {
-        if (e.key === "Escape") cleanup(false);
-        else if (e.key === "Enter") cleanup(true);
+        if (e.key === "Escape") {
+          e.preventDefault();
+          cleanup(false);
+        }
       };
       document.addEventListener("keydown", onKey);
       overlay.onclick = (e) => { if (e.target === overlay) cleanup(false); };
       overlay.querySelector("#clotho-confirm-cancel").onclick = () => cleanup(false);
       overlay.querySelector("#clotho-confirm-ok").onclick = () => cleanup(true);
-      const okBtn = overlay.querySelector("#clotho-confirm-ok");
-      if (okBtn) okBtn.focus();
+      const initFocusBtn = danger
+        ? overlay.querySelector("#clotho-confirm-cancel")
+        : overlay.querySelector("#clotho-confirm-ok");
+      if (initFocusBtn) initFocusBtn.focus();
     });
   }
 
@@ -630,6 +643,7 @@
     el.className = `toast ${type}`;
 
     if (type === "error") {
+      el.setAttribute("role", "alert");
       const text = String(msg || "发生未知错误");
       el.innerHTML = `
         <div class="toast-error-title">
@@ -663,9 +677,16 @@
     setTimeout(() => el.remove(), 3400);
   }
 
+  let _modalPrevFocus = null;
+  let _modalKeyHandler = null;
+
   function openModal(html, { closeOnBackdrop = true, wide = false, xl = false } = {}) {
     const overlay = document.getElementById("modal-overlay");
     const dialog = document.getElementById("modal-dialog");
+    const appShell = document.getElementById("app-shell");
+    if (overlay.classList.contains("hidden")) {
+      _modalPrevFocus = document.activeElement;
+    }
     overlay.dataset.closeOnBackdrop = closeOnBackdrop ? "1" : "0";
     dialog.classList.toggle("wide", Boolean(wide) && !xl);
     dialog.classList.toggle("xl", Boolean(xl));
@@ -673,7 +694,7 @@
     const pinnedCloseHtml = `
       <div class="modal-close-anchor">
         <button type="button" class="modal-close-btn modal-pinned-close" id="m-close" aria-label="关闭弹窗" title="关闭">
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
         </button>
       </div>
     `;
@@ -685,17 +706,72 @@
     });
     const pinnedBtn = dialog.querySelector("#m-close");
     if (pinnedBtn) pinnedBtn.onclick = closeModal;
+
+    // Bind accessible title if modal renders a heading
+    const heading = dialog.querySelector("h1, h2, h3, .card-title");
+    if (heading) {
+      if (!heading.id) heading.id = "clotho-modal-heading";
+      dialog.setAttribute("aria-labelledby", heading.id);
+    } else {
+      dialog.removeAttribute("aria-labelledby");
+    }
+
+    if (appShell) appShell.inert = true;
     overlay.classList.remove("hidden");
+
+    // Keyboard Escape + Tab focus trap inside dialog
+    if (_modalKeyHandler) document.removeEventListener("keydown", _modalKeyHandler);
+    _modalKeyHandler = (e) => {
+      if (document.getElementById("clotho-confirm-overlay")) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeModal();
+        return;
+      }
+      if (e.key === "Tab") {
+        const focusables = Array.from(
+          dialog.querySelectorAll('a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), [tabindex]:not([tabindex="-1"])')
+        ).filter((el) => el.offsetParent !== null);
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && (document.activeElement === first || document.activeElement === dialog)) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener("keydown", _modalKeyHandler);
+    requestAnimationFrame(() => {
+      const autoTarget = dialog.querySelector("input:not([type='hidden']):not([disabled]), textarea:not([disabled]), button:not(#m-close):not([disabled])") || dialog;
+      if (autoTarget && typeof autoTarget.focus === "function") autoTarget.focus();
+    });
   }
 
   function closeModal() {
     state.jobsModalOpen = false;
     const overlay = document.getElementById("modal-overlay");
     const dialog = document.getElementById("modal-dialog");
+    const appShell = document.getElementById("app-shell");
+    if (_modalKeyHandler) {
+      document.removeEventListener("keydown", _modalKeyHandler);
+      _modalKeyHandler = null;
+    }
     overlay.classList.add("hidden");
     overlay.dataset.closeOnBackdrop = "1";
     dialog.classList.remove("wide", "xl");
     dialog.innerHTML = "";
+    if (appShell && !document.getElementById("clotho-confirm-overlay")) {
+      appShell.inert = false;
+    }
+    const target = _modalPrevFocus;
+    _modalPrevFocus = null;
+    if (target && typeof target.focus === "function" && document.contains(target)) {
+      target.focus();
+    }
   }
 
   // ---------- Theme & Liquid Glass Appearance ----------
@@ -715,32 +791,39 @@
     localStorage.setItem("clotho_glass_opacity", String(state.glassOpacity));
   }
 
+  function postNativeThemeMessage(payload) {
+    try {
+      const handlers = window.webkit && window.webkit.messageHandlers;
+      if (handlers && handlers.clothoDesktop) {
+        handlers.clothoDesktop.postMessage(payload);
+      }
+      if (handlers && handlers.clothoNative) {
+        handlers.clothoNative.postMessage(payload);
+      }
+    } catch {}
+  }
+
   function applyThemeMode(mode = "system", { animate = false } = {}) {
     const normalized = mode === "light" || mode === "dark" || mode === "system" ? mode : "system";
     state.themeMode = normalized;
     localStorage.setItem("clotho_theme_mode", normalized);
     const resolved = normalized === "system" ? (_sysDarkMq && _sysDarkMq.matches ? "dark" : "light") : normalized;
     const html = document.documentElement;
-    if (animate) {
-      html.classList.add("theme-transitioning");
-      window.clearTimeout(applyThemeMode._t);
-      applyThemeMode._t = window.setTimeout(() => html.classList.remove("theme-transitioning"), 320);
-    }
+    // Suppress multi-node color transition smearing during theme swaps (better-motion)
+    html.classList.add("theme-switching");
     html.setAttribute("data-theme", resolved);
     html.style.colorScheme = resolved;
     html.style.backgroundColor =
-      resolved === "dark" ? (state.bgEffect === "snow" ? "#161920" : "#191919") : state.bgEffect === "snow" ? "#f7faff" : "#ffffff";
+      resolved === "dark" ? (state.bgEffect === "snow" ? "#151a24" : "#191919") : state.bgEffect === "snow" ? "#f6faff" : "#ffffff";
+    void html.offsetHeight;
+    requestAnimationFrame(() => html.classList.remove("theme-switching"));
     localStorage.setItem("clotho_theme", resolved);
-    try {
-      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.clothoDesktop) {
-        window.webkit.messageHandlers.clothoDesktop.postMessage({
-          action: "theme",
-          mode: normalized,
-          resolved,
-          bgEffect: state.bgEffect || "stars",
-        });
-      }
-    } catch {}
+    postNativeThemeMessage({
+      action: "theme",
+      mode: normalized,
+      resolved,
+      bgEffect: state.bgEffect || "stars",
+    });
     const btn = document.getElementById("theme-toggle-btn");
     if (btn) {
       const modeLabel = normalized === "system" ? `跟随系统（当前${resolved === "dark" ? "深色" : "浅色"}）` : resolved === "dark" ? "深色模式" : "浅色模式";
@@ -752,20 +835,20 @@
     const normalized = effect === "snow" ? "snow" : "stars";
     state.bgEffect = normalized;
     localStorage.setItem("clotho_bg_effect", normalized);
-    document.documentElement.setAttribute("data-bg-effect", normalized);
-    const resolved = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
-    document.documentElement.style.backgroundColor =
-      resolved === "dark" ? (normalized === "snow" ? "#161920" : "#191919") : normalized === "snow" ? "#f7faff" : "#ffffff";
-    try {
-      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.clothoDesktop) {
-        window.webkit.messageHandlers.clothoDesktop.postMessage({
-          action: "theme",
-          mode: state.themeMode || "system",
-          resolved,
-          bgEffect: normalized,
-        });
-      }
-    } catch {}
+    const html = document.documentElement;
+    html.classList.add("theme-switching");
+    html.setAttribute("data-bg-effect", normalized);
+    const resolved = html.getAttribute("data-theme") === "dark" ? "dark" : "light";
+    html.style.backgroundColor =
+      resolved === "dark" ? (normalized === "snow" ? "#151a24" : "#191919") : normalized === "snow" ? "#f6faff" : "#ffffff";
+    void html.offsetHeight;
+    requestAnimationFrame(() => html.classList.remove("theme-switching"));
+    postNativeThemeMessage({
+      action: "theme",
+      mode: state.themeMode || "system",
+      resolved,
+      bgEffect: normalized,
+    });
     if (window.ClothoStarfield && typeof window.ClothoStarfield.setMode === "function") {
       window.ClothoStarfield.setMode(normalized);
     }
@@ -2772,8 +2855,11 @@
             <div class="agent-sched-hover-bubble ${hasProactiveNudge ? "is-nudge" : ""}" id="agent-sched-hover-bubble">
               ${escapeHtml(orbGreeting)}
             </div>
-            <button type="button" class="agent-sched-orb-btn ${hasProactiveNudge ? "has-nudge" : ""}" id="agent-sched-orb-btn" aria-label="打开日程助手" aria-expanded="${state.agentTodayOrbOpen ? "true" : "false"}">
-              <img src="/icons/icon.svg?v=6" alt="日程助手" width="24" height="24" />
+            <button type="button" class="agent-sched-orb-btn ${hasProactiveNudge ? "has-nudge" : ""}" id="agent-sched-orb-btn" aria-label="打开日程助手" aria-controls="agent-sched-popover" aria-expanded="${state.agentTodayOrbOpen ? "true" : "false"}">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3.2c1 4.8 4 7.8 8.8 8.8-4.8 1-7.8 4-8.8 8.8-1-4.8-4-7.8-8.8-8.8 4.8-1 7.8-4 8.8-8.8Z"/>
+                <circle cx="18.2" cy="5.8" r="1.2" fill="currentColor" stroke="none"/>
+              </svg>
               ${hasProactiveNudge ? `<span class="agent-orb-nudge-dot" aria-hidden="true"></span>` : ""}
             </button>
           </div>
@@ -5294,17 +5380,17 @@
       const isAct = activeSession && activeSession.id === s.id;
       const isArch = s.status === "archived";
       return `
-        <div class="agent-sess-item ${isAct ? "active" : ""} ${isArch ? "is-archived" : ""}" data-sess-id="${escapeHtml(s.id)}">
-          <div class="agent-sess-main">
-            <div class="agent-sess-title">${escapeHtml(s.title || "新对话")}</div>
-            <div class="agent-sess-meta">
+        <div class="agent-sess-item ${isAct ? "active" : ""} ${isArch ? "is-archived" : ""}">
+          <button type="button" class="agent-sess-select-btn" data-sess-id="${escapeHtml(s.id)}" aria-current="${isAct ? "true" : "false"}">
+            <span class="agent-sess-title">${escapeHtml(s.title || "新对话")}</span>
+            <span class="agent-sess-meta">
               <span>${escapeHtml(LEVEL_CN[s.level] || s.level || "")}</span>
               ${s.period_key ? `<span>· ${escapeHtml(s.period_key)}</span>` : ""}
               ${isArch ? `<span class="agent-sess-lock">已归档</span>` : ""}
-            </div>
-          </div>
-          <button type="button" class="ghost-icon-btn agent-sess-del-btn" data-del-sess="${escapeHtml(s.id)}" title="删除对话" aria-label="删除对话">
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.2h11M5.8 4.2V2.9a.7.7 0 0 1 .7-.7h3a.7.7 0 0 1 .7.7v1.3M3.8 4.2l.7 8.9a1.1 1.1 0 0 0 1.1 1h4.8a1.1 1.1 0 0 0 1.1-1l.7-8.9"/></svg>
+            </span>
+          </button>
+          <button type="button" class="ghost-icon-btn agent-sess-del-btn" data-del-sess="${escapeHtml(s.id)}" title="删除对话" aria-label="删除对话「${escapeHtml(s.title || "新对话")}」">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.2h11M5.8 4.2V2.9a.7.7 0 0 1 .7-.7h3a.7.7 0 0 1 .7.7v1.3M3.8 4.2l.7 8.9a1.1 1.1 0 0 0 1.1 1h4.8a1.1 1.1 0 0 0 1.1-1l.7-8.9"/></svg>
           </button>
         </div>
       `;
@@ -5654,11 +5740,10 @@
       };
     }
 
-    // Bind session rail clicks & delete
-    container.querySelectorAll(".agent-sess-item").forEach((el) => {
-      el.onclick = (e) => {
-        if (e.target.closest(".agent-sess-del-btn")) return;
-        const sid = el.dataset.sessId;
+    // Bind session rail clicks & delete (keyboard-accessible native buttons)
+    container.querySelectorAll(".agent-sess-select-btn").forEach((btn) => {
+      btn.onclick = () => {
+        const sid = btn.dataset.sessId;
         if (sid) {
           state.activeAgentSessionByModule[moduleName] = sid;
           renderAgentWorkspaceView(moduleName);
@@ -10190,6 +10275,16 @@
             <div class="theme-mode-desc">冬日晶莹飘雪与轻霜檐雪 · 满载慢悠悠飘落</div>
           </button>
         </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
+          <div>
+            <div style="font-size:13px;font-weight:600;color:var(--text-strong)">粒子动态效果</div>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:2px">开启后呈现飘落、堆叠与输入轻颤；切换为静态可省电并自动遵循系统「减弱动态效果」设置</div>
+          </div>
+          <div class="apple-segmented" role="group" aria-label="粒子动态效果开关">
+            <button type="button" class="apple-seg-btn ${localStorage.getItem("clotho_bg_motion") !== "static" ? "active" : ""}" data-bg-motion="on">动态飘落</button>
+            <button type="button" class="apple-seg-btn ${localStorage.getItem("clotho_bg_motion") === "static" ? "active" : ""}" data-bg-motion="static">静态省电</button>
+          </div>
+        </div>
       </div>
 
       <div class="card" style="margin-bottom:18px">
@@ -10275,6 +10370,19 @@
         b.classList.toggle("active", Math.abs(Number(b.dataset.glassPct) - valPct) <= 2);
       });
     };
+
+    body.querySelectorAll("[data-bg-motion]").forEach((btn) => {
+      btn.onclick = () => {
+        const enableMotion = btn.dataset.bgMotion !== "static";
+        body.querySelectorAll("[data-bg-motion]").forEach((el) =>
+          el.classList.toggle("active", (el.dataset.bgMotion !== "static") === enableMotion)
+        );
+        if (window.ClothoStarfield && typeof window.ClothoStarfield.setMotionEnabled === "function") {
+          window.ClothoStarfield.setMotionEnabled(enableMotion);
+        }
+        toast(enableMotion ? "已开启动态粒子飘落效果" : "已切换为静态省电背景", "info");
+      };
+    });
 
     body.querySelectorAll("[data-bg-effect]").forEach((btn) => {
       btn.onclick = () => {

@@ -24,7 +24,7 @@ window.ClothoStarfield = (() => {
   const SNOW_LIGHT = ["#7ca7dc", "#93b9e6", "#6692cc", "#a7c6ea", "#84addd"];
 
   const SHELF_SELECTOR =
-    ".glass-panel, .card, .okr-card, .kpi-card, .draft-composer-bar, .task-item, .sidebar, .topbar-module, .mobile-tabbar, .login-card";
+    ".glass-panel, .card, .okr-card, .kpi-card, .draft-composer-bar, .task-item, .sidebar, .topbar-module:not(.topbar-mode-switch), .mobile-tabbar, .login-card";
   const BIN_W = 14;
   const DOC_PAD = 420;
   const MAX_PILE_STARS = 6.5;
@@ -47,6 +47,49 @@ window.ClothoStarfield = (() => {
   let rafId = null;
 
   let mode = localStorage.getItem("clotho_bg_effect") === "snow" ? "snow" : "stars";
+  const reducedMotionMq = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+  let userMotionPref = localStorage.getItem("clotho_bg_motion") === "static" ? "static" : "on";
+
+  function isMotionPaused() {
+    return userMotionPref === "static" || Boolean(reducedMotionMq && reducedMotionMq.matches);
+  }
+
+  function renderStaticFrame() {
+    if (!ctx || width === 0 || height === 0) return;
+    const dark = isDark();
+    if (fxCtx) fxCtx.clearRect(0, 0, width, height);
+    if (docCtx && docCanvas) docCtx.clearRect(0, 0, width, docHeight || height);
+    if (mode === "snow") {
+      drawBackgroundSnow(0, dark);
+    } else {
+      drawBackgroundStars(0, 0, dark);
+    }
+  }
+
+  function syncLoopState() {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    if (document.hidden) return;
+    if (isMotionPaused()) {
+      fgFalling = [];
+      settled = [];
+      sliding = [];
+      dustMotes = [];
+      renderStaticFrame();
+      return;
+    }
+    rafId = requestAnimationFrame(drawFrame);
+  }
+
+  function setMotionEnabled(enabled) {
+    userMotionPref = enabled ? "on" : "static";
+    try {
+      localStorage.setItem("clotho_bg_motion", userMotionPref);
+    } catch {}
+    syncLoopState();
+  }
   let completionRatio = 0;
   let completedCount = 0;
   let totalCount = 0;
@@ -709,6 +752,7 @@ window.ClothoStarfield = (() => {
   }
 
   function triggerTypingShake(activeEl) {
+    if (isMotionPaused()) return;
     const now = performance.now();
     if (now - lastTypingPulse < 40) return;
     lastTypingPulse = now;
@@ -1413,7 +1457,11 @@ window.ClothoStarfield = (() => {
     // Interactive shelf accumulation, trail/flutter overflow & typing tremor
     drawForegroundPhysics(now, t, dark);
 
-    rafId = requestAnimationFrame(drawFrame);
+    if (!document.hidden && !isMotionPaused()) {
+      rafId = requestAnimationFrame(drawFrame);
+    } else {
+      rafId = null;
+    }
   }
 
   function updateHud() {
@@ -1447,11 +1495,15 @@ window.ClothoStarfield = (() => {
       shelfMap = new WeakMap();
       if (docCtx) docCtx.clearRect(0, 0, width, docHeight);
       refreshShelves(true);
-      for (let i = 0; i < (mode === "snow" ? 18 : 10); i++) {
-        spawnForegroundParticle();
-        if (fgFalling.length) {
-          fgFalling[fgFalling.length - 1].y = Math.random() * Math.max(200, height * 0.45);
+      if (!isMotionPaused()) {
+        for (let i = 0; i < (mode === "snow" ? 18 : 10); i++) {
+          spawnForegroundParticle();
+          if (fgFalling.length) {
+            fgFalling[fgFalling.length - 1].y = Math.random() * Math.max(200, height * 0.45);
+          }
         }
+      } else {
+        renderStaticFrame();
       }
     }
     updateHud();
@@ -1541,19 +1593,26 @@ window.ClothoStarfield = (() => {
     );
 
     updateHud();
-    if (rafId) cancelAnimationFrame(rafId);
-    rafId = requestAnimationFrame(drawFrame);
+    document.addEventListener("visibilitychange", syncLoopState);
+    if (reducedMotionMq && reducedMotionMq.addEventListener) {
+      reducedMotionMq.addEventListener("change", syncLoopState);
+    }
+    syncLoopState();
   }
 
   return {
     init,
     setMode,
     getMode: () => mode,
+    setMotionEnabled,
+    isMotionPaused,
+    getUserMotionPref: () => userMotionPref,
     setCompletionRatio,
     triggerTypingShake,
     refreshShelves: () => refreshShelves(true),
     getState: () => ({
       mode,
+      motionPaused: isMotionPaused(),
       completedCount,
       totalCount,
       completionRatio,

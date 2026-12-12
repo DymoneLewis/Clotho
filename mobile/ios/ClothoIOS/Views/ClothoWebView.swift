@@ -33,8 +33,9 @@ struct ClothoWebView: UIViewRepresentable {
         webView.scrollView.showsHorizontalScrollIndicator = false
         webView.scrollView.decelerationRate = .normal
         webView.isOpaque = false
-        webView.backgroundColor = UIColor.systemBackground
-        webView.scrollView.backgroundColor = UIColor.systemBackground
+        let bgCol = serverStore.currentCanvasUIColor
+        webView.backgroundColor = bgCol
+        webView.scrollView.backgroundColor = bgCol
 
         // Native iOS pull-to-refresh
         let refresh = UIRefreshControl()
@@ -48,6 +49,11 @@ struct ClothoWebView: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
         context.coordinator.parent = self
+        let bgCol = serverStore.currentCanvasUIColor
+        if uiView.backgroundColor != bgCol {
+            uiView.backgroundColor = bgCol
+            uiView.scrollView.backgroundColor = bgCol
+        }
         if context.coordinator.lastURL != url || context.coordinator.lastReloadToken != reloadToken {
             context.coordinator.lastReloadToken = reloadToken
             context.coordinator.loadInitialURL(url)
@@ -114,6 +120,14 @@ struct ClothoWebView: UIViewRepresentable {
                     default:
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     }
+                case "theme":
+                    let mode = body["mode"] as? String
+                    let resolved = body["resolved"] as? String
+                    let bgEffect = body["bgEffect"] as? String
+                    parent.serverStore.applyWebTheme(mode: mode, resolved: resolved, bgEffect: bgEffect)
+                    let bgCol = parent.serverStore.currentCanvasUIColor
+                    webView?.backgroundColor = bgCol
+                    webView?.scrollView.backgroundColor = bgCol
                 case "openServerSettings":
                     parent.onOpenServerSettings()
                 default:
@@ -184,9 +198,9 @@ struct ClothoWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
-            let alert = UIAlertController(title: "请确认", message: message, preferredStyle: .alert)
+            let alert = UIAlertController(title: "确认继续操作？", message: message, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in completionHandler(false) })
-            alert.addAction(UIAlertAction(title: "确定", style: .destructive) { _ in completionHandler(true) })
+            alert.addAction(UIAlertAction(title: "继续", style: .destructive) { _ in completionHandler(true) })
             topViewController()?.present(alert, animated: true) ?? completionHandler(false)
         }
     }

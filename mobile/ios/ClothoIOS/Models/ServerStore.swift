@@ -1,5 +1,67 @@
 import Foundation
 import SwiftUI
+import UIKit
+
+/// Shared DESIGN-TOKENS.json v2.0 theme palette for Clotho iOS native chrome
+struct ClothoTheme {
+    let isDark: Bool
+    let isSnow: Bool
+
+    var canvasUIColor: UIColor {
+        if isDark {
+            return isSnow
+                ? UIColor(red: 21/255.0, green: 26/255.0, blue: 36/255.0, alpha: 1.0) // #151a24
+                : UIColor(red: 25/255.0, green: 25/255.0, blue: 25/255.0, alpha: 1.0) // #191919
+        }
+        return isSnow
+            ? UIColor(red: 246/255.0, green: 250/255.0, blue: 255/255.0, alpha: 1.0) // #f6faff
+            : UIColor.white                                                          // #ffffff
+    }
+
+    var canvasColor: Color { Color(uiColor: canvasUIColor) }
+
+    var surfaceColor: Color {
+        if isDark {
+            return isSnow
+                ? Color(red: 28/255.0, green: 36/255.0, blue: 50/255.0) // #1c2432
+                : Color(red: 34/255.0, green: 34/255.0, blue: 36/255.0) // #222224
+        }
+        return isSnow
+            ? Color(red: 252/255.0, green: 253/255.0, blue: 255/255.0) // #fcfdff
+            : Color.white
+    }
+
+    var primaryFill: Color {
+        if isDark {
+            return isSnow
+                ? Color(red: 230/255.0, green: 240/255.0, blue: 255/255.0) // #e6f0ff
+                : Color(red: 245/255.0, green: 245/255.0, blue: 247/255.0) // #f5f5f7
+        }
+        return isSnow
+            ? Color(red: 28/255.0, green: 44/255.0, blue: 66/255.0)  // #1c2c42
+            : Color(red: 29/255.0, green: 29/255.0, blue: 31/255.0) // #1d1d1f
+    }
+
+    var primaryInk: Color {
+        if isDark {
+            return isSnow
+                ? Color(red: 21/255.0, green: 26/255.0, blue: 36/255.0) // #151a24
+                : Color(red: 25/255.0, green: 25/255.0, blue: 25/255.0) // #191919
+        }
+        return isSnow
+            ? Color(red: 246/255.0, green: 250/255.0, blue: 255/255.0) // #f6faff
+            : Color.white
+    }
+
+    var textStrong: Color {
+        if isDark {
+            return isSnow ? Color(red: 247/255.0, green: 251/255.0, blue: 255/255.0) : .white
+        }
+        return isSnow
+            ? Color(red: 14/255.0, green: 24/255.0, blue: 38/255.0)
+            : Color(red: 17/255.0, green: 17/255.0, blue: 19/255.0)
+    }
+}
 
 struct SavedServer: Identifiable, Codable, Equatable {
     var id: String { url }
@@ -17,6 +79,56 @@ final class ServerStore: ObservableObject {
     private let savedServersKey = "clotho_ios_saved_servers"
     private let authTokenKey = "clotho_ios_auth_token"
     private let cloudMigratedKey = "clotho_ios_migrated_cloud_clotho_server_top_v1"
+    private let themeModeKey = "clotho_ios_theme_mode"
+    private let resolvedThemeKey = "clotho_ios_resolved_theme"
+    private let bgEffectKey = "clotho_ios_bg_effect"
+
+    @Published var themeMode: String = "system"
+    @Published var resolvedTheme: String = "light"
+    @Published var bgEffect: String = "stars"
+
+    var preferredColorScheme: ColorScheme? {
+        switch themeMode {
+        case "dark": return .dark
+        case "light": return .light
+        default: return nil
+        }
+    }
+
+    func activeTheme(for colorScheme: ColorScheme) -> ClothoTheme {
+        let dark: Bool
+        switch themeMode {
+        case "dark": dark = true
+        case "light": dark = false
+        default: dark = (colorScheme == .dark)
+        }
+        return ClothoTheme(isDark: dark, isSnow: bgEffect == "snow")
+    }
+
+    var currentCanvasUIColor: UIColor {
+        let dark: Bool
+        switch themeMode {
+        case "dark": dark = true
+        case "light": dark = false
+        default: dark = (resolvedTheme == "dark")
+        }
+        return ClothoTheme(isDark: dark, isSnow: bgEffect == "snow").canvasUIColor
+    }
+
+    func applyWebTheme(mode: String?, resolved: String?, bgEffect: String?) {
+        if let m = mode, ["light", "dark", "system"].contains(m) {
+            self.themeMode = m
+            UserDefaults.standard.set(m, forKey: themeModeKey)
+        }
+        if let r = resolved, ["light", "dark"].contains(r) {
+            self.resolvedTheme = r
+            UserDefaults.standard.set(r, forKey: resolvedThemeKey)
+        }
+        if let bg = bgEffect, ["stars", "snow"].contains(bg) {
+            self.bgEffect = bg
+            UserDefaults.standard.set(bg, forKey: bgEffectKey)
+        }
+    }
 
     @Published var activeURLString: String {
         didSet {
@@ -49,6 +161,9 @@ final class ServerStore: ObservableObject {
     init() {
         let storedActive = UserDefaults.standard.string(forKey: activeURLKey) ?? ""
         self.authToken = UserDefaults.standard.string(forKey: authTokenKey) ?? ""
+        self.themeMode = UserDefaults.standard.string(forKey: themeModeKey) ?? "system"
+        self.resolvedTheme = UserDefaults.standard.string(forKey: resolvedThemeKey) ?? "light"
+        self.bgEffect = UserDefaults.standard.string(forKey: bgEffectKey) ?? "stars"
         var loadedServers: [SavedServer] = []
         if let data = UserDefaults.standard.data(forKey: savedServersKey),
            let decoded = try? JSONDecoder().decode([SavedServer].self, from: data) {

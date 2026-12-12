@@ -3,6 +3,8 @@ import SwiftUI
 struct ServerSetupView: View {
     @EnvironmentObject var serverStore: ServerStore
     @EnvironmentObject var notificationManager: NotificationManager
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dismiss) private var dismiss
     @StateObject private var bonjour = BonjourDiscovery()
 
     let isSheet: Bool
@@ -14,17 +16,20 @@ struct ServerSetupView: View {
     @State private var errorMessage: String? = nil
 
     var body: some View {
+        let theme = serverStore.activeTheme(for: colorScheme)
+
         NavigationStack {
             List {
                 // Section 0: Cloud Server Quick Connect
-                Section("云端服务器（推荐）") {
+                Section {
                     Button {
                         connectTo(url: ServerStore.defaultCloudURL, name: ServerStore.defaultCloudName)
                     } label: {
-                        HStack {
+                        HStack(spacing: 12) {
                             Image(systemName: "icloud.fill")
-                                .foregroundStyle(.blue)
+                                .foregroundStyle(theme.textStrong)
                                 .frame(width: 24)
+                                .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(ServerStore.defaultCloudName)
                                     .font(.headline)
@@ -35,16 +40,22 @@ struct ServerSetupView: View {
                             }
                             Spacer()
                             if serverStore.activeURLString == ServerStore.defaultCloudURL {
-                                Image(systemName: "checkmark.circle.fill")
+                                Label("已连接", systemImage: "checkmark.circle.fill")
+                                    .font(.caption.weight(.semibold))
                                     .foregroundStyle(.green)
                             } else {
                                 Text("连接")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.blue)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(theme.textStrong)
                             }
                         }
                     }
                     .disabled(isTesting)
+                    .accessibilityLabel("\(ServerStore.defaultCloudName)，\(serverStore.activeURLString == ServerStore.defaultCloudURL ? "当前已连接" : "点击连接")")
+                } header: {
+                    Text("云端服务器（推荐）")
+                } footer: {
+                    Text("Clotho — 把想法，织进每一天的日程。")
                 }
 
                 // Section 1: Auto-discovered LAN Mac servers via Bonjour
@@ -52,6 +63,7 @@ struct ServerSetupView: View {
                     if bonjour.discovered.isEmpty {
                         HStack(spacing: 10) {
                             ProgressView()
+                                .accessibilityHidden(true)
                             Text("正在搜索同 Wi-Fi 下的 Mac Clotho 服务…")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
@@ -62,10 +74,11 @@ struct ServerSetupView: View {
                             Button {
                                 connectTo(url: item.urlString, name: "\(item.name)（局域网）")
                             } label: {
-                                HStack {
+                                HStack(spacing: 12) {
                                     Image(systemName: "laptopcomputer")
-                                        .foregroundStyle(.blue)
+                                        .foregroundStyle(theme.textStrong)
                                         .frame(width: 24)
+                                        .accessibilityHidden(true)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(item.name)
                                             .font(.headline)
@@ -76,11 +89,12 @@ struct ServerSetupView: View {
                                     }
                                     Spacer()
                                     Text("连接")
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(.blue)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(theme.textStrong)
                                 }
                             }
                             .disabled(isTesting)
+                            .accessibilityLabel("局域网服务 \(item.name)，点击连接")
                         }
                     }
                 } header: {
@@ -88,9 +102,10 @@ struct ServerSetupView: View {
                         Text("局域网自动发现（Bonjour）")
                         Spacer()
                         Button("重新扫描") {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             bonjour.startSearching()
                         }
-                        .font(.caption)
+                        .font(.caption.weight(.medium))
                     }
                 } footer: {
                     Text("确保 Mac 已打开 Clotho.app 或运行 ./start.sh，且 iPhone 与 Mac 连在同一个 Wi-Fi。")
@@ -102,8 +117,10 @@ struct ServerSetupView: View {
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled(true)
+                        .accessibilityLabel("服务地址")
 
                     TextField("备注名称（可选，如：家里 Mac / 云服务器）", text: $manualName)
+                        .accessibilityLabel("服务器备注名称")
 
                     if let err = errorMessage {
                         Text(err)
@@ -117,16 +134,24 @@ struct ServerSetupView: View {
                         HStack {
                             Spacer()
                             if isTesting {
-                                ProgressView().padding(.trailing, 6)
+                                ProgressView()
+                                    .tint(theme.primaryInk)
+                                    .padding(.trailing, 6)
                                 Text("正在测试连接…")
+                                    .font(.subheadline.weight(.semibold))
                             } else {
                                 Text("测试并连接")
-                                    .fontWeight(.semibold)
+                                    .font(.subheadline.weight(.semibold))
                             }
                             Spacer()
                         }
+                        .padding(.vertical, 6)
+                        .background(theme.primaryFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .foregroundStyle(theme.primaryInk)
                     }
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                     .disabled(isTesting || manualURL.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .opacity(isTesting || manualURL.trimmingCharacters(in: .whitespaces).isEmpty ? 0.45 : 1.0)
                 }
 
                 // Section 3: Saved Servers
@@ -149,6 +174,7 @@ struct ServerSetupView: View {
                                     if serverStore.activeURLString == srv.url {
                                         Image(systemName: "checkmark.circle.fill")
                                             .foregroundStyle(.green)
+                                            .accessibilityLabel("当前使用中")
                                     }
                                 }
                             }
@@ -172,9 +198,11 @@ struct ServerSetupView: View {
                             .foregroundStyle(.secondary)
                     }
                     Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         notificationManager.syncFromBackend(store: serverStore)
                     } label: {
                         Label("立即同步未来 7 天日程提醒到 iPhone", systemImage: "bell.badge")
+                            .foregroundStyle(theme.textStrong)
                     }
                     .disabled(serverStore.activeURLString.isEmpty || serverStore.authToken.isEmpty)
                 }
@@ -182,9 +210,16 @@ struct ServerSetupView: View {
             .navigationTitle(isSheet ? "服务器与原生提醒" : "连接 Clotho")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if isSheet, let onDone = onDone {
+                if isSheet {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("完成") { onDone() }
+                        Button("完成") {
+                            if let onDone = onDone {
+                                onDone()
+                            } else {
+                                dismiss()
+                            }
+                        }
+                        .fontWeight(.semibold)
                     }
                 }
             }
@@ -199,6 +234,7 @@ struct ServerSetupView: View {
                 bonjour.stopSearching()
             }
         }
+        .preferredColorScheme(serverStore.preferredColorScheme)
     }
 
     private func connectTo(url: String, name: String) {
@@ -211,8 +247,13 @@ struct ServerSetupView: View {
             case .success:
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
                 notificationManager.syncFromBackend(store: serverStore)
-                onDone?()
+                if let onDone = onDone {
+                    onDone()
+                } else {
+                    dismiss()
+                }
             case .failure(let err):
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
                 errorMessage = err.localizedDescription
             }
         }

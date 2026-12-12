@@ -18,7 +18,7 @@
     html.setAttribute("data-bg-effect", bgEffect);
     html.style.colorScheme = resolved;
     html.style.backgroundColor =
-      resolved === "dark" ? (bgEffect === "snow" ? "#161920" : "#191919") : bgEffect === "snow" ? "#f7faff" : "#ffffff";
+      resolved === "dark" ? (bgEffect === "snow" ? "#151a24" : "#191919") : bgEffect === "snow" ? "#f6faff" : "#ffffff";
 
     const savedOp = parseFloat(localStorage.getItem("clotho_glass_opacity") || "0.58");
     const alpha = Math.max(0.15, Math.min(0.95, Number.isFinite(savedOp) ? savedOp : 0.58));
@@ -28,8 +28,19 @@
     html.style.setProperty("--glass-blur-px", `${blurPx}px`);
     html.style.setProperty("--glass-blur-strong-px", `${Number((blurPx + 4).toFixed(1))}px`);
 
-    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.clothoDesktop) {
-      window.webkit.messageHandlers.clothoDesktop.postMessage({
+    const msgHandlers = window.webkit && window.webkit.messageHandlers;
+    if (msgHandlers && msgHandlers.clothoDesktop) {
+      html.classList.add("is-macos-desktop");
+      msgHandlers.clothoDesktop.postMessage({
+        action: "theme",
+        mode,
+        resolved,
+        bgEffect,
+      });
+    }
+    if (msgHandlers && msgHandlers.clothoNative) {
+      html.classList.add("is-ios-native");
+      msgHandlers.clothoNative.postMessage({
         action: "theme",
         mode,
         resolved,
