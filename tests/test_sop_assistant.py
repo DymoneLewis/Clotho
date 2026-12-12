@@ -27,6 +27,7 @@ def client(tmp_path: Path, monkeypatch):
     import backend.routers.auth_router as auth_mod
     import backend.routers.planning_router as pr_mod
     import backend.routers.providers_router as prov_mod
+    import backend.services.agent_chat_service as ag_mod
     import backend.services.backup_service as bkp_mod
     import backend.services.crypto_vault as cv_mod
     import backend.services.export_service as exp_mod
@@ -50,6 +51,7 @@ def client(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(exp_mod.export_service, "db", test_db)
     monkeypatch.setattr(int_mod.integrations_service, "db", test_db)
     monkeypatch.setattr(trash_mod.trash_service, "db", test_db)
+    monkeypatch.setattr(ag_mod.agent_chat_service, "db", test_db)
     cv_mod.crypto_vault._cache.clear()
     sec_mod.security_guard.reset()
     sec_mod.security_guard.enabled_in_tests = False
@@ -3384,3 +3386,270 @@ def test_soft_delete_trash_restore_retention_and_auto_purge(client):
     upd = client.put("/api/trash/settings", json={"retention_days": 7})
     assert upd.status_code == 200
     assert upd.json()["retention_days"] == 7
+
+
+
+def test_agent_chat_goals_off_topic_clarify_draft_adopt_and_archive_lock(client: TestClient):
+    # 1. Create a goals Agent session
+    c_res = client.post(
+        "/api/agent/sessions",
+        json={"module": "goals", "level": "year", "period_key": "2026"},
+    )
+    assert c_res.status_code == 200
+    sess = c_res.json()["session"]
+    sid = sess["id"]
+    assert sess["status"] == "active"
+
+    # 2. Turn 1: Off-topic query -> politely rejected with off_topic intent
+    off_topic_payload = {
+        "intent": "off_topic",
+        "session_title": "闲聊话题",
+        "reply": "这个话题不属于目标制定范围，这里是专门帮你梳理和量化个人 OKR 的工作台。",
+        "questions": [],
+        "draft": None,
+    }
+    with patch(
+        "backend.services.agent_chat_service.llm_router.chat",
+        new=AsyncMock(
+            return_value=LLMResponse(
+                content=json.dumps(off_topic_payload, ensure_ascii=False),
+                model_used="mock-agent",
+                provider_name="mock",
+                provider_type="openai_compatible",
+                latency_ms=10,
+                usage={},
+            )
+        ),
+    ):
+        r1 = client.post(f"/api/agent/sessions/{sid}/message", json={"content": "今天中午吃什么比较好？"})
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["intent"] == "off_topic"
+    last_msg1 = d1["session"]["messages"][-1]
+    assert last_msg1["role"] == "assistant"
+    assert last_msg1["payload"]["draft"] is None
+
+    # 3. Turn 2: Vague goal -> needs_clarification + workload_check + interactive open-choice questions
+    clarify_payload = {
+        "intent": "needs_clarification",
+        "reply": "方向很明确！为了避免目标太泛或过载，先点选下面节奏问题：",
+        "workload_check": {
+            "status": "warning",
+            "estimated_weekly_hours": 10.5,
+            "summary": "同时推进绘画和健身预计每周需 10.5 小时，对你当前节奏略偏紧。",
+            "suggestion": "建议先挑一个作为核心主线，另一个定为轻量习惯。",
+        },
+        "questions": [
+            {
+                "id": "q1",
+                "question": "每周能稳定投入的总时长大约是多少？",
+                "options": [
+                    {"label": "每周 3 小时（轻量可持续）", "pace_hint": "轻松 · 约 25 分钟/天"},
+                    {"label": "每周 6 小时（稳步进阶）", "pace_hint": "稳健 · 约 50 分钟/天"},
+                ],
+                "recommended_option": "每周 6 小时（稳步进阶）",
+            }
+        ],
+        "draft": None,
+    }
+    with patch(
+        "backend.services.agent_chat_service.llm_router.chat",
+        new=AsyncMock(
+            return_value=LLMResponse(
+                content=json.dumps(clarify_payload, ensure_ascii=False),
+                model_used="mock-agent",
+                provider_name="mock",
+                provider_type="openai_compatible",
+                latency_ms=10,
+                usage={},
+            )
+        ),
+    ):
+        r2 = client.post(f"/api/agent/sessions/{sid}/message", json={"content": "今年我想同时学画画和健身"})
+    assert r2.status_code == 200
+    d2 = r2.json()
+    assert d2["intent"] == "needs_clarification"
+    meta2 = d2["session"]["messages"][-1]["payload"]
+    assert meta2["workload_check"]["status"] == "warning"
+    assert len(meta2["questions"]) == 1
+    assert meta2["questions"][0]["options"][0]["pace_hint"] == "轻松 · 约 25 分钟/天"
+    assert meta2["questions"][0]["recommended_option"] == "每周 6 小时（稳步进阶）"
+
+    # 4. Turn 3: Click "拿不准，按 AI 推荐继续" -> ready_with_draft
+    draft_payload = {
+        "intent": "ready_with_draft",
+        "reply": "已按稳健节奏为你生成年度 OKR 草案，你可以继续提修改意见或直接采纳。",
+        "questions": [],
+        "draft": {
+            "title": "建立稳定的绘画创作与体能习惯",
+            "description": "每周约 6 小时稳步推进",
+            "level": "year",
+            "period_key": "2026",
+            "rationale": "双线均衡且留有缓冲",
+            "key_results": [
+                {"title": "完成 24 幅色彩练习作品", "metric_name": "作品数", "criteria": "完成 24 幅色彩练习", "target_value": 24, "unit": "幅", "weight": 55, "tag": "画画"},
+                {"title": "全年累计规律健身 100 次", "metric_name": "健身次数", "criteria": "全年规律健身 100 次", "target_value": 100, "unit": "次", "weight": 45, "tag": "身体健康"},
+            ],
+        },
+    }
+    with patch(
+        "backend.services.agent_chat_service.llm_router.chat",
+        new=AsyncMock(
+            return_value=LLMResponse(
+                content=json.dumps(draft_payload, ensure_ascii=False),
+                model_used="mock-agent",
+                provider_name="mock",
+                provider_type="openai_compatible",
+                latency_ms=10,
+                usage={},
+            )
+        ),
+    ):
+        r3 = client.post(f"/api/agent/sessions/{sid}/message", json={"use_recommended": True})
+    assert r3.status_code == 200
+    d3 = r3.json()
+    assert d3["intent"] == "ready_with_draft"
+    assert len(d3["session"]["draft"]["key_results"]) == 2
+
+    # 5. Adopt -> writes formal Goal + locks session to archived
+    ad = client.post(f"/api/agent/sessions/{sid}/adopt", json={})
+    assert ad.status_code == 200
+    ad_data = ad.json()
+    assert ad_data["session"]["status"] == "archived"
+    assert ad_data["adopted_entity_type"] == "goal"
+    assert ad_data["kr_count"] == 2
+
+    # Verify formal goal exists in /api/goals
+    goals_list = client.get("/api/goals").json()["goals"]
+    assert any(g["id"] == ad_data["goal_id"] for g in goals_list)
+
+    # 6. Sending any further message to an archived session MUST be rejected (HTTP 400)
+    r4 = client.post(f"/api/agent/sessions/{sid}/message", json={"content": "我还想再加一条 KR"})
+    assert r4.status_code == 400
+
+
+def test_agent_chat_drafts_three_modes_and_adopt(client: TestClient):
+    c_res = client.post(
+        "/api/agent/sessions",
+        json={"module": "drafts", "level": "day", "period_key": "2026-12-14"},
+    )
+    assert c_res.status_code == 200
+    sid = c_res.json()["session"]["id"]
+
+    plan_payload = {
+        "intent": "ready_with_draft",
+        "session_title": "12月14日稳健推进计划",
+        "reply": "已为你生成硬核、普通、休闲三档推进方案，请切换对比后采纳。",
+        "questions": [],
+        "draft": {
+            "title": "2026-12-14 每日推进草案",
+            "level": "day",
+            "period_key": "2026-12-14",
+            "recommended_mode": "relaxed",
+            "markdown": "## 本周三档节奏说明\n- 休闲模式保核心 P0 并留足恢复缓冲",
+            "mode_variants": {
+                "hardcore": {
+                    "label": "硬核模式",
+                    "intensity": "高强度冲刺",
+                    "goal_progress_forecast": "KR1 +20%",
+                    "estimated_completion_time": "2 周达成",
+                    "summary": "高密度排程",
+                    "tasks": [
+                        {"title": "深度推进 KR1 核心模块", "priority": "P0", "scheduled_date": "2026-12-14", "start_time": "09:30", "end_time": "11:30", "duration_minutes": 120},
+                        {"title": "加练色彩速写", "priority": "P1", "scheduled_date": "2026-12-14", "start_time": "14:00", "end_time": "16:00", "duration_minutes": 120},
+                    ],
+                },
+                "normal": {
+                    "label": "普通模式",
+                    "intensity": "均衡推进",
+                    "goal_progress_forecast": "KR1 +12%",
+                    "estimated_completion_time": "3 周达成",
+                    "summary": "张弛有度",
+                    "tasks": [
+                        {"title": "稳步推进 KR1 核心模块", "priority": "P0", "scheduled_date": "2026-12-14", "start_time": "09:30", "end_time": "11:00", "duration_minutes": 90},
+                    ],
+                },
+                "relaxed": {
+                    "label": "休闲模式",
+                    "intensity": "低负担可持续",
+                    "goal_progress_forecast": "KR1 +8%",
+                    "estimated_completion_time": "4 周达成",
+                    "summary": "每天只保 1 件核心小步",
+                    "tasks": [
+                        {"title": "轻量启动 KR1 第一步", "priority": "P0", "scheduled_date": "2026-12-14", "start_time": "10:00", "end_time": "10:45", "duration_minutes": 45},
+                    ],
+                },
+            },
+        },
+    }
+    with patch(
+        "backend.services.agent_chat_service.llm_router.chat",
+        new=AsyncMock(
+            return_value=LLMResponse(
+                content=json.dumps(plan_payload, ensure_ascii=False),
+                model_used="mock-agent",
+                provider_name="mock",
+                provider_type="openai_compatible",
+                latency_ms=10,
+                usage={},
+            )
+        ),
+    ):
+        r1 = client.post(f"/api/agent/sessions/{sid}/message", json={"content": "帮我排本周计划，最近精力一般别太累"})
+    assert r1.status_code == 200
+    assert "mode_variants" in r1.json()["session"]["draft"]
+
+    # Adopt "relaxed" mode
+    ad = client.post(f"/api/agent/sessions/{sid}/adopt", json={"selected_mode": "relaxed"})
+    assert ad.status_code == 200
+    ad_data = ad.json()
+    assert ad_data["session"]["status"] == "archived"
+    assert ad_data["selected_mode"] == "relaxed"
+    assert ad_data["created_tasks_count"] == 1
+
+    # Verify task was actually created in schedule
+    day_tasks = client.get("/api/tasks?scheduled_date=2026-12-14").json()["tasks"]
+    assert any(t["title"] == "轻量启动 KR1 第一步" for t in day_tasks)
+
+
+def test_review_generates_brief_30s(client: TestClient):
+    client.post(
+        "/api/tasks",
+        json={
+            "title": "完成核心复盘测试任务",
+            "priority": "P0",
+            "scheduled_date": "2026-12-12",
+            "start_time": "09:30",
+            "end_time": "10:30",
+            "duration_minutes": 60,
+        },
+    )
+    mock_review_json = {
+        "markdown": "## 一、核心数据\n| 指标 | 数值 |\n| --- | --- |\n| 总任务 | 1 |\n",
+        "brief_30s": {
+            "best_win": "按时完成核心 P0 任务，上午专注度高",
+            "main_blocker": "无明显阻滞",
+            "next_tiny_action": "下周继续把核心任务放在 09:30 启动",
+        },
+        "kr_updates": [],
+        "goal_updates": [],
+    }
+    with patch(
+        "backend.services.sop_engine.llm_router.chat",
+        new=AsyncMock(
+            return_value=LLMResponse(
+                content=json.dumps(mock_review_json, ensure_ascii=False),
+                model_used="mock-rev",
+                provider_name="mock",
+                provider_type="openai_compatible",
+                latency_ms=10,
+                usage={},
+            )
+        ),
+    ):
+        res = client.post("/api/reviews/generate", json={"level": "week", "period_key": "2026-W50"})
+    assert res.status_code == 200
+    rev = res.json()["review"]
+    assert rev["brief_30s"]["best_win"] == "按时完成核心 P0 任务，上午专注度高"
+    metrics = json.loads(rev["metrics_json"])
+    assert metrics["brief_30s"]["next_tiny_action"] == "下周继续把核心任务放在 09:30 启动"

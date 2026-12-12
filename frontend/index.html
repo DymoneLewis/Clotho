@@ -8,12 +8,12 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Clotho" />
-  <title>Clotho — Personal SOP Workspace</title>
+  <title>Clotho — 把想法，织进每一天的日程</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg?v=6" />
   <link rel="apple-touch-icon" sizes="192x192" href="/icons/icon-192.png?v=1" />
-  <script src="/js/theme-boot.js?v=70"></script>
-  <link rel="stylesheet" href="/css/styles.css?v=70" />
+  <script src="/js/theme-boot.js?v=71"></script>
+  <link rel="stylesheet" href="/css/styles.css?v=71" />
 </head>
 <body>
   <!-- Interactive Starry Sky Dynamic Poster Background -->
@@ -25,7 +25,8 @@
       <div class="login-header">
         <img src="/icons/icon.svg?v=6" alt="Clotho" class="login-logo" />
         <h1>Clotho</h1>
-        <p>你的个人 AI SOP 与 Notion 联动工作区</p>
+        <p class="login-slogan-zh">把想法，织进每一天的日程。</p>
+        <p class="login-slogan-en">Weave your ideas into every day.</p>
       </div>
       <div class="apple-segmented auth-mode-tabs" role="tablist" aria-label="登录或注册">
         <button type="button" class="apple-seg-btn active" id="auth-tab-login" data-auth-mode="login">账号登录</button>
@@ -96,7 +97,7 @@
           <div class="workspace-avatar">C</div>
           <div class="workspace-meta">
             <div class="workspace-name">Clotho</div>
-            <div class="workspace-sub">Personal SOP</div>
+            <div class="workspace-sub" title="把想法，织进每一天的日程。">把想法，织进每一天的日程</div>
           </div>
           <button class="ghost-icon-btn" id="sidebar-collapse-btn" title="收起为左上角悬浮图标" aria-label="收起导航栏">
             <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.2 9.6L8 5.8l3.8 3.8M4.2 12.6L8 8.8l3.8 3.8"/></svg>
@@ -167,15 +168,22 @@
       <!-- Scroll-reactive Top Navigation Backdrop (Transparent at top -> Solid theme color on scroll) -->
       <div id="topbar-scroll-backdrop" class="topbar-scroll-backdrop" aria-hidden="true"></div>
 
-      <!-- Modular Floating Liquid Glass Top Navigation (Clotho食用指南, Sync, Jobs, Model Switcher, User Profile) -->
+      <!-- Modular Floating Liquid Glass Top Navigation (Clotho食用指南, Mode Switch, Sync, Jobs, Model Switcher, User Profile) -->
       <header class="topbar">
-        <button type="button" class="topbar-module topbar-guide-module" id="topbar-guide-btn" title="查看 Clotho食用指南" aria-label="Clotho食用指南">
-          <svg class="topbar-guide-svg" width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M3.2 4.4A2.2 2.2 0 0 1 5.4 2.8h4.2a2.4 2.4 0 0 1 2.4 2.4v11.6a1.8 1.8 0 0 0-1.8-1.8H3.2V4.4Z"/>
-            <path d="M16.8 4.4A2.2 2.2 0 0 0 14.6 2.8h-2.2a2.4 2.4 0 0 0-2.4 2.4v11.6a1.8 1.8 0 0 1 1.8-1.8h5V4.4Z"/>
-          </svg>
-          <span class="topbar-guide-label">Clotho食用指南</span>
-        </button>
+        <div class="topbar-left-group">
+          <button type="button" class="topbar-module topbar-guide-module" id="topbar-guide-btn" title="查看 Clotho食用指南" aria-label="Clotho食用指南">
+            <svg class="topbar-guide-svg" width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3.2 4.4A2.2 2.2 0 0 1 5.4 2.8h4.2a2.4 2.4 0 0 1 2.4 2.4v11.6a1.8 1.8 0 0 0-1.8-1.8H3.2V4.4Z"/>
+              <path d="M16.8 4.4A2.2 2.2 0 0 0 14.6 2.8h-2.2a2.4 2.4 0 0 0-2.4 2.4v11.6a1.8 1.8 0 0 1 1.8-1.8h5V4.4Z"/>
+            </svg>
+            <span class="topbar-guide-label">Clotho食用指南</span>
+          </button>
+
+          <div class="topbar-module topbar-mode-switch" id="topbar-mode-switch" role="group" aria-label="交互模式切换" title="切换传统模式与对话模式">
+            <button type="button" class="mode-seg-btn active" data-interaction-mode="traditional">传统</button>
+            <button type="button" class="mode-seg-btn" data-interaction-mode="agent">对话</button>
+          </div>
+        </div>
 
         <div class="topbar-modules-right">
           <button class="topbar-module topbar-icon-pill hidden" id="topbar-server-btn" title="切换服务器 / 同步手机原生提醒" aria-label="服务器设置">
@@ -254,9 +262,9 @@
   <!-- Subtle Floating Toast -->
   <div id="toast-container" class="toast-container"></div>
 
-  <script src="/js/starfield.js?v=70"></script>
-  <script src="/js/api.js?v=70"></script>
-  <script src="/js/pickers.js?v=70"></script>
-  <script src="/js/app.js?v=70"></script>
+  <script src="/js/starfield.js?v=71"></script>
+  <script src="/js/api.js?v=71"></script>
+  <script src="/js/pickers.js?v=71"></script>
+  <script src="/js/app.js?v=71"></script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 {
-  "name": "Clotho — 个人 AI SOP 与日程助手",
+  "name": "Clotho — 把想法，织进每一天的日程",
   "short_name": "Clotho",
-  "description": "Mac & iPhone 互通、可自由替换模型、与 Notion 深度留痕联动的个人 AI SOP 助手",
+  "description": "把想法，织进每一天的日程。（Weave your ideas into every day.）Mac & iPhone 互通的个人目标与日程编织助手",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#FFFFFF",

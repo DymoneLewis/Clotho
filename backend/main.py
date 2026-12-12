@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from backend.auth import decode_access_token
 from backend.config import PROJECT_ROOT, settings
 from backend.database import OWNER_USER_ID, db, reset_current_user_id, set_current_user_id
-from backend.routers import analytics_router, auth_router, planning_router, providers_router, security_ops_router
+from backend.routers import agent_router, analytics_router, auth_router, planning_router, providers_router, security_ops_router
 from backend.services.crypto_vault import crypto_vault
 from backend.services.runtime_logger import runtime_log_manager
 from backend.services.scheduler import sop_scheduler
@@ -88,7 +88,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Clotho — AI SOP & Schedule Assistant",
+    title="Clotho — 把想法，织进每一天的日程",
     version="1.0.0",
     lifespan=lifespan,
 )
@@ -292,6 +292,7 @@ async def bind_user_db_context(request: Request, call_next):
 app.include_router(auth_router.router)
 app.include_router(providers_router.router)
 app.include_router(planning_router.router)
+app.include_router(agent_router.router)
 app.include_router(analytics_router.router)
 app.include_router(security_ops_router.router)
 app.include_router(security_ops_router.public_router)

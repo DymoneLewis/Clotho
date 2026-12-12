@@ -1,0 +1,775 @@
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from typing import Any, Dict, List, Optional
+
+from backend.database import db, new_id, utc_now_iso
+from backend.services.llm_router import extract_json_payload, llm_router
+from backend.services.sop_engine import (
+    current_period_key,
+    get_local_now,
+    next_period_key,
+    normalize_kr_weights,
+    sop_engine,
+)
+
+
+def _safe_json_loads(raw: Any, default: Any) -> Any:
+    if isinstance(raw, (dict, list)):
+        return raw
+    try:
+        val = json.loads(raw or "")
+        return val if val is not None else default
+    except Exception:
+        return default
+
+
+class AgentChatService:
+    """Conversational Agent Planning Service for low-cognitive-load OKR & Plan creation."""
+
+    def __init__(self, database=db, router=llm_router, engine=sop_engine) -> None:
+        self.db = database
+        self.llm = router
+        self.engine = engine
+
+    def _deserialize_session(self, row: Dict[str, Any], messages: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+        out = dict(row)
+        out["draft"] = _safe_json_loads(out.pop("draft_json", "{}"), {})
+        out["questions"] = _safe_json_loads(out.pop("questions_json", "[]"), [])
+        out["workload_check"] = _safe_json_loads(out.pop("workload_check_json", "{}"), {})
+        if messages is not None:
+            parsed_msgs = []
+            for m in messages:
+                md = dict(m)
+                md["payload"] = _safe_json_loads(md.pop("payload_json", "{}"), {})
+                parsed_msgs.append(md)
+            out["messages"] = parsed_msgs
+        return out
+
+    def list_sessions(self, module: Optional[str] = None, limit: int = 30) -> List[Dict[str, Any]]:
+        clauses = ["deleted_at = ''"]
+        params: List[Any] = []
+        if module in ("goals", "drafts"):
+            clauses.append("module = ?")
+            params.append(module)
+        where = "WHERE " + " AND ".join(clauses)
+        with self.db.session() as conn:
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    f"""
+                    SELECT s.*,
+                           (SELECT COUNT(*) FROM agent_messages m WHERE m.session_id = s.id) AS message_count
+                    FROM agent_sessions s
+                    {where}
+                    ORDER BY CASE WHEN s.status = 'active' THEN 0 ELSE 1 END, s.updated_at DESC
+                    LIMIT ?
+                    """,
+                    params + [limit],
+                ).fetchall()
+            ]
+        return [self._deserialize_session(r) for r in rows]
+
+    def get_session(self, session_id: str) -> Optional[Dict[str, Any]]:
+        with self.db.session() as conn:
+            row = conn.execute(
+                "SELECT * FROM agent_sessions WHERE id = ? AND deleted_at = ''",
+                (session_id,),
+            ).fetchone()
+            if not row:
+                return None
+            msgs = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM agent_messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
+                    (session_id,),
+                ).fetchall()
+            ]
+        return self._deserialize_session(dict(row), msgs)
+
+    def create_session(
+        self,
+        *,
+        module: str,
+        title: str = "",
+        level: str = "",
+        period_key: str = "",
+        source_goal_id: str = "",
+    ) -> Dict[str, Any]:
+        if module not in ("goals", "drafts"):
+            raise ValueError("module 必须为 goals 或 drafts。")
+        sid = new_id("ags")
+        now = utc_now_iso()
+        tz_name = self.db.get_setting("timezone", "Asia/Shanghai")
+        local_now = get_local_now(tz_name)
+        eff_level = level if level in ("year", "month", "week", "day") else ("month" if module == "goals" else "week")
+        eff_period = (period_key or "").strip() or (
+            current_period_key(eff_level, local_now) if module == "goals" else next_period_key(eff_level, local_now)
+        )
+        eff_title = (title or "").strip() or ("新目标对话" if module == "goals" else "新计划对话")
+
+        with self.db.session() as conn:
+            conn.execute(
+                """
+                INSERT INTO agent_sessions (
+                    id, module, title, level, period_key, status, stage,
+                    draft_json, questions_json, workload_check_json,
+                    adopted_entity_type, adopted_entity_id, source_goal_id,
+                    deleted_at, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, 'active', 'collecting', '{}', '[]', '{}', '', '', ?, '', ?, ?)
+                """,
+                (sid, module, eff_title, eff_level, eff_period, source_goal_id or "", now, now),
+            )
+        return self.get_session(sid)  # type: ignore[return-value]
+
+    def delete_session(self, session_id: str) -> bool:
+        now = utc_now_iso()
+        with self.db.session() as conn:
+            cur = conn.execute(
+                "UPDATE agent_sessions SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at = ''",
+                (now, now, session_id),
+            )
+            return cur.rowcount > 0
+
+    def _gather_recent_workload_stats(self) -> Dict[str, Any]:
+        tz_name = self.db.get_setting("timezone", "Asia/Shanghai")
+        local_now = get_local_now(tz_name)
+        end_d = local_now.date()
+        start_d = end_d - timedelta(days=6)
+        with self.db.session() as conn:
+            rows = conn.execute(
+                """
+                SELECT status, duration_minutes
+                FROM tasks
+                WHERE deleted_at = '' AND status != 'cancelled'
+                  AND scheduled_date >= ? AND scheduled_date <= ?
+                """,
+                (start_d.isoformat(), end_d.isoformat()),
+            ).fetchall()
+        total = len(rows)
+        done = sum(1 for r in rows if r["status"] in ("done", "deferred_done"))
+        done_mins = sum(int(r["duration_minutes"] or 0) for r in rows if r["status"] in ("done", "deferred_done"))
+        deferred = sum(1 for r in rows if r["status"] == "deferred")
+        comp_rate = round(done * 100.0 / total, 1) if total else 0.0
+        avg_daily_hours = round((done_mins / 60.0) / 7.0, 1) if done_mins else 0.0
+        return {
+            "window": f"{start_d.isoformat()} ~ {end_d.isoformat()}",
+            "total_tasks_7d": total,
+            "done_tasks_7d": done,
+            "deferred_tasks_7d": deferred,
+            "completion_rate_7d": comp_rate,
+            "avg_daily_focus_hours_7d": avg_daily_hours,
+            "work_start": self.db.get_setting("work_start", "09:30"),
+            "work_end": self.db.get_setting("work_end", "18:30"),
+        }
+
+    def _gather_agent_context(self, session: Dict[str, Any]) -> Dict[str, Any]:
+        tz_name = self.db.get_setting("timezone", "Asia/Shanghai")
+        local_now = get_local_now(tz_name)
+        cur_year = str(local_now.year)
+        with self.db.session() as conn:
+            active_goals = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT id, title, description, level, period_key, progress, tag FROM goals WHERE deleted_at = '' AND is_draft = 0 AND status = 'active' ORDER BY level ASC, period_key DESC LIMIT 20"
+                ).fetchall()
+            ]
+            for g in active_goals:
+                g["key_results"] = [
+                    dict(kr)
+                    for kr in conn.execute(
+                        "SELECT title, metric_name, criteria, tag, weight, progress FROM key_results WHERE goal_id = ? ORDER BY sort_order ASC",
+                        (g["id"],),
+                    ).fetchall()
+                ]
+            year_tags = [
+                r["name"]
+                for r in conn.execute(
+                    "SELECT name FROM goal_tags WHERE year_key = ? AND deleted_at = '' ORDER BY created_at ASC",
+                    (cur_year,),
+                ).fetchall()
+            ]
+            source_goal = None
+            if session.get("source_goal_id"):
+                sg = conn.execute("SELECT * FROM goals WHERE id = ? AND deleted_at = ''", (session["source_goal_id"],)).fetchone()
+                if sg:
+                    source_goal = dict(sg)
+                    source_goal["key_results"] = [
+                        dict(kr)
+                        for kr in conn.execute(
+                            "SELECT title, metric_name, criteria, tag, weight, progress FROM key_results WHERE goal_id = ? ORDER BY sort_order ASC",
+                            (sg["id"],),
+                        ).fetchall()
+                    ]
+        return {
+            "today": local_now.strftime("%Y-%m-%d"),
+            "current_year": cur_year,
+            "current_month": local_now.strftime("%Y-%m"),
+            "current_week": current_period_key("week", local_now),
+            "existing_year_tags": year_tags,
+            "remaining_annual_tag_slots": max(0, 12 - len(year_tags)),
+            "workload_stats_7d": self._gather_recent_workload_stats(),
+            "active_goals": active_goals,
+            "source_parent_goal": source_goal,
+        }
+
+    def _normalize_questions(self, raw_qs: Any) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        for idx, q in enumerate((raw_qs or [])[:4]):
+            if not isinstance(q, dict):
+                continue
+            q_text = str(q.get("question") or "").strip()
+            if not q_text:
+                continue
+            opts: List[Dict[str, str]] = []
+            for o in (q.get("options") or [])[:4]:
+                if isinstance(o, dict):
+                    lbl = str(o.get("label") or o.get("text") or "").strip()
+                    hint = str(o.get("pace_hint") or o.get("hint") or "").strip()
+                    if lbl:
+                        opts.append({"label": lbl, "pace_hint": hint})
+                else:
+                    lbl = str(o or "").strip()
+                    if lbl:
+                        opts.append({"label": lbl, "pace_hint": ""})
+            rec = str(q.get("recommended_option") or (opts[0]["label"] if opts else "")).strip()
+            out.append(
+                {
+                    "id": str(q.get("id") or f"q{idx + 1}"),
+                    "question": q_text,
+                    "hint": str(q.get("hint") or "").strip(),
+                    "recommended_option": rec,
+                    "placeholder": str(q.get("placeholder") or "也可以直接输入你自己的想法…").strip(),
+                    "options": opts,
+                }
+            )
+        return out
+
+    def _normalize_workload_check(self, raw_wc: Any, stats_7d: Dict[str, Any]) -> Dict[str, Any]:
+        if not isinstance(raw_wc, dict) or not (raw_wc.get("summary") or raw_wc.get("status")):
+            return {}
+        st = str(raw_wc.get("status") or "ok").strip().lower()
+        if st not in ("ok", "warning", "overload"):
+            st = "ok"
+        try:
+            est_h = round(float(raw_wc.get("estimated_weekly_hours", 0) or 0), 1)
+        except (TypeError, ValueError):
+            est_h = 0.0
+        return {
+            "status": st,
+            "estimated_weekly_hours": est_h,
+            "recent_completion_rate": stats_7d.get("completion_rate_7d", 0.0),
+            "summary": str(raw_wc.get("summary") or "").strip(),
+            "suggestion": str(raw_wc.get("suggestion") or "").strip(),
+        }
+
+    def _normalize_goal_draft(self, raw_draft: Dict[str, Any], default_level: str, default_period: str, existing_tags: List[str]) -> Dict[str, Any]:
+        lvl = str(raw_draft.get("level") or default_level or "month").strip().lower()
+        if lvl not in ("year", "month", "week"):
+            lvl = "month"
+        pk = str(raw_draft.get("period_key") or default_period).strip()
+        pool_set = set(existing_tags)
+        raw_krs = raw_draft.get("key_results") or []
+        cleaned: List[Dict[str, Any]] = []
+        for idx, kr in enumerate(raw_krs[:6]):
+            if not isinstance(kr, dict):
+                continue
+            kt = str(kr.get("title") or "").strip()
+            if not kt:
+                continue
+            try:
+                tv = float(kr.get("target_value", 100) or 100)
+                if tv <= 0:
+                    tv = 100.0
+            except (TypeError, ValueError):
+                tv = 100.0
+            raw_t = self.engine._clean_tag_name(kr.get("tag") or raw_draft.get("tag") or "")
+            if lvl != "year" and existing_tags:
+                final_t = raw_t if raw_t in pool_set else self.engine._match_existing_tag(raw_t, existing_tags)
+            else:
+                final_t = raw_t
+            cleaned.append(
+                {
+                    "title": kt,
+                    "tag": final_t,
+                    "metric_name": str(kr.get("metric_name") or "完成度").strip(),
+                    "criteria": str(kr.get("criteria") or "达到目标标准").strip(),
+                    "target_value": tv,
+                    "current_value": 0.0,
+                    "unit": str(kr.get("unit") or "%").strip()[:16] or "%",
+                    "weight": kr.get("weight", 0),
+                    "progress": 0,
+                    "sort_order": idx,
+                }
+            )
+        if not cleaned:
+            cleaned = [
+                {
+                    "title": str(raw_draft.get("title") or "达成核心阶段目标").strip(),
+                    "tag": existing_tags[0] if existing_tags else "",
+                    "metric_name": "达成度",
+                    "criteria": "按期完成核心交付",
+                    "target_value": 100.0,
+                    "current_value": 0.0,
+                    "unit": "%",
+                    "weight": 100,
+                    "progress": 0,
+                    "sort_order": 0,
+                }
+            ]
+        norm_krs = normalize_kr_weights(cleaned)
+        obj_tag_raw = self.engine._clean_tag_name(raw_draft.get("tag") or (norm_krs[0].get("tag") if norm_krs else ""))
+        obj_tag = (
+            obj_tag_raw
+            if (lvl == "year" or not existing_tags or obj_tag_raw in pool_set)
+            else self.engine._match_existing_tag(obj_tag_raw, existing_tags)
+        )
+        return {
+            "kind": "goal",
+            "level": lvl,
+            "period_key": pk,
+            "title": str(raw_draft.get("title") or raw_draft.get("objective_title") or "阶段核心目标").strip(),
+            "tag": obj_tag,
+            "description": str(raw_draft.get("description") or "").strip(),
+            "rationale": str(raw_draft.get("rationale") or "").strip(),
+            "key_results": norm_krs,
+        }
+
+    def _normalize_plan_draft(self, raw_draft: Dict[str, Any], default_level: str, default_period: str) -> Dict[str, Any]:
+        lvl = str(raw_draft.get("level") or default_level or "week").strip().lower()
+        if lvl not in ("day", "week", "month", "year"):
+            lvl = "week"
+        pk = str(raw_draft.get("period_key") or default_period).strip()
+        mode_variants = self.engine._ensure_three_mode_variants(
+            level=lvl,
+            period_key=pk,
+            parsed=raw_draft,
+            default_mode="normal",
+        )
+        active_var = mode_variants["normal"]
+        top_tasks = self.engine._normalize_draft_tasks(lvl, pk, self.engine._extract_raw_task_list(raw_draft)) or active_var["tasks"]
+        return {
+            "kind": "plan",
+            "level": lvl,
+            "period_key": pk,
+            "title": str(raw_draft.get("title") or f"{pk} 执行计划草案").strip(),
+            "summary": str(raw_draft.get("summary") or active_var["summary"]).strip(),
+            "markdown": str(raw_draft.get("markdown") or active_var["markdown"]).strip(),
+            "goals": raw_draft.get("goals") if isinstance(raw_draft.get("goals"), list) else active_var["goals"],
+            "tasks": top_tasks,
+            "default_pacing_mode": "normal",
+            "mode_variants": mode_variants,
+        }
+
+    async def send_message(
+        self,
+        session_id: str,
+        *,
+        content: str = "",
+        answers: Optional[List[Dict[str, Any]]] = None,
+        use_recommended: bool = False,
+        priority_keywords: Optional[List[str]] = None,
+        provider_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        session = self.get_session(session_id)
+        if not session:
+            raise KeyError("未找到该对话会话。")
+        if session["status"] == "archived":
+            raise ValueError("该对话已采纳并归档，禁止继续沟通。请开启新对话。")
+
+        answers_list = answers or []
+        kw_list = [str(k).strip() for k in (priority_keywords or []) if str(k).strip()]
+
+        # Assemble user display message cleanly
+        user_parts: List[str] = []
+        if use_recommended:
+            rec_lines = []
+            for q in (session.get("questions") or []):
+                if q.get("recommended_option"):
+                    rec_lines.append(f"- {q.get('question')} → 按 AI 推荐：{q.get('recommended_option')}")
+            user_parts.append("拿不准，按 AI 推荐的稳健方案继续：\n" + "\n".join(rec_lines) if rec_lines else "拿不准，请按你最推荐的稳健方案帮我定稿。")
+        elif answers_list:
+            ans_lines = [f"- {a.get('question', '选择')}：{a.get('answer', '')}" for a in answers_list if str(a.get("answer") or "").strip()]
+            if ans_lines:
+                user_parts.append("\n".join(ans_lines))
+        if kw_list:
+            user_parts.append("优先推进目标标签：" + " > ".join(f"{i + 1}.{k}" for i, k in enumerate(kw_list)))
+        if content and content.strip():
+            user_parts.append(content.strip())
+        user_text = "\n\n".join(user_parts).strip()
+        if not user_text:
+            raise ValueError("请输入你的想法或选择至少一个选项。")
+
+        now = utc_now_iso()
+        user_msg_id = new_id("agm")
+        with self.db.session() as conn:
+            conn.execute(
+                "INSERT INTO agent_messages (id, session_id, role, content, payload_json, created_at) VALUES (?, ?, 'user', ?, ?, ?)",
+                (user_msg_id, session_id, user_text, json.dumps({"answers": answers_list, "use_recommended": use_recommended, "priority_keywords": kw_list}, ensure_ascii=False), now),
+            )
+            # Auto-name untitled session on first user message
+            if session["title"] in ("新目标对话", "新计划对话", "") and len(session.get("messages") or []) == 0:
+                first_line = user_text.splitlines()[0].lstrip("-*# ").strip()
+                auto_title = first_line[:22] + ("…" if len(first_line) > 22 else "")
+                conn.execute("UPDATE agent_sessions SET title = ?, updated_at = ? WHERE id = ?", (auto_title, now, session_id))
+
+        ctx = self._gather_agent_context(session)
+        history_msgs = [
+            {"role": m["role"], "content": m["content"][:1200]}
+            for m in (session.get("messages") or [])[-10:]
+            if m["role"] in ("user", "assistant")
+        ]
+        has_draft = bool(session.get("draft") and (session["draft"].get("title") or session["draft"].get("key_results") or session["draft"].get("tasks")))
+        module = session["module"]
+        module_cn = "OKR 目标制定" if module == "goals" else "执行计划拟定"
+
+        if module == "goals":
+            draft_schema = f"""  "draft": {{
+    "level": "year 或 month 或 week（默认 {session['level'] or 'month'}）",
+    "period_key": "{session['period_key']}",
+    "title": "清晰有力的 Objective 标题（20字以内）",
+    "tag": "2-6字抽象领域标签（年目标可新增、上限12；月/周目标优先复用已有标签池）",
+    "description": "目标背景与边界说明",
+    "rationale": "拆解与权重分配说明",
+    "key_results": [
+      {{
+        "title": "可验收关键结果标题",
+        "tag": "抽象领域标签（如：画画 / 身体健康 / 职业发展）",
+        "metric_name": "量化指标",
+        "criteria": "明确验收标准",
+        "target_value": 100,
+        "unit": "%",
+        "weight": 50
+      }}
+    ]
+  }}"""
+        else:
+            draft_schema = f"""  "draft": {{
+    "level": "day 或 week 或 month 或 year（默认 {session['level'] or 'week'}）",
+    "period_key": "{session['period_key']}",
+    "title": "计划草案标题",
+    "summary": "2句话核心推进策略",
+    "markdown": "清晰的 Markdown 计划书",
+    "goals": [],
+    "tasks": [
+      {{"title": "具体可执行任务（必填，严禁留空）", "description": "交付要点", "priority": "P0", "scheduled_date": "{ctx['today']}", "due_date": "{ctx['today']}", "start_time": "", "end_time": "", "duration_minutes": 60}}
+    ],
+    "mode_variants": {{
+      "hardcore": {{
+        "intensity": "高强度 · 全速冲刺",
+        "goal_progress_forecast": ["标签A：预计本周期推进 +30%", "标签B：预计本周期推进 +20%"],
+        "estimated_completion_time": "按硬核节奏达成阶段目标所需时长",
+        "summary": "硬核节奏说明",
+        "markdown": "硬核计划正文",
+        "tasks": [{{"title": "硬核具体任务（必填）", "priority": "P0", "scheduled_date": "{ctx['today']}", "start_time": "", "end_time": "", "duration_minutes": 90}}]
+      }},
+      "normal": {{
+        "intensity": "稳健均衡 · 可持续推进",
+        "goal_progress_forecast": ["标签A：预计本周期推进 +18%"],
+        "estimated_completion_time": "按普通节奏达成阶段目标所需时长",
+        "summary": "普通节奏说明",
+        "markdown": "普通计划正文",
+        "tasks": [{{"title": "普通具体任务（必填）", "priority": "P0", "scheduled_date": "{ctx['today']}", "start_time": "", "end_time": "", "duration_minutes": 60}}]
+      }},
+      "relaxed": {{
+        "intensity": "轻量保底 · 低压不放弃",
+        "goal_progress_forecast": ["标签A：预计本周期推进 +10%"],
+        "estimated_completion_time": "按休闲节奏达成阶段目标所需时长",
+        "summary": "休闲节奏说明",
+        "markdown": "休闲计划正文",
+        "tasks": [{{"title": "休闲保底任务（必填）", "priority": "P0", "scheduled_date": "{ctx['today']}", "start_time": "", "end_time": "", "duration_minutes": 45}}]
+      }}
+    }}
+  }}"""
+
+        system_prompt = f"""{self.engine._get_persona()}
+
+你是 Clotho（把想法，织进每一天的日程）的对话式规划助手，当前所在模块：【{module_cn}】。
+你的核心使命是帮助总结梳理能力较弱的用户，用**最低的思考成本**把模糊想法转化为量化、可执行、不焦虑的{module_cn}。
+
+严格执行以下三步意图状态机：
+1. **意图识别（必须先判断相关性）**：
+   - 如果用户输入与「{module_cn} / 目标梳理 / 时间规划 / 精力取舍 / 调整当前草案」完全无关（例如闲聊天气、写诗、讲笑话、问编程语法、八卦等），必须返回 `"intent": "off_topic"`，并用温和清晰的中文回复说明「这里专注于{module_cn}，请告诉我你近期想推进的目标或计划想法」。此时 `questions` 为 `[]`，`draft` 为 `null`。
+2. **细化判断与现实负载体检（当与主题相关但信息尚不够细致，且尚未生成草案时）**：
+   - 如果用户的描述过于宽泛、缺少时间/重点取舍，或者明显贪多超过其近 7 天真实承载力（见 `workload_stats_7d`），返回 `"intent": "needs_clarification"`。
+   - 提出 **2–3 道极简、直观的可交互开放性选择题（`questions`）**，每道题提供 3 个有区分度的选项，**每个选项附带简短的节奏代价提示 `pace_hint`**（如 `稳健 · 约 30 分钟/天`），并指定 `recommended_option` 以便拿不定主意的用户一键按推荐继续。
+   - 若用户目标偏多或负荷偏高，同时输出 `workload_check` 提醒每周预计耗时与做减法建议。
+3. **产出草案与迭代修订**：
+   - 如果用户已经给出足够细节、或刚回答了选择题、或点击了「按 AI 推荐继续」，返回 `"intent": "ready_with_draft"` 并输出完整量化 `draft`（同时给出 `workload_check`）。
+   - 如果当前会话已有草案（`has_existing_draft=true`）且用户提出了修改意见，返回 `"intent": "revise_draft"` 并输出修订后的完整 `draft`！
+   - 严禁在回复、标题、选项中使用任何 emoji。
+
+请严格输出合法 JSON：
+{{
+  "intent": "off_topic | needs_clarification | ready_with_draft | revise_draft",
+  "reply": "给用户的简洁自然语言回复（2-4句话，说人话、有温度、不啰嗦）",
+  "workload_check": {{
+    "status": "ok | warning | overload",
+    "estimated_weekly_hours": 10.5,
+    "summary": "结合你近 7 天真实完成率与专注时长的现实负载评估（1-2句话）",
+    "suggestion": "若负荷偏高给出具体做减法建议，否则给出节奏肯定"
+  }},
+  "questions": [
+    {{
+      "id": "q1",
+      "question": "清晰具体的决策问题",
+      "hint": "简短说明不同选择的取舍",
+      "recommended_option": "最推荐的稳健选项 label",
+      "placeholder": "也可以直接输入你自己的想法…",
+      "options": [
+        {{"label": "选项A文案", "pace_hint": "冲刺 · 约 1.5h/天"}},
+        {{"label": "选项B文案", "pace_hint": "稳健 · 约 45m/天"}},
+        {{"label": "选项C文案", "pace_hint": "保底 · 约 20m/天"}}
+      ]
+    }}
+  ],
+{draft_schema}
+}}"""
+
+        user_payload = {
+            "module": module,
+            "session_level": session["level"],
+            "session_period_key": session["period_key"],
+            "has_existing_draft": has_draft,
+            "current_draft": session.get("draft") if has_draft else None,
+            "conversation_history": history_msgs,
+            "latest_user_message": user_text,
+            "workspace_context": ctx,
+        }
+
+        llm_res = await self.llm.chat(
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False, indent=2)},
+            ],
+            role="planning",
+            temperature=0.35,
+            expect_json=True,
+            provider_id=provider_id,
+            timeout=100.0,
+            max_retries=2,
+            allow_fallback=self.engine._allow_model_fallback(),
+        )
+
+        parsed = extract_json_payload(llm_res.content)
+        intent = str(parsed.get("intent") or "needs_clarification").strip().lower()
+        if intent not in ("off_topic", "needs_clarification", "ready_with_draft", "revise_draft"):
+            intent = "ready_with_draft" if isinstance(parsed.get("draft"), dict) and parsed.get("draft") else "needs_clarification"
+
+        reply_text = str(parsed.get("reply") or "").strip()
+        if intent == "off_topic" and not reply_text:
+            reply_text = f"这个话题和{module_cn}无关哦。请告诉我你近期想推进的目标、时间约束或想法，我来帮你梳理落地。"
+
+        questions = [] if intent == "off_topic" else self._normalize_questions(parsed.get("questions"))
+        workload_check = {} if intent == "off_topic" else self._normalize_workload_check(parsed.get("workload_check"), ctx["workload_stats_7d"])
+
+        next_draft = session.get("draft") or {}
+        next_stage = session.get("stage") or "collecting"
+        next_level = session.get("level") or ("month" if module == "goals" else "week")
+        next_period = session.get("period_key") or ""
+        next_title = session.get("title") or ""
+
+        raw_draft = parsed.get("draft")
+        if intent in ("ready_with_draft", "revise_draft") and isinstance(raw_draft, dict) and raw_draft:
+            if module == "goals":
+                next_draft = self._normalize_goal_draft(raw_draft, next_level, next_period, ctx["existing_year_tags"])
+            else:
+                next_draft = self._normalize_plan_draft(raw_draft, next_level, next_period)
+            next_level = next_draft.get("level") or next_level
+            next_period = next_draft.get("period_key") or next_period
+            if next_draft.get("title"):
+                next_title = next_draft["title"][:36]
+            next_stage = "draft_ready"
+            questions = []  # Draft ready; user can chat revisions or adopt
+        elif intent == "needs_clarification":
+            next_stage = "clarifying"
+        elif intent == "off_topic":
+            # Preserve existing stage/draft untouched
+            pass
+
+        asst_payload = {
+            "intent": intent,
+            "questions": questions,
+            "workload_check": workload_check,
+            "draft": next_draft if intent in ("ready_with_draft", "revise_draft") else None,
+            "model_used": llm_res.model_used,
+        }
+        asst_now = utc_now_iso()
+        with self.db.session() as conn:
+            conn.execute(
+                "INSERT INTO agent_messages (id, session_id, role, content, payload_json, created_at) VALUES (?, ?, 'assistant', ?, ?, ?)",
+                (new_id("agm"), session_id, reply_text or "已为你整理好下一步建议。", json.dumps(asst_payload, ensure_ascii=False), asst_now),
+            )
+            conn.execute(
+                """
+                UPDATE agent_sessions
+                SET title = ?, level = ?, period_key = ?, stage = ?,
+                    draft_json = ?, questions_json = ?, workload_check_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    next_title or session["title"],
+                    next_level,
+                    next_period,
+                    next_stage,
+                    json.dumps(next_draft, ensure_ascii=False),
+                    json.dumps(questions, ensure_ascii=False),
+                    json.dumps(workload_check, ensure_ascii=False),
+                    asst_now,
+                    session_id,
+                ),
+            )
+
+        updated_session = self.get_session(session_id)
+        return {
+            "ok": True,
+            "intent": intent,
+            "session": updated_session,
+            "model_used": llm_res.model_used,
+        }
+
+    def adopt_session(self, session_id: str, *, selected_mode: str = "normal") -> Dict[str, Any]:
+        session = self.get_session(session_id)
+        if not session:
+            raise KeyError("未找到该对话会话。")
+        if session["status"] == "archived":
+            raise ValueError("该对话已采纳并归档。")
+
+        draft = session.get("draft") or {}
+        if not draft:
+            raise ValueError("当前对话尚未生成可采纳的目标或计划草案，请先继续对话完善。")
+
+        now = utc_now_iso()
+        module = session["module"]
+        adopted_entity_type = ""
+        adopted_entity_id = ""
+        result_meta: Dict[str, Any] = {}
+
+        if module == "goals":
+            gid = new_id("gol")
+            lvl = draft.get("level") if draft.get("level") in ("year", "month", "week") else "month"
+            pk = str(draft.get("period_key") or session.get("period_key") or "").strip()
+            yk = self.engine._year_key_from_period(pk)
+            krs = draft.get("key_results") or []
+            parent_id = session.get("source_goal_id") or None
+            with self.db.session() as conn:
+                if lvl == "year":
+                    self.engine.register_annual_tags(conn, yk, [draft.get("tag", "")] + [k.get("tag", "") for k in krs])
+                pool = self.engine._list_year_tag_names_conn(conn, yk)
+                g_tag = self.engine._enforce_tag_pool(draft.get("tag", ""), pool, allow_empty=True)
+                conn.execute(
+                    """
+                    INSERT INTO goals (id, title, description, tag, level, period_key, parent_id, status, progress, is_draft, ai_rationale, deleted_at, notion_page_id, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 0, 0, ?, '', '', ?, ?)
+                    """,
+                    (gid, str(draft.get("title") or session["title"]).strip(), str(draft.get("description") or ""), g_tag, lvl, pk, parent_id, str(draft.get("rationale") or ""), now, now),
+                )
+                for idx, kr in enumerate(krs):
+                    kr_tag = self.engine._enforce_tag_pool(kr.get("tag", "") or g_tag, pool, allow_empty=True)
+                    conn.execute(
+                        """
+                        INSERT INTO key_results (id, goal_id, title, metric_name, criteria, tag, target_value, current_value, unit, weight, progress, sort_order, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?)
+                        """,
+                        (
+                            new_id("kr"),
+                            gid,
+                            str(kr.get("title") or "").strip(),
+                            str(kr.get("metric_name") or "").strip(),
+                            str(kr.get("criteria") or "").strip(),
+                            kr_tag,
+                            float(kr.get("target_value", 100) or 100),
+                            str(kr.get("unit") or "%").strip() or "%",
+                            int(kr.get("weight", 0) or 0),
+                            idx,
+                            now,
+                            now,
+                        ),
+                    )
+            adopted_entity_type = "goal"
+            adopted_entity_id = gid
+            result_meta = {"goal_id": gid, "level": lvl, "period_key": pk, "kr_count": len(krs)}
+            sys_msg = f"已采纳并正式发布 OKR《{draft.get('title') or session['title']}》（含 {len(krs)} 条 KR）。当前对话已归档锁定。"
+        else:
+            lvl = draft.get("level") if draft.get("level") in ("day", "week", "month", "year") else "week"
+            pk = str(draft.get("period_key") or session.get("period_key") or "").strip()
+            norm_mode = selected_mode if selected_mode in ("hardcore", "normal", "relaxed") else "normal"
+            variants = draft.get("mode_variants") if isinstance(draft.get("mode_variants"), dict) else {}
+            if not variants:
+                variants = self.engine._ensure_three_mode_variants(level=lvl, period_key=pk, parsed=draft, default_mode=norm_mode)
+            chosen_var = variants.get(norm_mode) or variants.get("normal") or {}
+            draft_id = new_id("drf")
+            ver_id = new_id("ver")
+            structured = {
+                "goals": chosen_var.get("goals") or draft.get("goals") or [],
+                "tasks": chosen_var.get("tasks") or draft.get("tasks") or [],
+                "summary": chosen_var.get("summary") or draft.get("summary") or "",
+                "pacing_mode": norm_mode,
+                "default_pacing_mode": norm_mode,
+                "selected_mode": norm_mode,
+                "mode_variants": variants,
+            }
+            with self.db.session() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO plan_drafts (id, title, level, period_key, status, current_version, gen_status, gen_progress, deleted_at, notion_page_id, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, 'draft', 1, 'done', 100, '', '', ?, ?)
+                    """,
+                    (draft_id, str(draft.get("title") or session["title"]).strip(), lvl, pk, now, now),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO draft_versions (id, draft_id, version, summary, diff_notes, markdown_content, structured_json, model_used, created_at)
+                    VALUES (?, ?, 1, ?, '由对话模式生成并采纳', ?, ?, 'agent-chat', ?)
+                    """,
+                    (
+                        ver_id,
+                        draft_id,
+                        structured["summary"],
+                        chosen_var.get("markdown") or draft.get("markdown") or "",
+                        json.dumps(structured, ensure_ascii=False),
+                        now,
+                    ),
+                )
+            approved = self.engine.approve_plan_draft(draft_id, selected_mode=norm_mode)
+            adopted_entity_type = "draft"
+            adopted_entity_id = draft_id
+            mode_cn = {"hardcore": "硬核模式", "normal": "普通模式", "relaxed": "休闲模式"}.get(norm_mode, norm_mode)
+            result_meta = {
+                "draft_id": draft_id,
+                "selected_mode": norm_mode,
+                "created_tasks_count": len(approved.get("created_tasks") or []),
+                "created_goals_count": len(approved.get("created_goals") or []),
+            }
+            sys_msg = (
+                f"已采纳「{mode_cn}」计划方案并写入工作区"
+                f"（新增 {result_meta['created_tasks_count']} 项日程/交付物）。当前对话已归档锁定。"
+            )
+
+        with self.db.session() as conn:
+            conn.execute(
+                "INSERT INTO agent_messages (id, session_id, role, content, payload_json, created_at) VALUES (?, ?, 'system', ?, ?, ?)",
+                (new_id("agm"), session_id, sys_msg, json.dumps({"adopted": result_meta}, ensure_ascii=False), now),
+            )
+            conn.execute(
+                """
+                UPDATE agent_sessions
+                SET status = 'archived', stage = 'archived', questions_json = '[]',
+                    adopted_entity_type = ?, adopted_entity_id = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (adopted_entity_type, adopted_entity_id, now, session_id),
+            )
+
+        return {
+            "ok": True,
+            "adopted_entity_type": adopted_entity_type,
+            "adopted_entity_id": adopted_entity_id,
+            **result_meta,
+            "session": self.get_session(session_id),
+        }
+
+
+agent_chat_service = AgentChatService()

@@ -294,6 +294,34 @@ CREATE TABLE IF NOT EXISTS review_jobs (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS agent_sessions (
+    id TEXT PRIMARY KEY,
+    module TEXT NOT NULL CHECK(module IN ('goals', 'drafts')),
+    title TEXT NOT NULL DEFAULT '',
+    level TEXT NOT NULL DEFAULT '',
+    period_key TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'archived')),
+    stage TEXT NOT NULL DEFAULT 'collecting',
+    draft_json TEXT NOT NULL DEFAULT '{}',
+    questions_json TEXT NOT NULL DEFAULT '[]',
+    workload_check_json TEXT NOT NULL DEFAULT '{}',
+    adopted_entity_type TEXT NOT NULL DEFAULT '',
+    adopted_entity_id TEXT NOT NULL DEFAULT '',
+    source_goal_id TEXT NOT NULL DEFAULT '',
+    deleted_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_messages (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK(role IN ('user', 'assistant', 'system')),
+    content TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_goals_level_period ON goals(level, period_key);
 CREATE INDEX IF NOT EXISTS idx_kr_goal ON key_results(goal_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_date_status ON tasks(scheduled_date, status);
@@ -302,6 +330,8 @@ CREATE INDEX IF NOT EXISTS idx_reviews_level_period ON reviews(level, period_key
 CREATE INDEX IF NOT EXISTS idx_reschedule_jobs_date ON reschedule_jobs(target_date, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_reschedule_events_date ON reschedule_events(target_date, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_review_jobs_created ON review_jobs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_sessions_mod ON agent_sessions(module, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_messages_sess ON agent_messages(session_id, created_at ASC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username);
 """
 

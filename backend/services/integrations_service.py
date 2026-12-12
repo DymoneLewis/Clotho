@@ -202,7 +202,7 @@ class IntegrationsService:
         lines: List[str] = [
             "BEGIN:VCALENDAR",
             "VERSION:2.0",
-            "PRODID:-//Clotho//Personal SOP Workspace//CN",
+            "PRODID:-//Clotho//Weave Your Ideas Into Every Day//CN",
             "CALSCALE:GREGORIAN",
             "METHOD:PUBLISH",
             f"X-WR-CALNAME:{_ics_escape(cfg['calendar_name'])}",

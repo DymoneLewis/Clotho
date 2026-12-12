@@ -1,6 +1,6 @@
-# Clotho — Mac & iPhone 互通 · 可替换模型 · Notion 留痕 AI SOP 助手
+# Clotho — 把想法，织进每一天的日程。（Weave your ideas into every day.）
 
-一款专为个人效率打造的跨平台 AI SOP 目标与日程助手，完整覆盖：
+一款专为个人效率打造的跨平台 AI 目标与日程编织工作区，支持 **传统工作台模式** 与 **低认知负担对话（Agent）模式** 一键切换，完整覆盖：
 1. **Mac + iPhone 双端互通**（响应式 PWA：Mac 可直接添加到程序坞成为独立桌面应用，iPhone 可通过 Safari 添加到主屏幕全屏使用）。
 2. **可自由替换内置 AI 模型**：支持在界面热切换 **OpenAI / Anthropic Claude / Google Gemini / DeepSeek / OpenRouter / 任意 OpenAI 兼容中转站或本地 Ollama**，还支持按「规划复盘」和「动态重排」分场景指定不同模型。
 3. **Notion 留痕 + Notion Calendar 日程联动**：一键在 Notion 自动初始化 4 张关联数据库（`SOP Goals` / `SOP Tasks & Schedule` / `SOP Plan Drafts` / `SOP Reviews`），带时段的任务直接同步到 Notion Calendar 显示和提醒。

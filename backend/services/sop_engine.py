@@ -4089,6 +4089,11 @@ class SOPEngine:
 请严格输出一个合法 JSON 对象：
 {{
   "markdown": "精炼客观的中文 Markdown 复盘报告，严格包含以下 5 个紧凑小节：\\n## 一、核心数据\\n（1 张 Markdown 表格：指标 | 数值，含任务总数、已完成、总完成率、P0 达成率、专注时长、中断数、顺延数、动态重排次数、紧急插队数）\\n## 二、已完成事项与进展\\n（按优先级列出客观完成的事实清单，结合 `progress_note` 写出关键产出，每条 ≤ 1 句，不加评价）\\n## 三、未完成、顺延与动态重排记录\\n（1. Markdown 表格：任务 | 状态 | 优先级 | 进展与归因，整合 `interrupted_items` 与 `deferred_items`；2. 客观汇总 `reschedule_analytics` 中的本周期动态重排次数、主要触发类别、紧急插队/拆分续做情况与受影响日程；若均无则写「无」）\\n## 四、OKR 进度评估\\n（Markdown 表格：关键结果 | 权重 | 原进度 | 新进度 | 客观依据，明确引用相关日程的 `progress_note` 事实）\\n## 五、下周期可执行调整\\n（结合动态重排高频诱因与未闭环项，仅列 2–3 条具体动作，每条 ≤ 28 字）",
+  "brief_30s": {{
+    "best_win": "本周期做得最好的 1 件事（客观事实，≤ 36 字）",
+    "main_blocker": "拖慢节奏的 1 个主要原因（客观事实，≤ 36 字；无则写无明显阻滞）",
+    "next_tiny_action": "下周期只需改动的 1 个具体小动作（≤ 36 字）"
+  }},
   "kr_updates": [
     {{
       "kr_id": "原 KR 的 id（必须来自输入的 key_results）",
@@ -4184,13 +4189,45 @@ class SOPEngine:
         # Parse structured JSON if returned; gracefully fall back to raw markdown
         kr_updates_raw: List[Dict[str, Any]] = []
         goal_updates_raw: List[Dict[str, Any]] = []
+        brief_30s_raw: Dict[str, Any] = {}
         try:
             parsed = extract_json_payload(llm_res.content)
             report_md = str(parsed.get("markdown") or llm_res.content).strip()
             kr_updates_raw = parsed.get("kr_updates") or []
             goal_updates_raw = parsed.get("goal_updates") or []
+            if isinstance(parsed.get("brief_30s"), dict):
+                brief_30s_raw = parsed["brief_30s"]
         except ValueError:
             report_md = llm_res.content.strip()
+
+        # Build guaranteed 30-second brief fallback for Agent mode
+        best_win = str(brief_30s_raw.get("best_win") or "").strip()
+        if not best_win:
+            if metrics["completed_tasks"] > 0:
+                best_win = f"完成 {metrics['completed_tasks']}/{metrics['total_tasks']} 项任务（完成率 {metrics['completion_rate']}%），P0 达成率 {metrics['p0_rate']}%"
+            else:
+                best_win = "已开始记录周期任务，建议先从每天 1 件核心 P0 建立完成节拍"
+        main_blocker = str(brief_30s_raw.get("main_blocker") or "").strip()
+        if not main_blocker:
+            defer_reasons = metrics.get("defer_reasons") or {}
+            if defer_reasons:
+                top_reason = max(defer_reasons.items(), key=lambda kv: kv[1])
+                main_blocker = f"主要顺延诱因：{top_reason[0]}（{top_reason[1]} 次）"
+            elif metrics["deferred_tasks"] > 0:
+                main_blocker = f"本周期有 {metrics['deferred_tasks']} 项日程顺延，单日负载偏紧"
+            else:
+                main_blocker = "本周期整体节奏平稳，无明显集中卡点"
+        next_tiny_action = str(brief_30s_raw.get("next_tiny_action") or "").strip()
+        if not next_tiny_action:
+            if metrics["completion_rate"] < 65:
+                next_tiny_action = "下周期把每日核心任务控制在 2–3 件，预留 20% 机动缓冲"
+            else:
+                next_tiny_action = "保持当前节奏，优先把最难的 P0 排在上午精力高峰段"
+        brief_30s = {
+            "best_win": best_win,
+            "main_blocker": main_blocker,
+            "next_tiny_action": next_tiny_action,
+        }
 
         # Write back KR & Objective progress into SQLite
         now_iso = utc_now_iso()
@@ -4286,6 +4323,7 @@ class SOPEngine:
                 report_md += "\n".join(wb_lines)
 
             compact_metrics["okr_writebacks"] = okr_writebacks
+            compact_metrics["brief_30s"] = brief_30s
             title = f"{resolved_period} {level_cn}复盘总结"
             rid = new_id("rev")
             conn.execute(
@@ -4313,6 +4351,7 @@ class SOPEngine:
         result_dict = dict(row)
         result_dict["okr_writebacks"] = okr_writebacks
         result_dict["updated_goal_ids"] = updated_goal_ids
+        result_dict["brief_30s"] = brief_30s
         return result_dict
 
     def _set_review_job_state(
