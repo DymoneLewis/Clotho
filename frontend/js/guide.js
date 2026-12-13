@@ -44,8 +44,8 @@ window.ClothoGuide = function initClothoGuide(ctx) {
     }, 360);
   }
 
-  function openClothoGuideModal({ isFirstLogin = false } = {}) {
-    const chapters = [
+  function buildGuideChapters() {
+    return [
       {
         id: "models",
         shortLabel: "配置模型",
@@ -280,17 +280,158 @@ window.ClothoGuide = function initClothoGuide(ctx) {
           {
             title: "② 全系统「废弃箱」防误删（默认保留 14 天）+ 加密热备份",
             list: [
-              "日程、OKR 目标、计划草案、周期复盘与目标标签的删除操作均为「废弃」软删除，默认在「设置 → 废弃箱」保留 14 天（支持自定义 1–90 天），期间随时可一键还原，超期自动清理。",
+              "日程、OKR 目标、计划草案、周期复盘与目标标签的删除操作均为「废弃」软删除，默认在「废弃箱」保留 14 天（支持自定义 1–90 天），期间随时可一键还原，超期自动清理。",
               "每个账号拥有独立 SQLite 数据库，支持自定义密文加密、每日定时热备份，以及一键导出 Notion / Obsidian 兼容 ZIP 包。",
             ],
           },
         ],
       },
     ];
+  }
 
+  function mountGuideInteractive(root, chapters, { isModal = false, initialIdx = 0 } = {}) {
+    if (!root) return;
+    let activeIdx = Math.max(0, Math.min(chapters.length - 1, initialIdx));
+
+    const renderStep = (idx) => {
+      activeIdx = Math.max(0, Math.min(chapters.length - 1, idx));
+      const ch = chapters[activeIdx];
+      const doneSet = new Set(getCompletedGuideSteps());
+      const doneCount = chapters.filter((c) => doneSet.has(c.id)).length;
+
+      const progPill = root.querySelector("#guide-progress-pill");
+      if (progPill) {
+        progPill.textContent =
+          doneCount >= chapters.length
+            ? `已全部完成 ${doneCount} / ${chapters.length} 步`
+            : `引导进度：已完成 ${doneCount} / ${chapters.length} 步`;
+      }
+
+      const stepper = root.querySelector("#guide-stepper");
+      if (stepper) {
+        stepper.innerHTML = chapters
+          .map((item, i) => {
+            const isDone = doneSet.has(item.id);
+            const isActive = i === activeIdx;
+            return `
+              <button type="button" class="guide-step-node ${isActive ? "is-active" : ""} ${isDone ? "is-done" : ""}" data-step-idx="${i}" role="tab" aria-selected="${isActive}">
+                <span class="guide-step-circle">${isDone ? "✓" : i + 1}</span>
+                <span class="guide-step-label">${escapeHtml(item.shortLabel)}</span>
+              </button>
+            `;
+          })
+          .join("");
+        stepper.querySelectorAll("[data-step-idx]").forEach((btn) => {
+          btn.onclick = () => renderStep(Number(btn.dataset.stepIdx));
+        });
+      }
+
+      const animStage = root.querySelector("#guide-anim-stage");
+      if (animStage) {
+        animStage.innerHTML = `
+          <div class="guide-anim-caption">${escapeHtml(ch.animCaption)}</div>
+          ${ch.animHtml}
+        `;
+      }
+
+      const panel = root.querySelector("#guide-chapter-panel");
+      if (panel) {
+        const isStepDone = doneSet.has(ch.id);
+        panel.innerHTML = `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px">
+            <strong style="font-size:16px;color:var(--text-strong)">${escapeHtml(ch.title)}</strong>
+            ${isStepDone ? `<span class="badge badge-done">✓ 已跟随执行</span>` : `<span class="badge badge-draft">待体验</span>`}
+          </div>
+          ${ch.cards
+            .map(
+              (card) => `
+            <div class="guide-card">
+              <div class="guide-card-title">${escapeHtml(card.title)}</div>
+              ${card.desc ? `<p class="guide-card-desc">${escapeHtml(card.desc)}</p>` : ""}
+              ${
+                card.list
+                  ? `<ul class="guide-card-list">${card.list.map((li) => `<li>${escapeHtml(li)}</li>`).join("")}</ul>`
+                  : ""
+              }
+            </div>`
+            )
+            .join("")}
+        `;
+        panel.scrollTop = 0;
+      }
+
+      const prevBtn = root.querySelector("#btn-guide-prev");
+      const nextBtn = root.querySelector("#btn-guide-next");
+      if (prevBtn) {
+        prevBtn.disabled = activeIdx === 0;
+        prevBtn.onclick = () => renderStep(activeIdx - 1);
+      }
+      if (nextBtn) {
+        nextBtn.disabled = activeIdx === chapters.length - 1;
+        nextBtn.onclick = () => renderStep(activeIdx + 1);
+      }
+
+      const ctaBtn = root.querySelector("#btn-guide-cta");
+      if (ctaBtn) {
+        const isStepDone = doneSet.has(ch.id);
+        ctaBtn.textContent = isStepDone ? `${ch.ctaLabel}（再次前往）` : ch.ctaLabel;
+        ctaBtn.onclick = () => {
+          markGuideStepDone(ch.id);
+          if (isModal) closeModal();
+          if (window.ClothoUI && window.ClothoUI.toast) {
+            window.ClothoUI.toast(`✓ 已记录完成指南第 ${activeIdx + 1} 步「${ch.shortLabel}」`, "success");
+          }
+          ch.ctaAction();
+        };
+      }
+    };
+
+    renderStep(activeIdx);
+  }
+
+  function renderGuideView() {
+    const chapters = buildGuideChapters();
     const completedInit = new Set(getCompletedGuideSteps());
     const firstUndone = chapters.find((c) => !completedInit.has(c.id));
-    let activeIdx = firstUndone ? chapters.indexOf(firstUndone) : 0;
+    const initialIdx = firstUndone ? chapters.indexOf(firstUndone) : 0;
+
+    const container = document.getElementById("view-container");
+    if (!container) return;
+    container.innerHTML = `
+      <div class="notion-page-header">
+        <div class="notion-page-title-row">
+          <div>
+            <h1 class="page-title">Clotho 使用指南</h1>
+            <p class="page-sub">把想法，织进每一天的日程 · 按下面 5 步快速打通 AI 模型、OKR 计划、动态排程、周期复盘与生态安全全流程</p>
+          </div>
+          <span class="guide-progress-pill" id="guide-progress-pill">引导进度：已完成 0 / ${chapters.length} 步</span>
+        </div>
+      </div>
+      <div class="glass-panel guide-page-panel" id="guide-page-root">
+        <div class="guide-stepper" id="guide-stepper" role="tablist"></div>
+        <div class="guide-body-grid is-full-page">
+          <div class="guide-anim-stage" id="guide-anim-stage"></div>
+          <div class="guide-chapter-panel is-full-page" id="guide-chapter-panel"></div>
+        </div>
+        <div class="guide-footer-bar">
+          <div class="form-row">
+            <button type="button" class="btn btn-sm" id="btn-guide-prev">← 上一步</button>
+            <button type="button" class="btn btn-sm" id="btn-guide-next">下一步 →</button>
+          </div>
+          <div class="form-row">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-guide-cta"></button>
+          </div>
+        </div>
+      </div>
+    `;
+    mountGuideInteractive(container, chapters, { isModal: false, initialIdx });
+  }
+
+  function openClothoGuideModal({ isFirstLogin = false } = {}) {
+    const chapters = buildGuideChapters();
+    const completedInit = new Set(getCompletedGuideSteps());
+    const firstUndone = chapters.find((c) => !completedInit.has(c.id));
+    const initialIdx = firstUndone ? chapters.indexOf(firstUndone) : 0;
 
     openModal(`
       <div class="card-header">
@@ -317,107 +458,16 @@ window.ClothoGuide = function initClothoGuide(ctx) {
       </div>
     `, { closeOnBackdrop: true, xl: true });
 
-    const renderStep = (idx) => {
-      activeIdx = Math.max(0, Math.min(chapters.length - 1, idx));
-      const ch = chapters[activeIdx];
-      const doneSet = new Set(getCompletedGuideSteps());
-      const doneCount = chapters.filter((c) => doneSet.has(c.id)).length;
-
-      const progPill = document.getElementById("guide-progress-pill");
-      if (progPill) {
-        progPill.textContent =
-          doneCount >= chapters.length
-            ? `已全部完成 ${doneCount} / ${chapters.length} 步`
-            : `引导进度：已完成 ${doneCount} / ${chapters.length} 步`;
-      }
-
-      const stepper = document.getElementById("guide-stepper");
-      if (stepper) {
-        stepper.innerHTML = chapters
-          .map((item, i) => {
-            const isDone = doneSet.has(item.id);
-            const isActive = i === activeIdx;
-            return `
-              <button type="button" class="guide-step-node ${isActive ? "is-active" : ""} ${isDone ? "is-done" : ""}" data-step-idx="${i}" role="tab" aria-selected="${isActive}">
-                <span class="guide-step-circle">${isDone ? "✓" : i + 1}</span>
-                <span class="guide-step-label">${escapeHtml(item.shortLabel)}</span>
-              </button>
-            `;
-          })
-          .join("");
-        stepper.querySelectorAll("[data-step-idx]").forEach((btn) => {
-          btn.onclick = () => renderStep(Number(btn.dataset.stepIdx));
-        });
-      }
-
-      const animStage = document.getElementById("guide-anim-stage");
-      if (animStage) {
-        animStage.innerHTML = `
-          <div class="guide-anim-caption">${escapeHtml(ch.animCaption)}</div>
-          ${ch.animHtml}
-        `;
-      }
-
-      const panel = document.getElementById("guide-chapter-panel");
-      if (panel) {
-        const isStepDone = doneSet.has(ch.id);
-        panel.innerHTML = `
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:2px">
-            <strong style="font-size:15px;color:var(--text-strong)">${escapeHtml(ch.title)}</strong>
-            ${isStepDone ? `<span class="badge badge-done">✓ 已跟随执行</span>` : `<span class="badge badge-draft">待体验</span>`}
-          </div>
-          ${ch.cards
-            .map(
-              (card) => `
-            <div class="guide-card">
-              <div class="guide-card-title">${escapeHtml(card.title)}</div>
-              ${card.desc ? `<p class="guide-card-desc">${escapeHtml(card.desc)}</p>` : ""}
-              ${
-                card.list
-                  ? `<ul class="guide-card-list">${card.list.map((li) => `<li>${escapeHtml(li)}</li>`).join("")}</ul>`
-                  : ""
-              }
-            </div>`
-            )
-            .join("")}
-        `;
-        panel.scrollTop = 0;
-      }
-
-      const prevBtn = document.getElementById("btn-guide-prev");
-      const nextBtn = document.getElementById("btn-guide-next");
-      if (prevBtn) {
-        prevBtn.disabled = activeIdx === 0;
-        prevBtn.onclick = () => renderStep(activeIdx - 1);
-      }
-      if (nextBtn) {
-        nextBtn.disabled = activeIdx === chapters.length - 1;
-        nextBtn.onclick = () => renderStep(activeIdx + 1);
-      }
-
-      const ctaBtn = document.getElementById("btn-guide-cta");
-      if (ctaBtn) {
-        const isStepDone = doneSet.has(ch.id);
-        ctaBtn.textContent = isStepDone ? `${ch.ctaLabel}（再次前往）` : ch.ctaLabel;
-        ctaBtn.onclick = () => {
-          markGuideStepDone(ch.id);
-          closeModal();
-          toast(`✓ 已记录完成指南第 ${activeIdx + 1} 步「${ch.shortLabel}」`, "success");
-          ch.ctaAction();
-        };
-      }
-    };
-
-    renderStep(activeIdx);
+    const dialog = document.getElementById("modal-dialog");
+    mountGuideInteractive(dialog, chapters, { isModal: true, initialIdx });
     const gClose = document.getElementById("btn-guide-close");
     if (gClose) gClose.onclick = closeModal;
   }
 
-
-
   return {
     maybeShowFirstLoginGuide,
     openClothoGuideModal,
+    renderGuideView,
     markGuideStepDone,
   };
 };

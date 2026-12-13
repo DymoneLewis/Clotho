@@ -411,6 +411,54 @@
   color: var(--text-muted);
 }
 .agent-workload-metrics strong { color: var(--text-strong); }
+.agent-rc-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+  margin: 4px 0 2px;
+}
+.agent-rc-kpi-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.agent-rc-kpi-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.agent-rc-kpi-val {
+  font-size: 20px;
+  font-weight: 750;
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.agent-rc-kpi-unit {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+.agent-rc-kpi-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--border-secondary);
+  overflow: hidden;
+  margin-top: 2px;
+}
+.agent-rc-kpi-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--text-strong);
+}
 .agent-workload-summary {
   font-size: 12.5px;
   color: var(--text);
@@ -1584,10 +1632,13 @@ html.is-macos-desktop .topbar {
   }
   .topbar-mode-switch {
     height: 36px;
-    padding: 2px;
+    padding: 3px;
+    border-radius: 12px;
   }
   .mode-seg-btn {
-    padding: 4px 8px;
+    height: 28px;
+    padding: 0 9px;
+    border-radius: 8px;
     font-size: var(--text-xs);
   }
   .model-switcher-module {

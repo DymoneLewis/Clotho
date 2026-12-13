@@ -1150,6 +1150,27 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
     const pane = document.getElementById("review-detail-pane");
     if (!pane) return;
 
+    // Prevent status / short-label columns in review markdown tables from wrapping onto 2 lines
+    pane.querySelectorAll(".md-table").forEach((tbl) => {
+      const headers = Array.from(tbl.querySelectorAll("thead th, tr:first-child th"));
+      const nowrapIndices = new Set();
+      headers.forEach((th, idx) => {
+        const txt = String(th.textContent || "").trim();
+        if (/状态|现状|结果|优先级|类型|阶段|日期|时间/.test(txt)) {
+          nowrapIndices.add(idx);
+          th.classList.add("col-status-nowrap");
+        }
+      });
+      if (nowrapIndices.size) {
+        tbl.querySelectorAll("tbody tr").forEach((tr) => {
+          const cells = tr.children;
+          nowrapIndices.forEach((idx) => {
+            if (cells[idx]) cells[idx].classList.add("col-status-nowrap");
+          });
+        });
+      }
+    });
+
     const handoffBtn = document.getElementById("btn-review-handoff-plan");
     if (handoffBtn && activeRev) {
       handoffBtn.onclick = () => {

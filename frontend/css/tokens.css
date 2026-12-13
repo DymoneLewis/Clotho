@@ -386,6 +386,9 @@ html[data-liquid-glass="off"] .topbar-mode-switch,
 html[data-liquid-glass="off"] .topbar-scroll-backdrop,
 html[data-liquid-glass="off"] .glass-panel,
 html[data-liquid-glass="off"] .card,
+html[data-liquid-glass="off"] .left-quick-dock,
+html[data-liquid-glass="off"] .liquid-quick-btn,
+html[data-liquid-glass="off"] .modal-dialog,
 html[data-liquid-glass="off"] .agent-resume-strip,
 html[data-liquid-glass="off"] .agent-sessions-rail,
 html[data-liquid-glass="off"] .agent-chat-stage,
@@ -401,6 +404,35 @@ html[data-theme="dark"][data-liquid-glass="off"] {
   --glass-bg-strong: #222224;
   --glass-bg-subtle: #2a2a2c;
   --glass-border: rgba(255, 255, 255, 0.13);
+}
+/* Snow Theme + Liquid Glass OFF: unified crisp frost surfaces harmonized with snow canvas */
+html[data-bg-effect="snow"][data-liquid-glass="off"] {
+  --bg: #edf4fc;
+  --sidebar-bg: #f6faff;
+  --surface: #f9fcff;
+  --surface-subtle: #e5effa;
+  --callout-bg: #e7f0fa;
+  --glass-bg: #f9fcff;
+  --glass-bg-strong: #f6faff;
+  --glass-bg-subtle: #e8f1fb;
+  --glass-border: rgba(44, 78, 126, 0.16);
+  --glass-shadow: 0 2px 10px rgba(24, 52, 92, 0.06);
+  --glass-shadow-hover: 0 6px 18px rgba(24, 52, 92, 0.10);
+  --glass-shadow-float: 0 12px 28px rgba(24, 52, 92, 0.15);
+}
+html[data-theme="dark"][data-bg-effect="snow"][data-liquid-glass="off"] {
+  --bg: #121822;
+  --sidebar-bg: #192231;
+  --surface: #1b2536;
+  --surface-subtle: #222e42;
+  --callout-bg: #1f2a3d;
+  --glass-bg: #1b2536;
+  --glass-bg-strong: #1f2a3d;
+  --glass-bg-subtle: #233046;
+  --glass-border: rgba(176, 208, 248, 0.18);
+  --glass-shadow: 0 4px 16px rgba(4, 10, 22, 0.36);
+  --glass-shadow-hover: 0 8px 24px rgba(4, 10, 22, 0.46);
+  --glass-shadow-float: 0 14px 36px rgba(4, 10, 22, 0.56);
 }
 
 

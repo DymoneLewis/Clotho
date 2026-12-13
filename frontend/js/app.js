@@ -25,6 +25,7 @@
     renderForecastUlHtml,
     renderStructuredPointsHtml,
     renderThreeModeTabsHtml,
+    groupDraftTasksByGranularity,
     buildWeekOptions,
     buildMonthOptions,
     buildYearOptions,
@@ -670,7 +671,7 @@
     openNotificationsModal,
     syncExistingWebPushSubscriptionSilently,
   } = window.ClothoSettingsUI(_appCtx);
-  const { maybeShowFirstLoginGuide, openClothoGuideModal } = window.ClothoGuide(_appCtx);
+  const { maybeShowFirstLoginGuide, openClothoGuideModal, renderGuideView } = window.ClothoGuide(_appCtx);
 
   function renderAvatarInnerHtml(profile, sizePx = 26) {
     const p = profile || {};
@@ -2289,6 +2290,7 @@
       else if (viewName === "dashboard") await renderDashboardView(navCtx);
       else if (viewName === "reviews") await renderReviewsView(navCtx);
       else if (viewName === "trash") await renderTrashView(navCtx);
+      else if (viewName === "guide") await renderGuideView(navCtx);
       else if (viewName === "settings") await renderSettingsView(navCtx);
     } catch (err) {
       if ((err && err.name === "AbortError") || isNavStale(navCtx, viewName)) return;
@@ -3722,9 +3724,11 @@
           </div>
         </div>`
       : "";
-    const progressActionBtn = needsProgress
-      ? `<button type="button" class="task-icon-btn ${!hasProgress ? "is-highlight" : ""} btn-progress-note-action" title="${hasProgress ? "编辑日程进展" : "补录日程进展"}" aria-label="${hasProgress ? "编辑日程进展" : "补录日程进展"}">${TASK_ICONS.progress}</button>`
-      : "";
+    const isCompletedStatus = t.status === "done" || t.status === "deferred_done";
+    const progressActionBtn =
+      needsProgress && !isCompletedStatus
+        ? `<button type="button" class="task-icon-btn ${!hasProgress ? "is-highlight" : ""} btn-progress-note-action" title="${hasProgress ? "编辑日程进展" : "补录日程进展"}" aria-label="${hasProgress ? "编辑日程进展" : "补录日程进展"}">${TASK_ICONS.progress}</button>`
+        : "";
     const statusOpts = ["todo", "in_progress", "interrupted", "deferred", "deferred_done", "done"]
       .map((s) => `<option value="${s}" ${t.status === s ? "selected" : ""}>${TASK_STATUS_CN[s]}</option>`)
       .join("");
@@ -3743,7 +3747,6 @@
       : "";
     return `
       <div class="task-item ${rowStateCls} ${isCompact ? "is-compact-col" : ""} ${isLoose ? "is-loose-task" : ""}" data-task-id="${t.id}">
-        <select class="task-status-select status-${t.status}" title="切换日程状态（完成 / 延期完成 / 被打断 / 延期时需记录进展）" aria-label="日程状态">${statusOpts}</select>
         <button type="button" class="task-time task-time-btn btn-edit-task-time" title="点击手动修改时间与提醒">
           <span>${escapeHtml(timeLabel)}</span>
           <span class="time-edit-hint">✎</span>
@@ -3770,6 +3773,7 @@
         </div>
         <div class="task-actions">
           ${goalTagPill}
+          <select class="task-status-select status-${t.status}" title="切换日程状态（完成 / 延期完成 / 被打断 / 延期时需记录进展）" aria-label="日程状态">${statusOpts}</select>
           ${progressActionBtn}
           ${t.status === "deferred" ? `<button type="button" class="task-icon-btn btn-undefer-task" title="取消顺延，恢复为待办日程" aria-label="取消顺延">${TASK_ICONS.undefer}</button>` : ""}
           <button type="button" class="task-icon-btn btn-edit-task" title="编辑日程" aria-label="编辑日程">${TASK_ICONS.edit}</button>
@@ -4096,6 +4100,92 @@
     };
   }
 
+  const RECURRENCE_BTN_OPTIONS = [
+    { value: "", label: "不重复" },
+    { value: "daily", label: "每天" },
+    { value: "weekdays", label: "工作日" },
+    { value: "weekends", label: "每周末" },
+    { value: "weekly", label: "每周" },
+  ];
+
+  function buildThirdPartySyncItems(task = null) {
+    const s = state.appSettings || {};
+    const nc = s.notion_config || state.notionConfig || {};
+    const oc = s.obsidian_config || {};
+    const ac = s.apple_calendar_config || {};
+
+    const notionReady = Boolean(nc.enabled && nc.has_token && (nc.tasks_db_id || nc.parent_page_id));
+    const obsidianReady = Boolean(oc.enabled && (oc.vault_path || oc.vault_name));
+    const appleReady = Boolean(
+      ac.enabled &&
+        (ac.mode === "ics_feed" || ac.mode === "both" || (ac.caldav_username && ac.has_caldav_password))
+    );
+
+    const needTip =
+      (window.ClothoI18n && window.ClothoI18n.t("task.syncNeedConfig")) ||
+      "未配置：请先前往「系统设置 → 生态联动」完成连接配置";
+    const okBadge = (window.ClothoI18n && window.ClothoI18n.t("common.configured")) || "已配置";
+    const offBadge = (window.ClothoI18n && window.ClothoI18n.t("common.unconfigured")) || "未配置";
+
+    return [
+      {
+        value: "notion",
+        label: "Notion",
+        checked: notionReady && (nc.auto_sync !== false || Boolean(task && task.notion_page_id)),
+        disabled: !notionReady,
+        badge: notionReady ? okBadge : offBadge,
+        hint: notionReady ? "保存后同步更新至 Notion 日程库" : needTip,
+      },
+      {
+        value: "obsidian",
+        label: "Obsidian",
+        checked: obsidianReady && Boolean(oc.auto_sync),
+        disabled: !obsidianReady,
+        badge: obsidianReady ? okBadge : offBadge,
+        hint: obsidianReady ? "保存后同步写入 Obsidian 每日笔记" : needTip,
+      },
+      {
+        value: "apple_calendar",
+        label: "苹果日历",
+        checked: appleReady,
+        disabled: !appleReady,
+        badge: appleReady ? okBadge : offBadge,
+        hint: appleReady ? "保存后立即同步更新苹果日历订阅源" : needTip,
+      },
+    ];
+  }
+
+  function showTaskSyncResultToast(prefixText, res) {
+    const sr = (res && res.sync_results) || {};
+    const appNames = { notion: "Notion", obsidian: "Obsidian", apple_calendar: "苹果日历" };
+    const syncedLabels = [];
+    const warnLabels = [];
+    Object.entries(sr).forEach(([k, info]) => {
+      const nm = appNames[k] || k;
+      if (info && info.synced) {
+        syncedLabels.push(nm);
+        if (k === "obsidian" && info.mode === "uri" && info.uri && /^obsidian:\/\//i.test(info.uri)) {
+          try {
+            window.location.href = info.uri;
+          } catch {}
+        }
+      } else if (info && info.warning) {
+        warnLabels.push(`${nm}：${info.warning}`);
+      }
+    });
+    if (warnLabels.length) {
+      toast(`${prefixText}，部分同步提示：${warnLabels.join("；")}`, "error");
+    } else if (syncedLabels.length) {
+      toast(`${prefixText}，并同步至 ${syncedLabels.join("、")}`, "success");
+    } else if (res && res.notion_warning) {
+      toast(`${prefixText}，但 Notion 同步失败：${res.notion_warning}`, "error");
+    } else if (res && res.notion_synced) {
+      toast(`${prefixText}并同步至 Notion`, "success");
+    } else {
+      toast(prefixText, "success");
+    }
+  }
+
   function openEditTaskModal(task) {
     const goalOptions = [`<option value="">不关联目标</option>`]
       .concat(
@@ -4110,54 +4200,7 @@
     const initStart = task.start_time || "09:30";
     const initEnd = task.end_time || window.NotionPickers.addMinutesHM(initStart, initDur);
 
-    const buildThirdPartySyncItems = () => {
-      const s = state.appSettings || {};
-      const nc = s.notion_config || state.notionConfig || {};
-      const oc = s.obsidian_config || {};
-      const ac = s.apple_calendar_config || {};
-
-      const notionReady = Boolean(nc.enabled && nc.has_token && (nc.tasks_db_id || nc.parent_page_id));
-      const obsidianReady = Boolean(oc.enabled && (oc.vault_path || oc.vault_name));
-      const appleReady = Boolean(
-        ac.enabled &&
-          (ac.mode === "ics_feed" || ac.mode === "both" || (ac.caldav_username && ac.has_caldav_password))
-      );
-
-      const needTip =
-        (window.ClothoI18n && window.ClothoI18n.t("task.syncNeedConfig")) ||
-        "未配置：请先前往「系统设置 → 生态联动」完成连接配置";
-      const okBadge = (window.ClothoI18n && window.ClothoI18n.t("common.configured")) || "已配置";
-      const offBadge = (window.ClothoI18n && window.ClothoI18n.t("common.unconfigured")) || "未配置";
-
-      return [
-        {
-          value: "notion",
-          label: "Notion",
-          checked: notionReady && (nc.auto_sync !== false || Boolean(task.notion_page_id)),
-          disabled: !notionReady,
-          badge: notionReady ? okBadge : offBadge,
-          hint: notionReady ? "保存后同步更新至 Notion 日程库" : needTip,
-        },
-        {
-          value: "obsidian",
-          label: "Obsidian",
-          checked: obsidianReady && Boolean(oc.auto_sync),
-          disabled: !obsidianReady,
-          badge: obsidianReady ? okBadge : offBadge,
-          hint: obsidianReady ? "保存后同步写入 Obsidian 每日笔记" : needTip,
-        },
-        {
-          value: "apple_calendar",
-          label: "苹果日历",
-          checked: appleReady,
-          disabled: !appleReady,
-          badge: appleReady ? okBadge : offBadge,
-          hint: appleReady ? "保存后立即同步更新苹果日历订阅源" : needTip,
-        },
-      ];
-    };
-
-    const syncItems = buildThirdPartySyncItems();
+    const syncItems = buildThirdPartySyncItems(task);
     const statusSelectHtml = window.ClothoComponents
       ? window.ClothoComponents.renderSelect({
           id: "et-status",
@@ -4199,19 +4242,23 @@
         })
       : `<select id="et-allday" class="select"><option value="timed">精确时段</option><option value="loose">松散时段</option><option value="allday">全天待办</option></select>`;
 
-    const recurSelectHtml = window.ClothoComponents
-      ? window.ClothoComponents.renderSelect({
-          id: "et-recur",
+    const recurButtonsHtml = window.ClothoComponents
+      ? window.ClothoComponents.renderButtonGroup({
+          id: "et-recur-group",
           value: task.recurrence_rule || "",
-          options: [
-            { value: "", label: "不重复（单次日程）" },
-            { value: "daily", label: "每天定点重复" },
-            { value: "weekdays", label: "工作日重复（周一至周五）" },
-            { value: "weekends", label: "每周末重复" },
-            { value: "weekly", label: "每周同一天重复" },
-          ],
+          ariaLabel: "重复周期",
+          options: RECURRENCE_BTN_OPTIONS,
         })
-      : `<select id="et-recur" class="select"><option value="">不重复</option><option value="daily">每天</option></select>`;
+      : "";
+
+    const lockSwitchHtml = window.ClothoComponents
+      ? window.ClothoComponents.renderSwitch({
+          id: "et-locked",
+          label: "锁定该时间块",
+          hint: "AI 动态重排时不移动，适合固定会议或课表",
+          checked: Boolean(task.is_locked),
+        })
+      : `<label><input type="checkbox" id="et-locked" ${task.is_locked ? "checked" : ""} /> 锁定该时间块</label>`;
 
     const goalSelectHtml = window.ClothoComponents
       ? window.ClothoComponents.renderSelect({
@@ -4325,15 +4372,13 @@
         </div>
       </div>
 
-      <div class="form-row">
-        <div class="form-group" style="flex:1;min-width:180px">
-          <label class="field-label">重复周期 ${renderInfoTip("设为周期性日程后，系统会在对应日期自动定点生成该日程")}</label>
-          ${recurSelectHtml}
-        </div>
-        <div class="form-group" id="et-recur-end-wrap" style="flex:1;min-width:160px;${task.recurrence_rule ? "" : "display:none"}">
-          <label class="field-label">重复截止日期（留空持续生效）</label>
-          <input id="et-recur-end" type="date" class="input" value="${escapeHtml(task.recurrence_end_date || "")}" />
-        </div>
+      <div class="form-group">
+        <label class="field-label">重复周期 ${renderInfoTip("设为周期性日程后，系统会在对应日期自动定点生成该日程")}</label>
+        ${recurButtonsHtml}
+      </div>
+      <div class="form-group" id="et-recur-end-wrap" style="${task.recurrence_rule ? "" : "display:none"}">
+        <label class="field-label">重复截止日期（留空持续生效）</label>
+        <input id="et-recur-end" type="date" class="input" value="${escapeHtml(task.recurrence_end_date || "")}" />
       </div>
       ${
         task.recurrence_series_id
@@ -4350,9 +4395,7 @@
 
       <div id="et-reminder-slot"></div>
 
-      <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-muted);margin-bottom:12px;cursor:pointer">
-        <input type="checkbox" id="et-locked" ${task.is_locked ? "checked" : ""} /> 锁定该时间块（AI 动态重排时不移动）
-      </label>
+      ${lockSwitchHtml}
 
       <div class="form-group" style="margin-bottom:16px">
         <label class="field-label" style="display:inline-flex;align-items:center;gap:5px">
@@ -4371,8 +4414,12 @@
     const modeSel = document.getElementById("et-allday");
     const timeBlock = document.getElementById("et-time-block");
     const looseBlock = document.getElementById("et-loose-block");
-    const recurSel = document.getElementById("et-recur");
     const recurEndWrap = document.getElementById("et-recur-end-wrap");
+    const etRecurWidget = window.ClothoComponents
+      ? window.ClothoComponents.bindButtonGroup("et-recur-group", (val) => {
+          if (recurEndWrap) recurEndWrap.style.display = val ? "" : "none";
+        })
+      : null;
     const saveBtn = document.getElementById("et-save");
     const subItemsEditor = mountSubItemsEditor("et-subitems-slot", task.sub_items || []);
     const syncTargetsWidget = window.ClothoComponents
@@ -4418,11 +4465,6 @@
       if (looseBlock) looseBlock.style.display = m === "loose" ? "" : "none";
       if (remWidget) remWidget.refreshPreview();
     };
-    if (recurSel && recurEndWrap) {
-      recurSel.onchange = () => {
-        recurEndWrap.style.display = recurSel.value ? "" : "none";
-      };
-    }
     document.querySelectorAll(".et-loose-preset").forEach((btn) => {
       btn.onclick = () => {
         document.querySelectorAll(".et-loose-preset").forEach((b) => b.classList.toggle("active", b === btn));
@@ -4511,7 +4553,7 @@
           duration_minutes: newDur,
           is_locked: document.getElementById("et-locked").checked,
           goal_id: document.getElementById("et-goal").value || null,
-          recurrence_rule: recurSel ? recurSel.value : "",
+          recurrence_rule: etRecurWidget ? etRecurWidget.getValue() : "",
           recurrence_end_date: document.getElementById("et-recur-end")?.value || "",
           apply_to_series: Boolean(document.getElementById("et-apply-series")?.checked),
           schedule_mode: isLooseMode ? "loose" : "exact",
@@ -4528,32 +4570,7 @@
         });
         closeModal();
         const movedNote = newDate !== state.selectedDate ? `（已移至 ${newDate}）` : "";
-        const sr = (res && res.sync_results) || {};
-        const appNames = { notion: "Notion", obsidian: "Obsidian", apple_calendar: "苹果日历" };
-        const syncedLabels = [];
-        const warnLabels = [];
-        Object.entries(sr).forEach(([k, info]) => {
-          const nm = appNames[k] || k;
-          if (info && info.synced) {
-            syncedLabels.push(nm);
-            if (k === "obsidian" && info.mode === "uri" && info.uri && /^obsidian:\/\//i.test(info.uri)) {
-              try {
-                window.location.href = info.uri;
-              } catch {
-                // ignore
-              }
-            }
-          } else if (info && info.warning) {
-            warnLabels.push(`${nm}：${info.warning}`);
-          }
-        });
-        if (warnLabels.length) {
-          toast(`日程已保存${movedNote}，部分同步提示：${warnLabels.join("；")}`, "error");
-        } else if (syncedLabels.length) {
-          toast(`日程已保存${movedNote}，并同步至 ${syncedLabels.join("、")}`, "success");
-        } else {
-          toast(`日程已保存${movedNote}`, "success");
-        }
+        showTaskSyncResultToast(`日程已保存${movedNote}`, res);
         renderTodayView();
       } catch (err) {
         toast(err.message, "error");
@@ -4588,22 +4605,46 @@
           ],
         })
       : `<select id="t-sched-mode" class="select"><option value="exact">精确时段</option><option value="loose">松散时段</option><option value="allday">全天待办</option></select>`;
-    const recurSelectHtml = window.ClothoComponents
-      ? window.ClothoComponents.renderSelect({
-          id: "t-recur",
+    const recurButtonsHtml = window.ClothoComponents
+      ? window.ClothoComponents.renderButtonGroup({
+          id: "t-recur-group",
           value: "",
-          options: [
-            { value: "", label: "不重复（单次日程）" },
-            { value: "daily", label: "每天定点重复" },
-            { value: "weekdays", label: "工作日重复（周一至周五）" },
-            { value: "weekends", label: "每周末重复" },
-            { value: "weekly", label: "每周同一天重复" },
-          ],
+          ariaLabel: "重复周期",
+          options: RECURRENCE_BTN_OPTIONS,
         })
-      : `<select id="t-recur" class="select"><option value="">不重复</option><option value="daily">每天</option></select>`;
+      : "";
+    const createLockSwitchHtml = window.ClothoComponents
+      ? window.ClothoComponents.renderSwitch({
+          id: "t-locked",
+          label: "锁定该时间块",
+          hint: "AI 动态重排时不移动，适合固定会议或课表",
+          checked: false,
+        })
+      : `<label><input type="checkbox" id="t-locked" /> 锁定该时间块</label>`;
+    const createSyncHtml = window.ClothoComponents
+      ? window.ClothoComponents.renderChipMultiSelect({
+          id: "t-sync-targets",
+          items: buildThirdPartySyncItems(null),
+        })
+      : "";
 
     openModal(`
       <div class="card-header"><h2 class="card-title">新建日程任务</h2>${CLOSE_ICON_BTN}</div>
+
+      <div class="task-ai-nl-box">
+        <div class="task-ai-nl-head">
+          <span class="task-ai-nl-title">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8l1.3 3.7 3.7 1.3-3.7 1.3L8 11.8 6.7 8.1 3 6.8l3.7-1.3L8 1.8Z"/><path d="M12.5 10.8l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5-1.5-.6 1.5-.6.6-1.5Z"/></svg>
+            AI 一句话智能填表
+          </span>
+          <span class="task-ai-nl-status" id="t-ai-nl-status">输入自然语言，自动识别标题、时段、重复与优先级</span>
+        </div>
+        <div class="task-ai-nl-row">
+          <textarea id="t-ai-nl-input" class="textarea" rows="2" placeholder="例如：明天下午 2 点到 4 点开季度产品评审会，P0 高优，锁定时段，每周重复"></textarea>
+          <button type="button" class="btn btn-primary btn-sm" id="t-ai-nl-btn" style="flex-shrink:0;height:36px">AI 填充</button>
+        </div>
+      </div>
+
       <div class="form-group"><label class="field-label">任务标题</label><input id="t-title" class="input" placeholder="例如：完成季度核心方案评审 / 下午创作与运动时段" /></div>
       <div class="form-row">
         <div class="form-group"><label class="field-label">优先级</label>
@@ -4641,23 +4682,26 @@
         </div>
       </div>
 
-      <div class="form-row">
-        <div class="form-group" style="flex:1;min-width:180px">
-          <label class="field-label">重复周期 ${renderInfoTip("设置后每天或每周定点自动出现在日程清单中")}</label>
-          ${recurSelectHtml}
-        </div>
-        <div class="form-group" id="t-recur-end-wrap" style="flex:1;min-width:160px;display:none">
-          <label class="field-label">重复截止日期（留空持续生效）</label>
-          <input id="t-recur-end" type="date" class="input" />
-        </div>
+      <div class="form-group">
+        <label class="field-label">重复周期 ${renderInfoTip("设置后每天或每周定点自动出现在日程清单中")}</label>
+        ${recurButtonsHtml}
+      </div>
+      <div class="form-group" id="t-recur-end-wrap" style="display:none">
+        <label class="field-label">重复截止日期（留空持续生效）</label>
+        <input id="t-recur-end" type="date" class="input" />
       </div>
 
       <div class="form-group"><label class="field-label">关联目标</label>${goalSelectHtml}</div>
       <div class="form-group"><label class="field-label">日程描述</label><textarea id="t-desc" class="textarea" placeholder="可选：填写执行要点、会议议程或交付标准"></textarea></div>
       <div id="t-reminder-slot"></div>
-      <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-muted);margin-bottom:16px">
-        <input type="checkbox" id="t-locked" /> 锁定该时间块（动态重排时不可移动，适合固定会议）
-      </label>
+      ${createLockSwitchHtml}
+      <div class="form-group" style="margin-bottom:16px">
+        <label class="field-label" style="display:inline-flex;align-items:center;gap:5px">
+          <span>保存后同步到第三方应用</span>
+          ${renderInfoTip("可点选已配置的第三方应用；灰色选项表示尚未在「系统设置 → 生态联动」中完成配置")}
+        </label>
+        ${createSyncHtml}
+      </div>
       <div class="form-row" style="justify-content:flex-end">
         <button class="btn btn-primary" id="t-save">保存</button>
       </div>
@@ -4667,12 +4711,19 @@
     const modeSel = document.getElementById("t-sched-mode");
     const timeBlock = document.getElementById("t-time-block");
     const looseBlock = document.getElementById("t-loose-block");
-    const recurSel = document.getElementById("t-recur");
     const recurEndWrap = document.getElementById("t-recur-end-wrap");
-    const createSubEditor = mountSubItemsEditor("t-subitems-slot", []);
+    const createRecurWidget = window.ClothoComponents
+      ? window.ClothoComponents.bindButtonGroup("t-recur-group", (val) => {
+          if (recurEndWrap) recurEndWrap.style.display = val ? "" : "none";
+        })
+      : null;
+    const createSyncWidget = window.ClothoComponents
+      ? window.ClothoComponents.bindChipMultiSelect("t-sync-targets")
+      : null;
+    let createSubEditor = mountSubItemsEditor("t-subitems-slot", []);
 
     let createRemWidget = null;
-    (window.ClothoComponents || window.NotionPickers).mountDatePicker("t-date-slot", {
+    const createDatePicker = (window.ClothoComponents || window.NotionPickers).mountDatePicker("t-date-slot", {
       id: "t-date",
       value: state.selectedDate,
       onChange: () => createRemWidget && createRemWidget.refreshPreview(),
@@ -4701,31 +4752,121 @@
       getStartTime: () => (modeSel && modeSel.value !== "allday" && startPicker ? startPicker.getValue() : ""),
     });
 
+    const applyModeUi = (m) => {
+      if (modeSel) modeSel.value = m;
+      if (timeBlock) timeBlock.style.display = m !== "allday" ? "" : "none";
+      if (looseBlock) looseBlock.style.display = m === "loose" ? "" : "none";
+      if (m === "loose" && startPicker && endPicker) {
+        const curDiff = window.NotionPickers.diffMinutesHM(startPicker.getValue(), endPicker.getValue());
+        if (curDiff <= 90) {
+          startPicker.setValue("14:00", true);
+          endPicker.setValue("18:00", true);
+          if (durInput) durInput.value = "240";
+          const sl = document.getElementById("t-slot-label");
+          if (sl && !sl.value) sl.value = "下午";
+          document.querySelectorAll(".t-loose-preset").forEach((b) => b.classList.toggle("active", b.dataset.slotLabel === "下午"));
+        }
+      }
+      if (createRemWidget) createRemWidget.refreshPreview();
+    };
+
     if (modeSel) {
-      modeSel.onchange = () => {
-        const m = modeSel.value;
-        if (timeBlock) timeBlock.style.display = m !== "allday" ? "" : "none";
-        if (looseBlock) looseBlock.style.display = m === "loose" ? "" : "none";
-        if (m === "loose" && startPicker && endPicker) {
-          // Default to Afternoon 14:00-18:00 if currently short
-          const curDiff = window.NotionPickers.diffMinutesHM(startPicker.getValue(), endPicker.getValue());
-          if (curDiff <= 90) {
-            startPicker.setValue("14:00", true);
-            endPicker.setValue("18:00", true);
-            if (durInput) durInput.value = "240";
-            const sl = document.getElementById("t-slot-label");
-            if (sl && !sl.value) sl.value = "下午";
-            document.querySelectorAll(".t-loose-preset").forEach((b) => b.classList.toggle("active", b.dataset.slotLabel === "下午"));
+      modeSel.onchange = () => applyModeUi(modeSel.value);
+    }
+
+    // AI Natural-Language Auto-Fill handler
+    const aiBtn = document.getElementById("t-ai-nl-btn");
+    const aiInput = document.getElementById("t-ai-nl-input");
+    const aiStatus = document.getElementById("t-ai-nl-status");
+    const runAiAutoFill = async () => {
+      const nlText = (aiInput && aiInput.value || "").trim();
+      if (!nlText) {
+        toast("请先输入一段日程描述", "error");
+        if (aiInput) aiInput.focus();
+        return;
+      }
+      if (aiBtn) {
+        aiBtn.disabled = true;
+        aiBtn.textContent = "解析中…";
+      }
+      if (aiStatus) {
+        aiStatus.classList.remove("is-ok");
+        aiStatus.textContent = "正在分析语义并填充表单…";
+      }
+      try {
+        const res = await request("/api/tasks/parse-natural", {
+          method: "POST",
+          body: JSON.stringify({
+            text: nlText,
+            reference_date: document.getElementById("t-date")?.value || state.selectedDate,
+          }),
+        });
+        const p = (res && res.parsed) || {};
+        if (p.title) {
+          const tEl = document.getElementById("t-title");
+          if (tEl) tEl.value = p.title;
+        }
+        if (p.priority) {
+          const pEl = document.getElementById("t-prio");
+          if (pEl) pEl.value = p.priority;
+        }
+        if (p.scheduled_date && createDatePicker && typeof createDatePicker.setValue === "function") {
+          createDatePicker.setValue(p.scheduled_date, true);
+        }
+        const nextMode = p.schedule_mode === "loose" ? "loose" : (!p.start_time && p.schedule_mode === "allday" ? "allday" : "exact");
+        applyModeUi(nextMode);
+        if (p.start_time && startPicker) startPicker.setValue(p.start_time, true);
+        if (p.end_time && endPicker) endPicker.setValue(p.end_time, true);
+        if (p.duration_minutes && durInput) durInput.value = String(p.duration_minutes);
+        if (nextMode === "loose") {
+          const slEl = document.getElementById("t-slot-label");
+          if (slEl && p.time_slot_label) slEl.value = p.time_slot_label;
+          if (Array.isArray(p.sub_items) && p.sub_items.length) {
+            createSubEditor = mountSubItemsEditor("t-subitems-slot", p.sub_items);
           }
         }
+        if (createRecurWidget) {
+          createRecurWidget.setValue(p.recurrence_rule || "", false);
+        }
+        if (p.goal_id) {
+          const gEl = document.getElementById("t-goal");
+          if (gEl) gEl.value = p.goal_id;
+        }
+        if (p.description) {
+          const dEl = document.getElementById("t-desc");
+          if (dEl) dEl.value = p.description;
+        }
+        if (typeof p.is_locked === "boolean") {
+          const lEl = document.getElementById("t-locked");
+          if (lEl) lEl.checked = p.is_locked;
+        }
         if (createRemWidget) createRemWidget.refreshPreview();
-      };
+        const engineTag = res.engine === "llm" ? "AI 模型解析完成" : "本地智能规则解析完成";
+        if (aiStatus) {
+          aiStatus.classList.add("is-ok");
+          aiStatus.textContent = `✓ ${engineTag}，已自动填充下方表单，可微调后保存`;
+        }
+        toast(`${engineTag}，已自动填充表单`, "success");
+      } catch (err) {
+        if (aiStatus) aiStatus.textContent = `解析失败：${err.message || "请重试"}`;
+        toast(err.message || "AI 解析失败", "error");
+      } finally {
+        if (aiBtn) {
+          aiBtn.disabled = false;
+          aiBtn.textContent = "AI 填充";
+        }
+      }
+    };
+    if (aiBtn) aiBtn.onclick = runAiAutoFill;
+    if (aiInput) {
+      aiInput.addEventListener("keydown", (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+          e.preventDefault();
+          runAiAutoFill();
+        }
+      });
     }
-    if (recurSel && recurEndWrap) {
-      recurSel.onchange = () => {
-        recurEndWrap.style.display = recurSel.value ? "" : "none";
-      };
-    }
+
     document.querySelectorAll(".t-loose-preset").forEach((btn) => {
       btn.onclick = () => {
         document.querySelectorAll(".t-loose-preset").forEach((b) => b.classList.toggle("active", b === btn));
@@ -4756,6 +4897,7 @@
       }
       try {
         const remPayload = createRemWidget ? createRemWidget.getPayload() : {};
+        const selectedSyncTargets = createSyncWidget ? createSyncWidget.getValues() : [];
         const res = await request("/api/tasks", {
           method: "POST",
           body: JSON.stringify({
@@ -4766,23 +4908,20 @@
             start_time: startVal,
             end_time: endVal,
             duration_minutes: diff,
-            is_locked: document.getElementById("t-locked").checked,
+            is_locked: Boolean(document.getElementById("t-locked")?.checked),
             goal_id: document.getElementById("t-goal").value || null,
-            recurrence_rule: recurSel ? recurSel.value : "",
+            recurrence_rule: createRecurWidget ? createRecurWidget.getValue() : "",
             recurrence_end_date: document.getElementById("t-recur-end")?.value || "",
             schedule_mode: isLooseMode ? "loose" : "exact",
             time_slot_label: isLooseMode ? (document.getElementById("t-slot-label")?.value || "").trim() : "",
             sub_items: isLooseMode ? createSubEditor.getItems() : [],
+            sync_targets: selectedSyncTargets,
             remind_before_minutes: remPayload.remind_before_minutes,
             remind_at: remPayload.remind_at || "",
           }),
         });
         closeModal();
-        if (res.notion_warning) {
-          toast(`任务已创建，但 Notion 同步失败：${res.notion_warning}`, "error");
-        } else {
-          toast(res.notion_synced ? "任务已创建并同步至 Notion" : "任务已创建", "success");
-        }
+        showTaskSyncResultToast("任务已创建", res);
         renderTodayView();
       } catch (err) { toast(err.message, "error"); }
     };
@@ -5907,6 +6046,7 @@
       countSuffix: " 项任务",
       headerText: "三档推进方案对比",
       headerTip: "点选卡片 Tab 查看各档推进预测、周期预估与节奏说明，满意后点击右上角采纳落盘",
+      goalsList: state.goals || [],
     });
 
     const isAgentSource = structured.source === "agent_chat" || curVer.model_used === "agent-chat";
@@ -5935,18 +6075,32 @@
           <div id="draft-sec-tasks" class="field-label" ${goals.length ? `style="margin-top:16px"` : ""}>拟写入任务 (${tasks.length})</div>
           ${
             tasks.length
-              ? tasks
-                  .map((t) => {
-                    const dueVal = t.due_date || t.scheduled_date || "";
-                    const parsedT = splitTaskTagAndTitle(t.title || "", t.goal_tag || "");
-                    const timeInfo =
-                      d.level === "day"
-                        ? `<span style="font-size:12px;color:var(--text-muted);white-space:nowrap">${escapeHtml(t.scheduled_date || "")} ${escapeHtml(t.start_time || "")}${t.end_time ? "–" + escapeHtml(t.end_time) : ""}</span>`
-                        : dueVal
-                        ? `<span class="badge badge-draft">截止 ${escapeHtml(dueVal)}</span>`
-                        : "";
-                    return `<div class="comment-item"><div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px"><span class="badge badge-${t.priority || "P1"}">${t.priority || "P1"}</span><strong>${escapeHtml(parsedT.title)}</strong>${parsedT.tag ? `<span class="task-goal-tag-pill">${escapeHtml(parsedT.tag)}</span>` : ""}${timeInfo}</div>${t.description ? `<div style="font-size:12.5px;color:var(--text-muted);margin-top:4px;line-height:1.5">${escapeHtml(t.description)}</div>` : ""}</div>`;
-                  })
+              ? groupDraftTasksByGranularity(tasks, d.level)
+                  .map(
+                    (grp) => `
+                    <div class="draft-task-group">
+                      <div class="draft-task-group-head">
+                        <span class="draft-task-group-title">${escapeHtml(grp.label)}</span>
+                        ${grp.sublabel ? `<span class="draft-task-group-sub">${escapeHtml(grp.sublabel)}</span>` : ""}
+                        <span class="draft-task-group-count">${grp.tasks.length} 项</span>
+                      </div>
+                      <div class="draft-task-group-body">
+                        ${grp.tasks
+                          .map((t) => {
+                            const dueVal = t.due_date || t.scheduled_date || "";
+                            const parsedT = splitTaskTagAndTitle(t.title || "", t.goal_tag || "");
+                            const timeInfo =
+                              d.level === "day"
+                                ? `<span style="font-size:12px;color:var(--text-muted);white-space:nowrap">${escapeHtml(t.scheduled_date || "")} ${escapeHtml(t.start_time || "")}${t.end_time ? "–" + escapeHtml(t.end_time) : ""}</span>`
+                                : dueVal
+                                ? `<span class="badge badge-draft">${d.level === "week" ? escapeHtml(dueVal) : `截止 ${escapeHtml(dueVal)}`}</span>`
+                                : "";
+                            return `<div class="comment-item"><div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px"><span class="badge badge-${t.priority || "P1"}">${t.priority || "P1"}</span><strong>${escapeHtml(parsedT.title)}</strong>${parsedT.tag ? `<span class="task-goal-tag-pill">${escapeHtml(parsedT.tag)}</span>` : ""}${timeInfo}</div>${t.description ? `<div style="font-size:12.5px;color:var(--text-muted);margin-top:4px;line-height:1.5">${escapeHtml(t.description)}</div>` : ""}</div>`;
+                          })
+                          .join("")}
+                      </div>
+                    </div>`
+                  )
                   .join("")
               : `<p class="page-sub">无任务条目</p>`
           }

@@ -3970,3 +3970,116 @@ def test_recurring_tasks_and_loose_mode_checkin(client: TestClient):
     assert ci_body["carried_task"]["sub_items"][0]["title"] == "整理本周笔记"
 
 
+def test_parse_natural_task_and_create_sync_targets(client: TestClient):
+    # 1. Heuristic natural-language parsing (no active LLM configured -> deterministic parser)
+    r_parse = client.post(
+        "/api/tasks/parse-natural",
+        json={
+            "text": "明天下午2点到4点开季度核心评审会，P0高优，锁定时段，每周重复",
+            "reference_date": "2026-12-20",
+        },
+    )
+    assert r_parse.status_code == 200
+    body = r_parse.json()
+    p = body["parsed"]
+    assert p["title"] == "开季度核心评审会"
+    assert p["scheduled_date"] == "2026-12-21"
+    assert p["start_time"] == "14:00"
+    assert p["end_time"] == "16:00"
+    assert p["duration_minutes"] == 120
+    assert p["priority"] == "P0"
+    assert p["is_locked"] is True
+    assert p["recurrence_rule"] == "weekly"
+
+    # 2. Configure Apple Calendar & Obsidian URI and verify POST /api/tasks honors sync_targets
+    client.put(
+        "/api/integrations/obsidian",
+        json={"enabled": True, "vault_name": "ClothoVault", "subfolder": "Clotho"},
+    )
+    client.put(
+        "/api/integrations/apple-calendar",
+        json={"enabled": True, "mode": "ics_feed"},
+    )
+    r_create = client.post(
+        "/api/tasks",
+        json={
+            "title": "AI 生成的周度复盘准备",
+            "priority": "P0",
+            "scheduled_date": "2026-12-21",
+            "start_time": "14:00",
+            "end_time": "15:00",
+            "sync_targets": ["obsidian", "apple_calendar"],
+        },
+    )
+    assert r_create.status_code == 200
+    sr = r_create.json().get("sync_results", {})
+    assert sr["obsidian"]["synced"] is True
+    assert sr["apple_calendar"]["synced"] is True
+
+
+def test_skill_tree_achievements_and_challenges_lifecycle(client: TestClient):
+    # Seed a tagged goal & completed task so skill tree has real branches
+    g_res = client.post(
+        "/api/goals",
+        json={
+            "title": "完成色彩与构图专项训练",
+            "level": "year",
+            "period_key": "2026",
+            "tag": "画画",
+            "key_results": [
+                {
+                    "title": "色彩临摹 10 张",
+                    "target_value": 10,
+                    "current_value": 6,
+                    "unit": "张",
+                    "weight": 100,
+                    "tag": "画画",
+                }
+            ],
+        },
+    )
+    assert g_res.status_code == 200
+    goal_id = g_res.json()["goal"]["id"]
+
+    t_res = client.post(
+        "/api/tasks",
+        json={
+            "title": "色彩临摹训练",
+            "priority": "P0",
+            "scheduled_date": "2026-12-20",
+            "start_time": "09:00",
+            "end_time": "10:00",
+            "goal_id": goal_id,
+        },
+    )
+    t_id = t_res.json()["task"]["id"]
+    client.patch(f"/api/tasks/{t_id}", json={"status": "done", "progress_note": "完成 2 张色稿"})
+
+    # Fetch skill tree snapshot
+    st = client.get("/api/profile/skill-tree")
+    assert st.status_code == 200
+    snap = st.json()
+    assert snap["summary"]["total_xp"] > 0
+    assert any(b["tag_name"] == "画画" for b in snap["branches"])
+    draw_branch = next(b for b in snap["branches"] if b["tag_name"] == "画画")
+    assert draw_branch["unlocked_nodes"] >= 2  # Goal seeded + >=50% progress!
+    assert len(snap["achievements"]) >= 6
+
+    # Generate challenges, accept one to today's schedule, and complete one for XP
+    gen = client.post("/api/profile/skill-tree/challenges/generate", json={"count": 2})
+    assert gen.status_code == 200
+    created = gen.json()["created"]
+    assert len(created) >= 1
+    ch_id = created[0]["id"]
+
+    acc = client.post(f"/api/profile/skill-tree/challenges/{ch_id}/accept-task")
+    assert acc.status_code == 200
+    assert "挑战" in acc.json()["task"]["title"]
+
+    comp = client.post(f"/api/profile/skill-tree/challenges/{ch_id}/complete")
+    assert comp.status_code == 200
+    assert comp.json()["xp_earned"] >= 30
+    assert comp.json()["skill_tree"]["summary"]["completed_challenges"] >= 1
+
+
+

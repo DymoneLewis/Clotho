@@ -328,6 +328,17 @@ CREATE TABLE IF NOT EXISTS agent_messages (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS user_challenges (
+    id TEXT PRIMARY KEY,
+    tag_name TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    xp_reward INTEGER NOT NULL DEFAULT 30,
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'completed', 'dismissed')),
+    created_at TEXT NOT NULL,
+    completed_at TEXT NOT NULL DEFAULT ''
+);
+
 CREATE INDEX IF NOT EXISTS idx_goals_level_period ON goals(level, period_key);
 CREATE INDEX IF NOT EXISTS idx_kr_goal ON key_results(goal_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_date_status ON tasks(scheduled_date, status);

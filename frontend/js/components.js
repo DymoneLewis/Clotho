@@ -251,7 +251,6 @@ window.ClothoComponents = (() => {
             ${isDisabled ? 'disabled aria-disabled="true"' : ""}
             ${item.hint ? `title="${esc(item.hint)}"` : ""}
           >
-            <span class="cc-sync-chip-check" aria-hidden="true">${isChecked ? "✓" : ""}</span>
             ${item.iconHtml ? `<span class="cc-sync-chip-icon" aria-hidden="true">${item.iconHtml}</span>` : ""}
             <span class="cc-sync-chip-label">${esc(item.label)}</span>
             ${item.badge ? `<span class="cc-sync-chip-badge ${isDisabled ? "is-unconfigured" : ""}">${esc(item.badge)}</span>` : ""}
@@ -273,8 +272,6 @@ window.ClothoComponents = (() => {
         const next = !btn.classList.contains("is-selected");
         btn.classList.toggle("is-selected", next);
         btn.setAttribute("aria-pressed", next ? "true" : "false");
-        const chk = btn.querySelector(".cc-sync-chip-check");
-        if (chk) chk.textContent = next ? "✓" : "";
         if (typeof onChange === "function") onChange(getValues(), btn.dataset.chipVal, next);
       });
     });
@@ -288,11 +285,64 @@ window.ClothoComponents = (() => {
           const on = set.has(btn.dataset.chipVal);
           btn.classList.toggle("is-selected", on);
           btn.setAttribute("aria-pressed", on ? "true" : "false");
-          const chk = btn.querySelector(".cc-sync-chip-check");
-          if (chk) chk.textContent = on ? "✓" : "";
         });
       },
     };
+  }
+
+  // =========================================================================
+  // 3b. Reusable Single-Select Button Group & Apple-Style Switch
+  // =========================================================================
+  function renderButtonGroup(opts = {}) {
+    const { id = "", options = [], value = "", ariaLabel = "", className = "" } = opts;
+    const cur = String(value ?? "");
+    return `
+      <div ${id ? `id="${esc(id)}"` : ""} class="cc-btn-group ${esc(className)}" role="radiogroup" ${ariaLabel ? `aria-label="${esc(ariaLabel)}"` : ""}>
+        ${(options || [])
+          .map((o) => {
+            const v = String(o.value ?? "");
+            const active = v === cur;
+            return `<button type="button" class="cc-btn-opt ${active ? "active" : ""}" data-opt-val="${esc(v)}" role="radio" aria-checked="${active ? "true" : "false"}">${esc(o.label)}</button>`;
+          })
+          .join("")}
+      </div>`;
+  }
+
+  function bindButtonGroup(containerOrId, onChange = null) {
+    const root = typeof containerOrId === "string" ? document.getElementById(containerOrId) : containerOrId;
+    if (!root) return null;
+    const getValue = () => {
+      const act = root.querySelector(".cc-btn-opt.active");
+      return act ? String(act.dataset.optVal ?? "") : "";
+    };
+    const setValue = (val, silent = false) => {
+      const target = String(val ?? "");
+      root.querySelectorAll(".cc-btn-opt").forEach((btn) => {
+        const isAct = String(btn.dataset.optVal ?? "") === target;
+        btn.classList.toggle("active", isAct);
+        btn.setAttribute("aria-checked", isAct ? "true" : "false");
+      });
+      if (!silent && typeof onChange === "function") onChange(target);
+    };
+    root.querySelectorAll(".cc-btn-opt").forEach((btn) => {
+      btn.addEventListener("click", () => setValue(btn.dataset.optVal ?? "", false));
+    });
+    return { el: root, getValue, setValue };
+  }
+
+  function renderSwitch(opts = {}) {
+    const { id = "", label = "", hint = "", checked = false, className = "" } = opts;
+    return `
+      <label class="cc-switch-row ${esc(className)}" ${id ? `for="${esc(id)}"` : ""}>
+        <span class="cc-switch-copy">
+          <span class="cc-switch-label">${esc(label)}</span>
+          ${hint ? `<span class="cc-switch-hint">${esc(hint)}</span>` : ""}
+        </span>
+        <span class="cc-switch">
+          <input type="checkbox" ${id ? `id="${esc(id)}"` : ""} class="cc-switch-input" role="switch" ${checked ? "checked" : ""} />
+          <span class="cc-switch-track" aria-hidden="true"><span class="cc-switch-thumb"></span></span>
+        </span>
+      </label>`;
   }
 
   // =========================================================================
@@ -532,6 +582,9 @@ window.ClothoComponents = (() => {
     mountTimeRangePicker,
     renderChipMultiSelect,
     bindChipMultiSelect,
+    renderButtonGroup,
+    bindButtonGroup,
+    renderSwitch,
     renderSegmented,
     bindSegmented,
     renderTocRailHtml,

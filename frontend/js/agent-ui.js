@@ -9,6 +9,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     getTimeGreeting,
     defaultPeriodForAgentLevel,
     renderThreeModeTabsHtml,
+    groupDraftTasksByGranularity,
     splitDraftTitleAndSubtitle,
     splitTaskTagAndTitle,
   } = window.ClothoUI;
@@ -33,6 +34,33 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     const estH = Number(wc.estimated_weekly_hours || 0);
     const recRate = wc.recent_completion_rate;
     const recFocus = Number(wc.recent_focus_hours || 0);
+    const kpiCards = [];
+    if (estH > 0) {
+      kpiCards.push(`
+        <div class="agent-rc-kpi-card">
+          <div class="agent-rc-kpi-label">估算投入</div>
+          <div class="agent-rc-kpi-val">${estH}<span class="agent-rc-kpi-unit">小时 / 周</span></div>
+        </div>
+      `);
+    }
+    if (recRate !== null && recRate !== undefined) {
+      const clampedRate = Math.max(0, Math.min(100, Number(recRate) || 0));
+      kpiCards.push(`
+        <div class="agent-rc-kpi-card">
+          <div class="agent-rc-kpi-label">近 7 天完成率</div>
+          <div class="agent-rc-kpi-val">${clampedRate}<span class="agent-rc-kpi-unit">%</span></div>
+          <div class="agent-rc-kpi-bar"><span style="width:${clampedRate}%"></span></div>
+        </div>
+      `);
+    }
+    if (recFocus > 0) {
+      kpiCards.push(`
+        <div class="agent-rc-kpi-card">
+          <div class="agent-rc-kpi-label">近 7 天专注</div>
+          <div class="agent-rc-kpi-val">${recFocus}<span class="agent-rc-kpi-unit">小时</span></div>
+        </div>
+      `);
+    }
     return `
       <div class="agent-workload-card ${statusCls}">
         <div class="agent-workload-head">
@@ -42,11 +70,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
           </span>
           <span class="agent-workload-pill ${statusCls}">${statusLabel}</span>
         </div>
-        <div class="agent-workload-metrics">
-          ${estH > 0 ? `<span>估算投入：<strong>${estH} 小时/周</strong></span>` : ""}
-          ${recRate !== null && recRate !== undefined ? `<span>近 7 天完成率：<strong>${recRate}%</strong></span>` : ""}
-          ${recFocus > 0 ? `<span>近 7 天专注：<strong>${recFocus} 小时</strong></span>` : ""}
-        </div>
+        ${kpiCards.length ? `<div class="agent-rc-kpi-grid">${kpiCards.join("")}</div>` : ""}
         <div class="agent-workload-summary">${escapeHtml(wc.summary)}</div>
         ${wc.suggestion ? `<div class="agent-workload-tip">建议：${escapeHtml(wc.suggestion)}</div>` : ""}
       </div>
@@ -216,32 +240,50 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
           extraBtnAttrs: `data-agent-tab-key="${escapeHtml(tabKey)}"`,
           countSuffix: " 项",
           marginTop: "8px",
+          goalsList: state.goals || [],
         })}
 
         ${
           tasks.length
-            ? `
+            ? (() => {
+                const draftLevel = draft.level || session.level || "week";
+                const taskGroups = groupDraftTasksByGranularity(tasks.slice(0, 36), draftLevel);
+                return `
           <details class="agent-plan-tasks-details" open>
             <summary class="agent-plan-tasks-summary">展开查看「${escapeHtml(modeLabel)}」具体日程清单（${tasks.length} 项）</summary>
             <div class="agent-plan-tasks-list">
-              ${tasks
-                .slice(0, 14)
-                .map((t) => {
-                  const timeSlot = t.start_time && t.end_time ? `${t.start_time}-${t.end_time}` : `${t.duration_minutes || 60}m`;
-                  const parsedT = splitTaskTagAndTitle(t.title || "", t.goal_tag || "");
-                  return `
-                    <div class="agent-plan-task-row">
-                      <span class="badge badge-${String(t.priority || "P1").toLowerCase()}">${escapeHtml(t.priority || "P1")}</span>
-                      <span class="agent-plan-task-date">${escapeHtml(t.scheduled_date || "")} ${escapeHtml(timeSlot)}</span>
-                      <span class="agent-plan-task-title">${escapeHtml(parsedT.title)}</span>
-                      ${parsedT.tag ? `<span class="task-goal-tag-pill">${escapeHtml(parsedT.tag)}</span>` : ""}
+              ${taskGroups
+                .map(
+                  (grp) => `
+                  <div class="draft-task-group">
+                    <div class="draft-task-group-head">
+                      <span class="draft-task-group-title">${escapeHtml(grp.label)}</span>
+                      ${grp.sublabel ? `<span class="draft-task-group-sub">${escapeHtml(grp.sublabel)}</span>` : ""}
+                      <span class="draft-task-group-count">${grp.tasks.length} 项</span>
                     </div>
-                  `;
-                })
+                    <div class="draft-task-group-body">
+                      ${grp.tasks
+                        .map((t) => {
+                          const timeSlot = t.start_time && t.end_time ? `${t.start_time}-${t.end_time}` : `${t.duration_minutes || 60}m`;
+                          const parsedT = splitTaskTagAndTitle(t.title || "", t.goal_tag || "");
+                          return `
+                            <div class="agent-plan-task-row">
+                              <span class="badge badge-${String(t.priority || "P1").toLowerCase()}">${escapeHtml(t.priority || "P1")}</span>
+                              <span class="agent-plan-task-date">${escapeHtml(t.scheduled_date || "")} ${escapeHtml(timeSlot)}</span>
+                              <span class="agent-plan-task-title">${escapeHtml(parsedT.title)}</span>
+                              ${parsedT.tag ? `<span class="task-goal-tag-pill">${escapeHtml(parsedT.tag)}</span>` : ""}
+                            </div>
+                          `;
+                        })
+                        .join("")}
+                    </div>
+                  </div>`
+                )
                 .join("")}
-              ${tasks.length > 14 ? `<div class="agent-plan-task-more">其余 ${tasks.length - 14} 项任务将在采纳后一并写入日程表</div>` : ""}
+              ${tasks.length > 36 ? `<div class="agent-plan-task-more">其余 ${tasks.length - 36} 项任务将在采纳后一并写入日程表</div>` : ""}
             </div>
-          </details>`
+          </details>`;
+              })()
             : ""
         }
 
@@ -609,7 +651,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
         let qHtml = "";
         let draftHtml = "";
         try {
-          wcHtml = renderAgentWorkloadCardHtml(meta.workload_check);
+          wcHtml = renderAgentWorkloadCardHtml(meta.workload_check || meta.reality_check);
           qHtml = renderAgentQuestionsHtml(m, !isArchived && !inFlight && !needsRetryReply && m.id === latestQuestionMsgId);
           const hasDraftObj = Boolean(meta.draft || meta.draft_payload);
           draftHtml = hasDraftObj

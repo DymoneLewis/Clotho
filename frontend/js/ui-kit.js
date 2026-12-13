@@ -9,6 +9,7 @@
     dashboard: "执行看板",
     reviews: "周期复盘",
     trash: "废弃箱",
+    guide: "使用指南",
     settings: "系统设置",
   };
 
@@ -506,7 +507,7 @@
     if (rangeM) {
       const base = Math.max(0, Math.min(100, Number(rangeM[1])));
       const target = Math.max(base, Math.min(100, Number(rangeM[2])));
-      return { hasBar: true, base, gain: Math.max(0, target - base), target };
+      return { hasBar: true, hasExplicitBase: true, isDeltaOnly: false, base, gain: Math.max(0, target - base), target };
     }
     // 2. Base + delta: "当前 30% ... +20%"
     const curM = /(?:当前|原有|原进度|目前|已有)\s*(\d{1,3})\s*%/.exec(str);
@@ -514,46 +515,107 @@
     if (curM && deltaM) {
       const base = Math.max(0, Math.min(100, Number(curM[1])));
       const gain = Math.max(0, Math.min(100 - base, Number(deltaM[1])));
-      return { hasBar: true, base, gain, target: base + gain };
+      return { hasBar: true, hasExplicitBase: true, isDeltaOnly: false, base, gain, target: base + gain };
     }
-    // 3. Delta only: "+20%" -> render as pure XP gain segment from 0
+    // 3. Delta only: "+20%" -> gain known, base may be enriched from goalsList
     if (deltaM) {
-      const gain = Math.max(4, Math.min(100, Number(deltaM[1])));
-      return { hasBar: true, base: 0, gain, target: gain };
+      const gain = Math.max(1, Math.min(100, Number(deltaM[1])));
+      return { hasBar: true, hasExplicitBase: false, isDeltaOnly: true, base: 0, gain, target: gain };
     }
     // 4. Target percentage only: "推进至 60%" / "预计 45%"
     const singleM = /(\d{1,3})\s*%/.exec(str);
     if (singleM) {
-      const target = Math.max(4, Math.min(100, Number(singleM[1])));
-      return { hasBar: true, base: 0, gain: target, target };
+      const target = Math.max(1, Math.min(100, Number(singleM[1])));
+      return { hasBar: true, hasExplicitBase: false, isDeltaOnly: false, base: 0, gain: target, target };
     }
-    return { hasBar: false, base: 0, gain: 0, target: 0 };
+    return { hasBar: false, hasExplicitBase: false, isDeltaOnly: false, base: 0, gain: 0, target: 0 };
+  }
+
+  function matchGoalInitialProgress(titleText, goalsList) {
+    if (!Array.isArray(goalsList) || !goalsList.length || !titleText) return null;
+    const clean = String(titleText).replace(/[^\u4e00-\u9fa5a-zA-Z0-9]/g, "").toLowerCase();
+    if (!clean) return null;
+    let best = null;
+    let bestScore = 0;
+    for (const g of goalsList) {
+      const gTitle = String(g.title || "").replace(/[^\u4e00-\u9fa5a-zA-Z0-9]/g, "").toLowerCase();
+      const gTag = String(g.tag_name || g.tag || "").replace(/[^\u4e00-\u9fa5a-zA-Z0-9]/g, "").toLowerCase();
+      let score = 0;
+      if (gTitle && (clean.includes(gTitle) || gTitle.includes(clean))) {
+        score = Math.min(clean.length, gTitle.length) * 3;
+      } else if (gTag && (clean.includes(gTag) || gTag.includes(clean))) {
+        score = gTag.length * 2;
+      } else if (gTitle) {
+        // Count shared 2-grams for fuzzy CJK overlap
+        let shared = 0;
+        for (let i = 0; i < clean.length - 1; i++) {
+          if (gTitle.includes(clean.slice(i, i + 2))) shared += 1;
+        }
+        if (shared >= 2) score = shared;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = g;
+      }
+    }
+    if (!best) return null;
+    const rawPct = Number(best.progress_pct ?? best.progress ?? 0);
+    return Number.isFinite(rawPct) ? Math.max(0, Math.min(100, Math.round(rawPct))) : 0;
   }
 
   function renderXpProgressBarHtml(prog) {
     if (!prog || !prog.hasBar) return "";
-    const base = Math.max(0, Math.min(100, prog.base));
-    const gain = Math.max(0, Math.min(100 - base, prog.gain));
+    const base = Math.max(0, Math.min(100, Number(prog.base || 0)));
+    const gain = Math.max(0, Math.min(100 - base, Number(prog.gain || 0)));
     const target = Math.min(100, base + gain);
-    const legendParts = [];
-    if (base > 0) {
-      legendParts.push(`<span class="xp-legend-base"><i class="xp-dot-base"></i>原进度 ${base}%</span>`);
-    }
-    if (gain > 0) {
-      legendParts.push(`<span class="xp-legend-gain"><i class="xp-dot-gain"></i>本次 +${gain}%</span>`);
-    }
-    legendParts.push(`<span class="xp-legend-target">预计 ${target}%</span>`);
     return `
       <div class="xp-bar-wrap">
         <div class="xp-bar-track" role="progressbar" aria-valuenow="${target}" aria-valuemin="0" aria-valuemax="100">
           ${base > 0 ? `<span class="xp-bar-base" style="width:${base}%"></span>` : ""}
           ${gain > 0 ? `<span class="xp-bar-gain" style="left:${base}%;width:${gain}%"></span>` : ""}
         </div>
-        <div class="xp-bar-legend">${legendParts.join("")}</div>
+        <div class="xp-bar-legend">
+          <span class="xp-legend-base"><i class="xp-dot-base"></i>当前 ${base}%</span>
+          <span class="xp-legend-target">预计 ${target}%</span>
+        </div>
       </div>`;
   }
 
-  function renderForecastUlHtml(rawForecast) {
+  function extractForecastDetailBullets(desc) {
+    const raw = String(desc || "").trim();
+    if (!raw) return [];
+    const bullets = [];
+    // 1. Extract parenthetical detail text, e.g. "预计推进至 45%（完成色彩作业 2 幅、补齐速写 3 张）"
+    const parenMatches = [];
+    const stripped = raw.replace(/[（(]([^）)]+)[）)]/g, (_, inner) => {
+      if (inner && inner.trim()) parenMatches.push(inner.trim());
+      return " ";
+    });
+    parenMatches.forEach((inner) => {
+      // Skip pure "+20%" parenthetical deltas
+      if (/^[+\-]?\d{1,3}\s*%$/.test(inner)) return;
+      splitOutsideParens(inner, /[，,、;；\r\n]/).forEach((s) => {
+        const clean = s.replace(/^(?:通过|包括|涵盖|实现|完成|主要)[：:]?\s*/, "").trim();
+        if (clean) bullets.push(clean);
+      });
+    });
+    // 2. Also strip leading progress phrasing from outer text and see if meaningful detail remains
+    const remainder = stripped
+      .replace(/^(?:当前|原有|原进度|目前|已有)\s*\d{1,3}\s*%\s*(?:→|->|=>|~|至|到|—|-)?\s*/g, "")
+      .replace(/^(?:预计|目标|进度|推进|达成|提升|增长|可达|将|可|约|本次)+(?:\s*(?:推进|达成|提升|至|到|进度|目标|为))*\s*[+\-]?\d{1,3}\s*%\s*/g, "")
+      .replace(/[+\-]?\d{1,3}\s*%\s*(?:→|->|=>|~|至|到|—|-)\s*\d{1,3}\s*%/g, "")
+      .replace(/^[，,。.;；:：\-\s]+/, "")
+      .trim();
+    if (remainder && !/^[+\-]?\d{1,3}\s*%$/.test(remainder)) {
+      splitOutsideParens(remainder, /[，,、;；\r\n]/).forEach((s) => {
+        const clean = s.trim();
+        if (clean && !bullets.includes(clean)) bullets.push(clean);
+      });
+    }
+    return bullets;
+  }
+
+  function renderForecastUlHtml(rawForecast, goalsList = []) {
     let list = [];
     if (Array.isArray(rawForecast)) {
       list = rawForecast.map((x) => String(x || "").trim()).filter(Boolean);
@@ -570,7 +632,7 @@
         // Parse "标题：进度说明" or "[标签] 标题 进度说明"
         let title = "";
         let desc = item;
-        const sepM = /^([^：:]{2,26})[：:]\s*(.+)$/.exec(item);
+        const sepM = /^([^：:]{2,28})[：:]\s*(.+)$/.exec(item);
         if (sepM) {
           title = sepM[1].trim();
           desc = sepM[2].trim();
@@ -580,7 +642,7 @@
             title = bracketM[1].trim();
             desc = bracketM[2].trim();
           } else {
-            const clauseM = /^([^，,（(]{2,20})[，,]\s*(.+)$/.exec(item);
+            const clauseM = /^([^，,（(]{2,22})[，,]\s*(.+)$/.exec(item);
             if (clauseM) {
               title = clauseM[1].trim();
               desc = clauseM[2].trim();
@@ -591,25 +653,76 @@
           }
         }
         const prog = parseProgressDelta(item);
-        const progressLine =
-          desc ||
-          (prog.hasBar
-            ? prog.base > 0
-              ? `当前 ${prog.base}% → 预计 ${prog.target}%（+${prog.gain}%）`
-              : `预计推进 +${prog.gain}%`
-            : "按本档方案稳步推进");
+        if (prog.hasBar && !prog.hasExplicitBase) {
+          const matchedBase = matchGoalInitialProgress(title, goalsList);
+          if (matchedBase !== null) {
+            if (prog.isDeltaOnly) {
+              prog.base = matchedBase;
+              prog.target = Math.min(100, matchedBase + prog.gain);
+              prog.gain = Math.max(0, prog.target - prog.base);
+            } else if (prog.target >= matchedBase) {
+              prog.base = matchedBase;
+              prog.gain = Math.max(0, prog.target - matchedBase);
+            }
+          }
+        }
+
+        const headlineHtml = prog.hasBar
+          ? `<div class="draft-forecast-headline">
+               <span class="draft-forecast-headline-main">预计目标达成进度 <strong>+${prog.gain}%</strong></span>
+               <span class="draft-forecast-init-badge">当前 ${prog.base}%</span>
+             </div>`
+          : `<div class="draft-forecast-headline"><span class="draft-forecast-headline-main">按本档方案稳步推进</span></div>`;
+
+        const detailBullets = extractForecastDetailBullets(desc);
+        const detailUlHtml = detailBullets.length
+          ? `<ul class="draft-forecast-detail-ul">${detailBullets.map((b) => `<li>${escapeHtml(b)}</li>`).join("")}</ul>`
+          : "";
 
         return `
           <div class="draft-comp-row is-forecast">
             <div class="draft-comp-title-line">${escapeHtml(title)}</div>
-            <div class="draft-comp-desc-line">${escapeHtml(progressLine)}</div>
+            ${headlineHtml}
+            ${detailUlHtml}
             ${renderXpProgressBarHtml(prog)}
           </div>`;
       })
       .join("")}</div>`;
   }
 
-  function renderEstimatedDurationHtml(rawText, fallbackText) {
+  function assessDurationRisk(rawText, modeKey, explicitRisk) {
+    const src = String(explicitRisk || rawText || "").trim();
+    const explicitStr = String(explicitRisk || "").trim();
+    const highRe = /延至|延期|超期|来不及|压线|高风险|大幅落后|完不成|难以按期|排满|严重滞后/;
+    const medRe = /仍需|偏紧|紧凑|缓冲|风险|注意|吃紧|加速|冲刺|依赖|前提|若|可能延迟|略滞后/;
+    if (highRe.test(src)) {
+      return {
+        level: "high",
+        label: "高风险",
+        reason: explicitStr || "存在延期或压线冲刺压力，建议优先保住 P0 核心目标，必要时裁剪次要项。",
+      };
+    }
+    if (medRe.test(src) || modeKey === "relaxed" || modeKey === "hardcore") {
+      let defaultReason = "需保持稳定投入频次，避免连续顺延导致周期末端堆积。";
+      if (modeKey === "relaxed") {
+        defaultReason = "当前为轻松保底节奏，若核心目标截止期临近，后期可能存在进度缺口。";
+      } else if (modeKey === "hardcore") {
+        defaultReason = "高强度排布可缩短达成周期，但需注意精力波动与中途断档风险。";
+      }
+      return {
+        level: "med",
+        label: "中风险",
+        reason: explicitStr || defaultReason,
+      };
+    }
+    return {
+      level: "low",
+      label: "低风险",
+      reason: explicitStr || "投入密度与目标截止周期匹配度较高，按节奏执行大概率可按期达成。",
+    };
+  }
+
+  function renderEstimatedDurationHtml(rawText, fallbackText, modeKey = "normal", explicitRisk = "") {
     const text = String(rawText || fallbackText || "").trim();
     if (!text) return "";
     const chunks = splitOutsideParens(text, /[;\uFF1B\u3002\r\n]/);
@@ -633,20 +746,26 @@
       mainItems.push(caveatItems.shift());
     }
 
+    const predSplitRe = /^(.{2,36}?)[，,\s]*((?:预计|仍需|还需|需要|约需|耗时|大概|大约|将需|需延至|周期|共需|至少需|大约需|可于|将在|需至).+)$/;
+
     const mainHtml = `<div class="draft-comp-list">${mainItems
       .map((pt) => {
         let title = "";
         let desc = "";
-        const parenM = /^([^（(]{2,28})[（(]([^）)]+)[）)]\s*(.*)$/.exec(pt);
-        const colonM = /^([^：:]{2,24})[：:]\s*(.+)$/.exec(pt);
-        if (parenM) {
-          title = parenM[1].trim();
-          desc = [parenM[2].trim(), parenM[3].trim()].filter(Boolean).join(" · ");
-        } else if (colonM) {
+        const colonM = /^([^：:]{2,28})[：:]\s*(.+)$/.exec(pt);
+        const predM = !colonM ? predSplitRe.exec(pt) : null;
+        const parenM = !colonM && !predM ? /^([^（(]{2,28})[（(]([^）)]+)[）)]\s*(.*)$/.exec(pt) : null;
+        if (colonM) {
           title = colonM[1].trim();
           desc = colonM[2].trim();
+        } else if (predM && predM[1].trim().length >= 2) {
+          title = predM[1].replace(/[，,\-\s]+$/, "").trim();
+          desc = predM[2].trim();
+        } else if (parenM) {
+          title = parenM[1].trim();
+          desc = [parenM[2].trim(), parenM[3].trim()].filter(Boolean).join(" · ");
         } else {
-          const splitM = /^([^，,]{2,22})[，,]\s*(.+)$/.exec(pt);
+          const splitM = /^([^，,]{2,24})[，,]\s*(.+)$/.exec(pt);
           if (splitM) {
             title = splitM[1].trim();
             desc = splitM[2].trim();
@@ -656,7 +775,7 @@
           }
         }
         const prog = parseProgressDelta(pt);
-        const durationBadgeM = /(约?\s*\d+(?:\.\d+)?\s*(?:天|周|个月|月|小时|h|小时\/周|周内|天内))/.exec(pt);
+        const durationBadgeM = /(约?\s*\d+(?:\.\d+)?(?:\s*[–\-~]\s*\d+(?:\.\d+)?)?\s*(?:天|周|个月|月|小时|h|小时\/周|周内|天内))/.exec(pt);
         const durationBadge = !prog.hasBar && durationBadgeM ? durationBadgeM[1].replace(/\s+/g, "") : "";
 
         return `
@@ -668,6 +787,16 @@
       })
       .join("")}</div>`;
 
+    const risk = assessDurationRisk(text, modeKey, explicitRisk);
+    const riskHtml = `
+      <div class="draft-risk-box is-${risk.level}">
+        <div class="draft-risk-head">
+          <span class="draft-risk-title">按期达成风险评估</span>
+          <span class="draft-risk-badge is-${risk.level}">${escapeHtml(risk.label)}</span>
+        </div>
+        <div class="draft-risk-desc">${escapeHtml(risk.reason)}</div>
+      </div>`;
+
     const caveatHtml = caveatItems.length
       ? `
         <div class="draft-caveat-box">
@@ -678,7 +807,7 @@
         </div>`
       : "";
 
-    return mainHtml + caveatHtml;
+    return mainHtml + riskHtml + caveatHtml;
   }
 
   function renderStructuredPointsHtml(rawText, fallbackText) {
@@ -689,7 +818,16 @@
     const items = chunks.length > 0 ? chunks : [text];
     return `<div class="draft-comp-list">${items
       .map((pt) => {
-        const parenM = /^([^（(]{2,28})[（(]([^）)]+)[）)]\s*(.*)$/.exec(pt);
+        // Always split conclusion and detail onto 2 clean lines — never "结论：细节" inline
+        const colonM = /^([^：:]{2,30})[：:]\s*(.+)$/.exec(pt);
+        if (colonM) {
+          return `
+            <div class="draft-comp-row">
+              <div class="draft-comp-title-line">${escapeHtml(colonM[1].trim())}</div>
+              <div class="draft-comp-desc-line">${escapeHtml(colonM[2].trim())}</div>
+            </div>`;
+        }
+        const parenM = /^([^（(]{2,30})[（(]([^）)]+)[）)]\s*(.*)$/.exec(pt);
         if (parenM) {
           const head = parenM[1].trim();
           const detail = parenM[2].trim();
@@ -700,20 +838,132 @@
               <div class="draft-comp-desc-line">${escapeHtml([detail, rest].filter(Boolean).join(" · "))}</div>
             </div>`;
         }
-        const colonM = /^([^：:]{2,20})[：:]\s*(.+)$/.exec(pt);
-        if (colonM) {
+        const dashM = /^(.{2,26}?)\s*(?:——|—|\s-\s)\s*(.+)$/.exec(pt);
+        if (dashM) {
           return `
             <div class="draft-comp-row">
-              <div class="draft-comp-title-line">${escapeHtml(colonM[1].trim())}</div>
-              <div class="draft-comp-desc-line">${escapeHtml(colonM[2].trim())}</div>
+              <div class="draft-comp-title-line">${escapeHtml(dashM[1].trim())}</div>
+              <div class="draft-comp-desc-line">${escapeHtml(dashM[2].trim())}</div>
+            </div>`;
+        }
+        const commaM = /^([^，,]{3,24})[，,]\s*(.{6,})$/.exec(pt);
+        if (commaM) {
+          return `
+            <div class="draft-comp-row">
+              <div class="draft-comp-title-line">${escapeHtml(commaM[1].trim())}</div>
+              <div class="draft-comp-desc-line">${escapeHtml(commaM[2].trim())}</div>
             </div>`;
         }
         return `
           <div class="draft-comp-row">
-            <div class="draft-comp-desc-line">${escapeHtml(pt)}</div>
+            <div class="draft-comp-title-line">${escapeHtml(pt)}</div>
           </div>`;
       })
       .join("")}</div>`;
+  }
+
+  function groupDraftTasksByGranularity(tasks, level = "week") {
+    const list = Array.isArray(tasks) ? tasks : [];
+    if (!list.length) return [];
+    const normLevel = String(level || "week").toLowerCase();
+    const groupsMap = new Map();
+    const pushTo = (key, label, sublabel, order, task) => {
+      if (!groupsMap.has(key)) {
+        groupsMap.set(key, { key, label, sublabel: sublabel || "", order, tasks: [] });
+      }
+      groupsMap.get(key).tasks.push(task);
+    };
+
+    const parseYMD = (raw) => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(raw || "").trim());
+      if (!m) return null;
+      return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    };
+
+    if (normLevel === "day") {
+      list.forEach((t) => {
+        const st = String(t.start_time || "").trim();
+        const hm = /^(\d{1,2}):(\d{2})$/.exec(st);
+        const hint = `${t.title || ""} ${t.description || ""}`;
+        if (hm) {
+          const h = Number(hm[1]);
+          if (h < 12) pushTo("morning", "上午", "06:00 – 12:00", 0, t);
+          else if (h < 18) pushTo("afternoon", "下午", "12:00 – 18:00", 1, t);
+          else pushTo("evening", "晚上", "18:00 – 24:00", 2, t);
+        } else if (/上午|早上|清晨|早间/.test(hint)) {
+          pushTo("morning", "上午", "06:00 – 12:00", 0, t);
+        } else if (/下午|午后|午间/.test(hint)) {
+          pushTo("afternoon", "下午", "12:00 – 18:00", 1, t);
+        } else if (/晚上|晚间|夜间|睡前/.test(hint)) {
+          pushTo("evening", "晚上", "18:00 – 24:00", 2, t);
+        } else {
+          pushTo("flex", "全天 / 灵活时段", "", 3, t);
+        }
+      });
+    } else if (normLevel === "week") {
+      const wdNames = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+      list.forEach((t) => {
+        const dt = parseYMD(t.scheduled_date || t.due_date);
+        if (dt) {
+          const wd = (dt.getDay() + 6) % 7;
+          const dateTag = `${dt.getMonth() + 1}/${dt.getDate()}`;
+          pushTo(`wd-${wd}`, wdNames[wd], dateTag, wd, t);
+        } else {
+          const hint = `${t.title || ""} ${t.description || ""}`;
+          const wdM = /(周一|周二|周三|周四|周五|周六|周日|星期一|星期二|星期三|星期四|星期五|星期六|星期日)/.exec(hint);
+          if (wdM) {
+            const norm = wdM[1].replace("星期", "周");
+            const wd = Math.max(0, wdNames.indexOf(norm));
+            pushTo(`wd-${wd}`, wdNames[wd], "", wd, t);
+          } else {
+            pushTo("wd-flex", "本周灵活待排", "", 7, t);
+          }
+        }
+      });
+    } else if (normLevel === "month") {
+      list.forEach((t) => {
+        const dt = parseYMD(t.scheduled_date || t.due_date);
+        if (dt) {
+          const wk = getIsoWeekKey(dt);
+          const info = isoWeekInfo(wk);
+          const wom = Math.ceil(dt.getDate() / 7);
+          pushTo(wk, `第 ${wom} 周`, `${wk}${info.range ? ` · ${info.range}` : ""}`, dt.getFullYear() * 100 + Number(wk.slice(-2)), t);
+        } else {
+          const hint = `${t.title || ""} ${t.description || ""}`;
+          const wM = /第\s*([1-5一二三四五])\s*周/.exec(hint);
+          if (wM) {
+            const mapCn = { "一": 1, "二": 2, "三": 3, "四": 4, "五": 5 };
+            const n = mapCn[wM[1]] || Number(wM[1]) || 1;
+            pushTo(`w-${n}`, `第 ${n} 周`, "", n, t);
+          } else {
+            pushTo("w-flex", "本月灵活安排", "", 999999, t);
+          }
+        }
+      });
+    } else if (normLevel === "year") {
+      list.forEach((t) => {
+        const dt = parseYMD(t.scheduled_date || t.due_date);
+        if (dt) {
+          const y = dt.getFullYear();
+          const m = dt.getMonth() + 1;
+          const mk = `${y}-${String(m).padStart(2, "0")}`;
+          pushTo(mk, `${y}年 ${m}月`, "", y * 100 + m, t);
+        } else {
+          const hint = `${t.title || ""} ${t.description || ""}`;
+          const mM = /(\d{1,2})\s*月/.exec(hint);
+          if (mM) {
+            const m = Math.max(1, Math.min(12, Number(mM[1])));
+            pushTo(`m-${m}`, `${m}月`, "", m, t);
+          } else {
+            pushTo("y-flex", "全年持续推进", "", 999999, t);
+          }
+        }
+      });
+    } else {
+      list.forEach((t) => pushTo("all", "任务清单", "", 0, t));
+    }
+
+    return Array.from(groupsMap.values()).sort((a, b) => a.order - b.order);
   }
 
   function renderThreeModeTabsHtml({
@@ -726,6 +976,7 @@
     headerText = "",
     headerTip = "",
     marginTop = "",
+    goalsList = [],
   } = {}) {
     if (!variants || typeof variants !== "object") return "";
     const modeKeys = ["hardcore", "normal", "relaxed"].filter((m) => variants[m]);
@@ -780,11 +1031,11 @@
             </div>
             <div class="draft-mode-forecast-cell">
               <div class="draft-mode-forecast-label"><span>预计达成时长</span><span class="draft-mode-kv-pill">周期预估</span></div>
-              ${renderEstimatedDurationHtml(activeVariant.estimated_completion_time, "按当前周期节奏达成")}
+              ${renderEstimatedDurationHtml(activeVariant.estimated_completion_time, "按当前周期节奏达成", resolvedMode, activeVariant.completion_risk || activeVariant.risk_assessment || "")}
             </div>
             <div class="draft-mode-forecast-cell is-full-row">
               <div class="draft-mode-forecast-label"><span>目标推进预测</span><span class="draft-mode-kv-pill">量化预期</span></div>
-              ${renderForecastUlHtml(activeVariant.goal_progress_forecast)}
+              ${renderForecastUlHtml(activeVariant.goal_progress_forecast, goalsList)}
             </div>
           </div>
         </div>
@@ -917,6 +1168,7 @@
     renderForecastUlHtml,
     renderStructuredPointsHtml,
     renderThreeModeTabsHtml,
+    groupDraftTasksByGranularity,
     buildWeekOptions,
     buildMonthOptions,
     buildYearOptions,

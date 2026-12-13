@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 
@@ -217,6 +218,13 @@ class TaskCreate(BaseModel):
     schedule_mode: str = Field(default="exact", pattern="^(exact|loose)$")
     time_slot_label: str = ""
     sub_items: List[Dict[str, Any]] = Field(default_factory=list)
+    sync_targets: Optional[List[str]] = None
+
+
+class TaskParseRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=1200)
+    default_date: str = ""
+    reference_date: str = ""
 
 
 class TaskPatch(BaseModel):
@@ -329,6 +337,336 @@ def list_tasks(
     return {"tasks": [_serialize_task_row(r) for r in rows]}
 
 
+async def _execute_task_sync_targets(
+    task_id: str,
+    eff_date: str,
+    sync_targets: Optional[List[str]],
+    *,
+    legacy_sync_notion: bool = False,
+) -> Dict[str, Any]:
+    notion_synced = False
+    warning: Optional[str] = None
+    sync_results: Dict[str, Any] = {}
+    cfg = notion_sync.get_config(include_token=False)
+
+    if sync_targets is not None:
+        from backend.services.integrations_service import integrations_service
+
+        targets = [str(t).strip().lower() for t in sync_targets if str(t).strip()]
+        if "notion" in targets:
+            if cfg["enabled"] and cfg["has_token"]:
+                try:
+                    page_id = await notion_sync.sync_task(task_id)
+                    notion_synced = bool(page_id)
+                    sync_results["notion"] = {"synced": notion_synced}
+                except Exception as exc:
+                    warning = str(exc)
+                    sync_results["notion"] = {"synced": False, "warning": warning}
+            else:
+                sync_results["notion"] = {"synced": False, "warning": "Notion 尚未完成配置"}
+
+        if "obsidian" in targets:
+            obs_cfg = integrations_service.get_obsidian_config()
+            if obs_cfg["enabled"] and obs_cfg["vault_path"]:
+                try:
+                    obs_res = integrations_service.sync_to_obsidian_vault()
+                    sync_results["obsidian"] = {
+                        "synced": True,
+                        "mode": "vault_dir",
+                        "written_files": obs_res.get("written_files", 0),
+                    }
+                except Exception as exc:
+                    sync_results["obsidian"] = {"synced": False, "warning": str(exc)}
+            elif obs_cfg["enabled"] and obs_cfg["vault_name"]:
+                try:
+                    target_day = eff_date or get_local_now(_db_mod.db.get_setting("timezone", "Asia/Shanghai")).strftime("%Y-%m-%d")
+                    uri_res = integrations_service.build_obsidian_daily_uri(target_day)
+                    sync_results["obsidian"] = {"synced": True, "mode": "uri", "uri": uri_res.get("uri", "")}
+                except Exception as exc:
+                    sync_results["obsidian"] = {"synced": False, "warning": str(exc)}
+            else:
+                sync_results["obsidian"] = {"synced": False, "warning": "Obsidian 尚未完成配置"}
+
+        if "apple_calendar" in targets:
+            ac_cfg = integrations_service.get_apple_calendar_config(include_secret=False)
+            ac_ready = bool(
+                ac_cfg["enabled"]
+                and (
+                    ac_cfg["mode"] in ("ics_feed", "both")
+                    or (ac_cfg["caldav_username"] and ac_cfg["has_caldav_password"])
+                )
+            )
+            if ac_ready:
+                raw_ac = dict(_db_mod.db.get_setting("apple_calendar_config", {}) or {})
+                raw_ac["last_synced_at"] = utc_now_iso()
+                _db_mod.db.set_setting("apple_calendar_config", raw_ac)
+                sync_results["apple_calendar"] = {"synced": True, "mode": ac_cfg["mode"]}
+            else:
+                sync_results["apple_calendar"] = {"synced": False, "warning": "苹果日历尚未完成配置"}
+    elif cfg["enabled"] and (cfg["auto_sync"] or legacy_sync_notion):
+        try:
+            page_id = await notion_sync.sync_task(task_id)
+            notion_synced = bool(page_id)
+            sync_results["notion"] = {"synced": notion_synced}
+        except Exception as exc:
+            warning = str(exc)
+            sync_results["notion"] = {"synced": False, "warning": warning}
+
+    return {
+        "notion_synced": notion_synced,
+        "notion_warning": warning,
+        "sync_results": sync_results,
+    }
+
+
+def _heuristic_parse_natural_task(text: str, base_date: date) -> Dict[str, Any]:
+    raw = text.strip()
+    sched_date = base_date
+    if "后天" in raw:
+        sched_date = base_date + timedelta(days=2)
+    elif "明天" in raw:
+        sched_date = base_date + timedelta(days=1)
+    else:
+        dm = re.search(r"(\d{4})-(\d{1,2})-(\d{1,2})", raw)
+        if dm:
+            try:
+                sched_date = date(int(dm.group(1)), int(dm.group(2)), int(dm.group(3)))
+            except ValueError:
+                pass
+
+    priority = "P1"
+    if re.search(r"(?<![A-Za-z0-9])P0(?![A-Za-z0-9])|最高优|高优|紧急|必须|核心", raw, re.IGNORECASE):
+        priority = "P0"
+    elif re.search(r"(?<![A-Za-z0-9])P2(?![A-Za-z0-9])|低优|顺延|有空", raw, re.IGNORECASE):
+        priority = "P2"
+
+    recur = ""
+    if re.search(r"每天|每日", raw):
+        recur = "daily"
+    elif re.search(r"工作日|周一到周五|周一至周五", raw):
+        recur = "weekdays"
+    elif re.search(r"每周末|周末", raw):
+        recur = "weekends"
+    elif re.search(r"每周", raw):
+        recur = "weekly"
+
+    start_time = ""
+    end_time = ""
+    slot_label = ""
+    is_loose = bool(re.search(r"松散|大块|弹性|批量|几件事", raw))
+
+    # Match explicit time range like 14:00-17:00 or 下午2点到5点
+    hm_range = re.search(r"(\d{1,2}):(\d{2})\s*(?:-|–|~|到|至)\s*(\d{1,2}):(\d{2})", raw)
+    cn_range = re.search(r"(上午|下午|晚上|晚间)?\s*(\d{1,2})\s*点(?:(\d{1,2})分?|半)?\s*(?:-|–|~|到|至)\s*(上午|下午|晚上|晚间)?\s*(\d{1,2})\s*点(?:(\d{1,2})分?|半)?", raw)
+    if hm_range:
+        sh, sm, eh, em = int(hm_range.group(1)), int(hm_range.group(2)), int(hm_range.group(3)), int(hm_range.group(4))
+        if 0 <= sh <= 23 and 0 <= eh <= 23:
+            start_time = f"{sh:02d}:{sm:02d}"
+            end_time = f"{eh:02d}:{em:02d}"
+    elif cn_range:
+        p1, sh_s, sm_s, p2, eh_s, em_s = cn_range.groups()
+        sh, eh = int(sh_s), int(eh_s)
+        sm = 30 if "半" in cn_range.group(0).split("到")[0] else int(sm_s or 0)
+        em = 30 if ("半" in cn_range.group(0) and not em_s and cn_range.group(0).endswith("半")) else int(em_s or 0)
+        if p1 in ("下午", "晚上", "晚间") and sh < 12:
+            sh += 12
+        if (p2 or p1) in ("下午", "晚上", "晚间") and eh < 12:
+            eh += 12
+        if eh <= sh and eh < 12:
+            eh += 12
+        if 0 <= sh <= 23 and 0 <= eh <= 23 and eh > sh:
+            start_time = f"{sh:02d}:{sm:02d}"
+            end_time = f"{eh:02d}:{em:02d}"
+        if p1:
+            slot_label = "晚间" if p1 in ("晚上", "晚间") else p1
+
+    if not start_time:
+        if "上午" in raw or "早上" in raw:
+            slot_label = "上午"
+            start_time, end_time = ("09:00", "12:00") if is_loose else ("09:30", "10:30")
+        elif "下午" in raw:
+            slot_label = "下午"
+            start_time, end_time = ("14:00", "18:00") if is_loose else ("14:00", "15:00")
+        elif "晚上" in raw or "晚间" in raw:
+            slot_label = "晚间"
+            start_time, end_time = ("19:00", "22:00") if is_loose else ("20:00", "21:00")
+        else:
+            start_time, end_time = "09:30", "10:30"
+
+    sub_items: List[Dict[str, Any]] = []
+    if is_loose:
+        colon_m = re.search(r"[：:]\s*(.+)$", raw)
+        candidate = colon_m.group(1) if colon_m else raw
+        candidate = re.sub(r"(P[012]|每天|工作日|周末|每周|重复|松散排布|松散安排|松散)", "", candidate, flags=re.IGNORECASE)
+        pieces = [p.strip(" ，,。.;；") for p in re.split(r"[、，,;；\n]", candidate) if p.strip(" ，,。.;；")]
+        if len(pieces) >= 2:
+            sub_items = [{"id": new_id("si"), "title": p[:120], "done": False} for p in pieces[:10]]
+
+    # Clean concise title
+    clean_title = re.sub(
+        r"(今天|明天|后天|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}:\d{2}\s*[-–~到至]\s*\d{1,2}:\d{2}|(上午|下午|晚上|晚间)?\s*\d{1,2}\s*点(半|\d{1,2}分?)?\s*[-–~到至]\s*(上午|下午|晚上|晚间)?\s*\d{1,2}\s*点(半|\d{1,2}分?)?|每天重复|每日重复|每天|工作日重复|每周末重复|每周重复|松散安排|松散排布|锁定时段|锁定该?时间块|固定时段|(?<![A-Za-z0-9])P[012](?:最高优|高优|重要|常规|低优)?(?![A-Za-z0-9]))",
+        " ",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    clean_title = re.sub(r"^[\s，,：:；;、]+|[\s，,：:；;、]+$", "", clean_title)
+    clean_title = re.sub(r"\s{2,}", " ", clean_title).strip()
+    if len(clean_title) > 48:
+        clean_title = clean_title[:48].rstrip("，,、 ")
+    if not clean_title:
+        clean_title = f"{slot_label or '今日'}专注时段" if is_loose else raw[:40]
+
+    is_locked = bool(re.search(r"锁定|固定|不可移动", raw))
+    s_m = parse_hhmm(start_time) or 570
+    e_m = parse_hhmm(end_time) or (s_m + 60)
+    dur = max(15, e_m - s_m) if e_m > s_m else 60
+    return {
+        "title": clean_title,
+        "description": raw if raw != clean_title else "",
+        "priority": priority,
+        "scheduled_date": sched_date.isoformat(),
+        "start_time": start_time,
+        "end_time": end_time,
+        "duration_minutes": dur,
+        "is_locked": is_locked,
+        "schedule_mode": "loose" if is_loose else "exact",
+        "time_slot_label": slot_label if is_loose else "",
+        "sub_items": sub_items,
+        "recurrence_rule": recur,
+        "goal_id": None,
+        "source": "heuristic",
+    }
+
+
+@router.post("/tasks/parse-natural")
+async def parse_natural_task(payload: TaskParseRequest):
+    """Parse a natural-language sentence into structured Create Task form fields (AI-first with smart heuristic fallback)."""
+    tz_name = _db_mod.db.get_setting("timezone", "Asia/Shanghai")
+    today_dt = get_local_now(tz_name).date()
+    base_dt = today_dt
+    ref_raw = (payload.default_date or payload.reference_date or "").strip()
+    if ref_raw:
+        try:
+            base_dt = datetime.strptime(ref_raw[:10], "%Y-%m-%d").date()
+        except ValueError:
+            base_dt = today_dt
+
+    fallback = _heuristic_parse_natural_task(payload.text, base_dt)
+
+    with _db_mod.db.session() as conn:
+        goals = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, title, level, tag FROM goals WHERE status = 'active' AND deleted_at = '' AND is_draft = 0 ORDER BY updated_at DESC LIMIT 20"
+            ).fetchall()
+        ]
+
+    from backend.services.llm_router import llm_router
+
+    def _extract_json_obj(raw_txt: str) -> Optional[Dict[str, Any]]:
+        s = str(raw_txt or "").strip()
+        if not s:
+            return None
+        fenced = re.search(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", s)
+        if fenced:
+            s = fenced.group(1)
+        start_i = s.find("{")
+        end_i = s.rfind("}")
+        if start_i != -1 and end_i > start_i:
+            try:
+                obj = json.loads(s[start_i : end_i + 1])
+                return obj if isinstance(obj, dict) else None
+            except Exception:
+                return None
+        return None
+
+    goals_brief = "\n".join(f"- id={g['id']} [{g['level']}] {g['title']} (tag={g.get('tag') or ''})" for g in goals) or "暂无活跃目标"
+    sys_prompt = (
+        "你是 Clotho 的日程表单结构化解析助手。把用户的一段自然语言拆解为严格的 JSON 对象，用于自动填充新建日程表单。\n"
+        f"当前基准日期为 {base_dt.isoformat()}（今天是 {today_dt.isoformat()}）。\n"
+        "严格输出 JSON，不要输出多余说明文字，字段格式：\n"
+        "{\n"
+        '  "title": "精简清晰的日程标题（不超过30字，不带[标签:]前缀）",\n'
+        '  "description": "补充执行要点或上下文，无则空字符串",\n'
+        '  "priority": "P0|P1|P2",\n'
+        '  "scheduled_date": "YYYY-MM-DD",\n'
+        '  "schedule_mode": "exact|loose",\n'
+        '  "time_slot_label": "若为 loose 则填 上午/下午/晚间/自定义，否则空字符串",\n'
+        '  "start_time": "HH:MM（全天待办则留空）",\n'
+        '  "end_time": "HH:MM（全天待办则留空）",\n'
+        '  "duration_minutes": 60,\n'
+        '  "sub_items": [{"title": "松散时段内的具体事项", "done": false}],\n'
+        '  "recurrence_rule": "|daily|weekdays|weekends|weekly",\n'
+        '  "goal_id": "最匹配的活跃目标 id 或 null"\n'
+        "}\n"
+        f"用户活跃目标列表：\n{goals_brief}"
+    )
+
+    try:
+        resp = await llm_router.chat(
+            [
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": payload.text.strip()},
+            ],
+            scene="reschedule",
+            temperature=0.2,
+            max_tokens=900,
+        )
+        parsed = _extract_json_obj(resp.content)
+        if isinstance(parsed, dict) and str(parsed.get("title") or "").strip():
+            valid_goal_ids = {g["id"] for g in goals}
+            g_id = parsed.get("goal_id") if parsed.get("goal_id") in valid_goal_ids else None
+            st = str(parsed.get("start_time") or "").strip()
+            et = str(parsed.get("end_time") or "").strip()
+            if st and parse_hhmm(st) is None:
+                st = fallback["start_time"]
+            if et and parse_hhmm(et) is None:
+                et = fallback["end_time"]
+            s_m = parse_hhmm(st)
+            e_m = parse_hhmm(et)
+            dur = int(parsed.get("duration_minutes") or fallback["duration_minutes"] or 60)
+            if s_m is not None and e_m is not None and e_m > s_m:
+                dur = e_m - s_m
+            prio = str(parsed.get("priority") or "P1").upper()
+            if prio not in ("P0", "P1", "P2"):
+                prio = fallback["priority"]
+            smode = str(parsed.get("schedule_mode") or "exact").lower()
+            if smode not in ("exact", "loose"):
+                smode = fallback["schedule_mode"]
+            rec = str(parsed.get("recurrence_rule") or "").lower()
+            if rec not in VALID_RECURRENCE_RULES:
+                rec = fallback["recurrence_rule"]
+            sdate = str(parsed.get("scheduled_date") or fallback["scheduled_date"]).strip()[:10]
+            try:
+                datetime.strptime(sdate, "%Y-%m-%d")
+            except ValueError:
+                sdate = fallback["scheduled_date"]
+            return {
+                "engine": "llm",
+                "parsed": {
+                    "title": str(parsed.get("title")).strip()[:160],
+                    "description": str(parsed.get("description") or "").strip(),
+                    "priority": prio,
+                    "scheduled_date": sdate,
+                    "start_time": st,
+                    "end_time": et,
+                    "duration_minutes": max(5, min(720, dur)),
+                    "is_locked": bool(parsed.get("is_locked", fallback["is_locked"])),
+                    "schedule_mode": smode,
+                    "time_slot_label": str(parsed.get("time_slot_label") or "").strip()[:40],
+                    "sub_items": _normalize_sub_items(parsed.get("sub_items") or []),
+                    "recurrence_rule": rec,
+                    "goal_id": g_id,
+                    "source": "ai",
+                    "model_used": resp.model_used,
+                },
+            }
+    except Exception:
+        pass
+
+    return {"engine": "heuristic", "parsed": fallback}
+
+
 @router.post("/tasks")
 async def create_task(payload: TaskCreate):
     tid = new_id("tsk")
@@ -403,18 +741,15 @@ async def create_task(payload: TaskCreate):
                 now,
             ),
         )
-    notion_synced = False
-    warning: Optional[str] = None
-    cfg = notion_sync.get_config(include_token=False)
-    if cfg["enabled"] and cfg["auto_sync"]:
-        try:
-            page_id = await notion_sync.sync_task(tid)
-            notion_synced = bool(page_id)
-        except Exception as exc:
-            warning = str(exc)
+    sync_out = await _execute_task_sync_targets(tid, payload.scheduled_date, payload.sync_targets, legacy_sync_notion=False)
     with _db_mod.db.session() as conn:
         row = _serialize_task_row(conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone())
-    return {"task": row, "notion_synced": notion_synced, "notion_warning": warning}
+    return {
+        "task": row,
+        "notion_synced": sync_out["notion_synced"],
+        "notion_warning": sync_out["notion_warning"],
+        "sync_results": sync_out["sync_results"],
+    }
 
 
 @router.patch("/tasks/{task_id}")
@@ -546,77 +881,15 @@ async def update_task(task_id: str, payload: TaskPatch):
                     list(prop_fields.values()) + [series_id, task_id, existing.get("scheduled_date") or ""],
                 )
 
-    notion_synced = False
-    warning: Optional[str] = None
-    sync_results: Dict[str, Any] = {}
-    cfg = notion_sync.get_config(include_token=False)
-
-    if payload.sync_targets is not None:
-        from backend.services.integrations_service import integrations_service
-
-        targets = [str(t).strip().lower() for t in payload.sync_targets if str(t).strip()]
-        if "notion" in targets:
-            if cfg["enabled"] and cfg["has_token"]:
-                try:
-                    page_id = await notion_sync.sync_task(task_id)
-                    notion_synced = bool(page_id)
-                    sync_results["notion"] = {"synced": notion_synced}
-                except Exception as exc:
-                    warning = str(exc)
-                    sync_results["notion"] = {"synced": False, "warning": warning}
-            else:
-                sync_results["notion"] = {"synced": False, "warning": "Notion 尚未完成配置"}
-
-        if "obsidian" in targets:
-            obs_cfg = integrations_service.get_obsidian_config()
-            if obs_cfg["enabled"] and obs_cfg["vault_path"]:
-                try:
-                    obs_res = integrations_service.sync_to_obsidian_vault()
-                    sync_results["obsidian"] = {"synced": True, "mode": "vault_dir", "written_files": obs_res.get("written_files", 0)}
-                except Exception as exc:
-                    sync_results["obsidian"] = {"synced": False, "warning": str(exc)}
-            elif obs_cfg["enabled"] and obs_cfg["vault_name"]:
-                try:
-                    target_day = eff_date or get_local_now(_db_mod.db.get_setting("timezone", "Asia/Shanghai")).strftime("%Y-%m-%d")
-                    uri_res = integrations_service.build_obsidian_daily_uri(target_day)
-                    sync_results["obsidian"] = {"synced": True, "mode": "uri", "uri": uri_res.get("uri", "")}
-                except Exception as exc:
-                    sync_results["obsidian"] = {"synced": False, "warning": str(exc)}
-            else:
-                sync_results["obsidian"] = {"synced": False, "warning": "Obsidian 尚未完成配置"}
-
-        if "apple_calendar" in targets:
-            ac_cfg = integrations_service.get_apple_calendar_config(include_secret=False)
-            ac_ready = bool(
-                ac_cfg["enabled"]
-                and (
-                    ac_cfg["mode"] in ("ics_feed", "both")
-                    or (ac_cfg["caldav_username"] and ac_cfg["has_caldav_password"])
-                )
-            )
-            if ac_ready:
-                raw_ac = dict(_db_mod.db.get_setting("apple_calendar_config", {}) or {})
-                raw_ac["last_synced_at"] = utc_now_iso()
-                _db_mod.db.set_setting("apple_calendar_config", raw_ac)
-                sync_results["apple_calendar"] = {"synced": True, "mode": ac_cfg["mode"]}
-            else:
-                sync_results["apple_calendar"] = {"synced": False, "warning": "苹果日历尚未完成配置"}
-    elif cfg["enabled"] and (cfg["auto_sync"] or payload.sync_notion):
-        try:
-            page_id = await notion_sync.sync_task(task_id)
-            notion_synced = bool(page_id)
-            sync_results["notion"] = {"synced": notion_synced}
-        except Exception as exc:
-            warning = str(exc)
-            sync_results["notion"] = {"synced": False, "warning": warning}
+    sync_out = await _execute_task_sync_targets(task_id, eff_date, payload.sync_targets, legacy_sync_notion=payload.sync_notion)
 
     with _db_mod.db.session() as conn:
         updated = _serialize_task_row(conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone())
     return {
         "task": updated,
-        "notion_synced": notion_synced,
-        "notion_warning": warning,
-        "sync_results": sync_results,
+        "notion_synced": sync_out["notion_synced"],
+        "notion_warning": sync_out["notion_warning"],
+        "sync_results": sync_out["sync_results"],
     }
 
 
