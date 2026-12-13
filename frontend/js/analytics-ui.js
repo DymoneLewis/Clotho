@@ -5,6 +5,7 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
     LEVEL_CN,
     TASK_STATUS_CN,
     renderInfoTip,
+    renderXpProgressBarHtml,
     swapPanePreservingScroll,
     showConfirmDialog,
     copyText,
@@ -693,11 +694,10 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
                 <span>${item.objTitle ? `所属：${escapeHtml(item.objTitle)}` : ""}</span>
                 <span>原进度 ${item.oldP}% → <strong style="color:var(--text-strong)">当前 ${item.newP}%</strong> <span class="rev-delta-pill ${deltaClass}">${deltaText}</span></span>
               </div>
-              <div class="rev-slim-bar">
-                <span class="rev-bar-old" style="width:${item.oldP}%"></span>
-                <span class="rev-bar-new" style="width:${item.newP}%"></span>
-                ${delta > 0 ? `<span class="rev-bar-gain" style="left:${baseWidth}%;width:${delta}%"></span>` : ""}
-              </div>
+              ${renderXpProgressBarHtml(
+                { hasBar: true, base: item.oldP, target: item.newP },
+                { leftLabel: `原进度 ${item.oldP}%`, rightLabel: `当前 ${item.newP}%`, size: "sm" }
+              )}
               ${item.evidence ? `<div class="rev-acc-evidence">客观依据：${escapeHtml(item.evidence)}</div>` : ""}
             </div>
           </div>
@@ -742,13 +742,10 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
                 <span>当前进度 <strong style="color:var(--text-strong)">${newP}%</strong></span>
                 <span>变化：${oldP}% → ${newP}% <span class="rev-delta-pill ${deltaClass}">${deltaText}</span></span>
               </div>
-              <div class="rev-wb-axis"><span>0%</span><span>25%</span><span>50%</span><span>75%</span><span>100%</span></div>
-              <div class="rev-wb-dumbbell">
-                <span class="rev-wb-rail"></span>
-                <span class="rev-wb-span ${isDown ? "is-down" : ""}" style="left:${leftPct}%;width:${spanPct}%"></span>
-                <span class="rev-wb-dot is-old" style="left:${oldP}%"></span>
-                <span class="rev-wb-dot is-new ${isDown ? "is-down" : ""}" style="left:${newP}%"></span>
-              </div>
+              ${renderXpProgressBarHtml(
+                { hasBar: true, base: oldP, target: newP },
+                { leftLabel: `回写前 ${oldP}%`, rightLabel: `回写后 ${newP}%`, size: "sm" }
+              )}
               ${wb.evidence ? `<div class="rev-acc-evidence">回写依据：${escapeHtml(wb.evidence)}</div>` : ""}
             </div>
           </div>
@@ -807,7 +804,7 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
           </div>
           ${
             wbSorted.length
-              ? `<div class="rev-acc-list">${wbAccHtml}</div>`
+              ? `<div class="rev-kr-grid-2col" id="rev-wb-grid">${wbAccHtml}</div>`
               : `<div style="font-size:12.5px;color:var(--text-muted);padding:6px 2px">本周期未触发 OKR/KR 进度自动回写。</div>`
           }
         </div>

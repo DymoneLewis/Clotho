@@ -1,4 +1,4 @@
-/* Clotho — Interactive Onboarding & Feature Guide Modal */
+/* Clotho — User-Centric Modular Handbook & First-Run Welcome */
 window.ClothoGuide = function initClothoGuide(ctx) {
   const { escapeHtml } = window.ClothoAPI;
   const { openModal, closeModal } = window.ClothoUI;
@@ -8,25 +8,6 @@ window.ClothoGuide = function initClothoGuide(ctx) {
     const p = state.userProfile;
     const raw = (p && (p.id || p.username)) || "default";
     return String(raw).trim().toLowerCase();
-  }
-
-  function getCompletedGuideSteps() {
-    try {
-      const raw = localStorage.getItem(`clotho_guide_steps_${getGuideUserKey()}`);
-      const arr = raw ? JSON.parse(raw) : [];
-      return Array.isArray(arr) ? arr : [];
-    } catch {
-      return [];
-    }
-  }
-
-  function markGuideStepDone(stepId) {
-    if (!stepId) return;
-    const done = new Set(getCompletedGuideSteps());
-    done.add(stepId);
-    try {
-      localStorage.setItem(`clotho_guide_steps_${getGuideUserKey()}`, JSON.stringify(Array.from(done)));
-    } catch {}
   }
 
   function maybeShowFirstLoginGuide() {
@@ -44,244 +25,163 @@ window.ClothoGuide = function initClothoGuide(ctx) {
     }, 360);
   }
 
-  function buildGuideChapters() {
+  function buildGuideModules() {
     return [
       {
-        id: "models",
-        shortLabel: "配置模型",
-        title: "第一步：配置你的 AI 模型与自动回退",
-        ctaLabel: "前往配置 AI 模型 →",
-        animCaption: "模型调用链路：配密钥 → 跑主力 → 异常切备用",
-        animHtml: `
-          <div class="ga-box" style="align-items:center">
-            <svg class="guide-flow-svg" viewBox="0 0 250 176" aria-hidden="true">
-              <defs>
-                <marker id="ga-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--blue)" />
-                </marker>
-              </defs>
-              <!-- Node 1 -->
-              <rect x="26" y="8" width="198" height="36" rx="10" class="ga-node-seq3" style="animation-delay:0s" />
-              <text x="125" y="24" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text-strong)">① 选厂商并填入 API Key</text>
-              <text x="125" y="38" text-anchor="middle" font-size="9.5" fill="var(--text)">弹窗内附各厂商指南与申请链接</text>
-
-              <line x1="125" y1="44" x2="125" y2="68" stroke="var(--blue)" stroke-width="1.5" class="ga-sync-line" marker-end="url(#ga-arr)" />
-
-              <!-- Node 2 -->
-              <rect x="22" y="72" width="206" height="36" rx="10" class="ga-node-seq3" style="animation-delay:1.6s" />
-              <text x="125" y="88" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text-strong)">② 主力模型稳定响应</text>
-              <text x="125" y="102" text-anchor="middle" font-size="9.5" fill="var(--text)">支持随时在顶栏热切换默认模型</text>
-
-              <line x1="125" y1="108" x2="125" y2="132" stroke="var(--blue)" stroke-width="1.5" class="ga-sync-line" marker-end="url(#ga-arr)" />
-              <rect x="78" y="113" width="94" height="14" rx="7" fill="var(--bg)" />
-              <text x="125" y="123" text-anchor="middle" font-size="9.5" fill="var(--text-strong)">遇 503 自动回退</text>
-
-              <!-- Node 3 -->
-              <rect x="30" y="136" width="190" height="34" rx="10" class="ga-node-seq3" style="animation-delay:3.2s" />
-              <text x="125" y="152" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text-strong)">③ 备用模型无感接管</text>
-              <text x="125" y="164" text-anchor="middle" font-size="9.5" fill="var(--text)">保障规划、排程与复盘持续不中断</text>
-            </svg>
-          </div>
-        `,
+        id: "start",
+        badge: "核心上手",
+        title: "双交互模式与 AI 模型引擎",
+        subtitle: "先选顺手的交互方式、配好模型，Clotho 就能陪你把想法织进每一天",
+        ctaLabel: "前往配置 AI 模型",
         ctaAction: () => {
           state.settingsTab = "models";
           switchView("settings");
         },
-        cards: [
+        icon: `<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.5l1.6 4.4 4.4 1.6-4.4 1.6L10 14.5l-1.6-4.4L4 8.5l4.4-1.6L10 2.5Z"/><path d="M15.4 13.4l.7 1.9 1.9.7-1.9.7-.7 1.9-.7-1.9-1.9-.7 1.9-.7.7-1.9Z"/></svg>`,
+        sections: [
           {
-            title: "① 1 分钟接入主力 AI 模型",
-            list: [
-              "前往「设置 → AI 模型 → + 添加模型」，选择 OpenAI / Google Gemini / DeepSeek / Claude / OpenRouter 或本地 Ollama。",
-              "弹窗内已集成对应厂商的配置指南（可折叠展开）与官方 API Key 申请直达链接，填完后点「测试连通」确认畅通。",
+            heading: "传统模式 vs 对话模式：随时按状态切换",
+            points: [
+              "顶栏左上角的「传统 / 对话」开关支持随时秒切，数据完全互通。",
+              "传统模式：表单与信息密度高，适合目标清晰、想快速手动编辑与纵览全局时使用。",
+              "对话模式（Agent）：低思考负担设计——目标和计划页支持 AI 提问与选择题细化，自动做现实负载体检；日程页聚焦「当前这一件」票据卡片与右下角水池悬浮球。",
             ],
           },
           {
-            title: "② 双交互模式随时切换（传统模式 / 对话模式）",
-            list: [
-              "点击顶部导航栏「传统 / 对话」开关或「设置 → 主题与外观」可一键切换交互模式。",
-              "对话模式（Agent）专为低思考负担设计：目标与计划页转为 AI 对话选择题细化 + 现实负载体检，日程页聚合为时间轴 + 右下角悬浮球助手，复盘页提炼 30 秒简报并一键带入下周计划。",
+            heading: "1 分钟接入 AI 模型 + 503 自动兜底",
+            points: [
+              "前往「系统设置 → AI 模型管理 → + 添加模型」，支持 OpenAI、Google Gemini、DeepSeek、Claude、OpenRouter 与本地 Ollama，弹窗内置各厂商申请指南与直达链接。",
+              "建议配置 2 个模型（如主力 Gemini + 备用 DeepSeek）并开启自动回退；遇上游高峰 503 拥堵时自动无感切换，平时也可在右上角模型栏一键热切。",
+            ],
+          },
+        ],
+      },
+      {
+        id: "today",
+        badge: "每日执行",
+        title: "日程安排与动态重排",
+        subtitle: "从精确时刻到松散时段，突发打断也能一键重排不慌乱",
+        ctaLabel: "打开日程安排",
+        ctaAction: () => switchView("today"),
+        icon: `<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="14" height="13" rx="2.5"/><path d="M3 8h14M6.8 2.2v2.6M13.2 2.2v2.6"/></svg>`,
+        sections: [
+          {
+            heading: "三种排布方式 + AI 一句话建日程",
+            points: [
+              "精确时段：指定具体起止时刻与提醒；时间轴视图自动多列排布，重叠日程互不遮挡。",
+              "松散时段：不想精确到分钟？选「上午 / 下午 / 晚间」并列出几件想做的事，时段结束点「快速结算」勾选完成项，未完自动顺延明天。",
+              "AI 一句话填表：在「新建日程任务」顶部输入自然语言（如“明天下午2点到4点评审会，P0高优，锁定时段，每周重复”），点击「AI 填充」自动填好所有字段。",
             ],
           },
           {
-            title: "③ 多模型热切换 + 故障自动兜底",
-            list: [
-              "建议配置 2 个模型（例如 Gemini + DeepSeek），并在模型路由中勾选「自动回退」，遇 503 高峰拥堵时自动无感切换。",
-              "平时可随时点击右上角模型切换器秒切当前默认模型。",
+            heading: "周期性定点日程、动态重排与悬浮球",
+            points: [
+              "重复周期支持按钮直选「不重复 / 每天 / 工作日 / 每周末 / 每周」，固定习惯自动定时出现在日程清单中。",
+              "突发起晚、临时插队或状态不佳时，使用动态重排（传统模式展开助手，对话模式点右下角液态玻璃水池悬浮球）重新编排；已开启「锁定时间块」开关的会议不会被挪动。",
+              "悬浮球内水位线随今日完成率实时上升；对话模式顶部的票据式聚焦卡片在点击「做完了」后会以检票撕开动效清爽收尾。",
             ],
           },
         ],
       },
       {
         id: "goals",
-        shortLabel: "目标与草案",
-        title: "第二步：制定 OKR 并由 AI 拆解计划草案",
-        ctaLabel: "前往目标制定 →",
-        animCaption: "目标落地闭环：定目标 → 拆 KR → 拟草案 → 落日程",
-        animHtml: `
-          <div class="ga-box" style="align-items:center">
-            <svg class="guide-flow-svg" viewBox="0 0 250 178" aria-hidden="true">
-              <defs>
-                <marker id="ga-arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--blue)" />
-                </marker>
-              </defs>
-              <!-- Step 1: Objective -->
-              <rect x="40" y="6" width="170" height="28" rx="9" class="ga-node-seq4" style="animation-delay:0s" />
-              <text x="125" y="24" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text-strong)">① Objective 核心目标</text>
-
-              <path d="M100 34 L66 52 M150 34 L184 52" stroke="var(--blue)" stroke-width="1.35" class="ga-sync-line" fill="none" />
-
-              <!-- Step 2: KR1 & KR2 -->
-              <rect x="14" y="54" width="104" height="26" rx="8" class="ga-node-seq4" style="animation-delay:1.5s" />
-              <text x="66" y="71" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--text-strong)">② KR 1 定量指标</text>
-              <rect x="132" y="54" width="104" height="26" rx="8" class="ga-node-seq4" style="animation-delay:1.5s" />
-              <text x="184" y="71" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--text-strong)">② KR 2 权重拆解</text>
-
-              <path d="M66 80 L114 100 M184 80 L136 100" stroke="var(--blue)" stroke-width="1.35" class="ga-sync-line" fill="none" />
-
-              <!-- Step 3: Plan Draft -->
-              <rect x="26" y="102" width="198" height="28" rx="9" class="ga-node-seq4" style="animation-delay:3s" />
-              <text x="125" y="120" text-anchor="middle" font-size="11" font-weight="600" fill="var(--text-strong)">③ AI 起草计划草案（审阅迭代）</text>
-
-              <line x1="125" y1="130" x2="125" y2="146" stroke="var(--blue)" stroke-width="1.5" class="ga-sync-line" marker-end="url(#ga-arr2)" />
-
-              <!-- Step 4: Daily Schedule -->
-              <rect x="30" y="148" width="190" height="26" rx="9" class="ga-node-seq4" style="animation-delay:4.5s" />
-              <text x="125" y="165" text-anchor="middle" font-size="11" font-weight="600" fill="var(--text-strong)">④ 采纳落盘 → 排入每日日程</text>
-            </svg>
-          </div>
-        `,
+        badge: "方向锚定",
+        title: "目标制定与标签云图（OKR）",
+        subtitle: "把模糊想法拆成可量化的年 / 月 / 周 OKR，并用标签串联所有执行",
+        ctaLabel: "前往目标制定",
         ctaAction: () => switchView("goals"),
-        cards: [
+        icon: `<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7.2"/><circle cx="10" cy="10" r="3.4"/><circle cx="10" cy="10" r="0.9" fill="currentColor" stroke="none"/></svg>`,
+        sections: [
           {
-            title: "① AI 对话生成年度目标 + 一键逐层拆解 & 标签体系",
-            list: [
-              "在「目标制定」点击「AI 生成年度目标」，说一段话即可通过开放性选择题与 AI 迭代打磨年度 OKR，确定后支持一键拆解月度 OKR，月度也可一键拆解周度 OKR。",
-              "若先建了周度 OKR 再补月度 OKR，可在未归类周度 OKR 上点击「关联月度 OKR」一键归类。",
-              "系统为年度目标维护精简的「目标标签」（每年度上限 12 个，支持 AI 自动打标与补全历史标签、按关联 KR 数降序管理），月/周目标自动复用同年度标签。",
+            heading: "年 → 月 → 周三级拆解与 AI 辅助梳理",
+            points: [
+              "只需写下你的模糊想法，AI 会通过开放式选择题帮你明确衡量标准与权重，生成年度目标后支持一键拆解为月度目标。",
+              "若先定了周目标后补月目标，可在目标页使用「一键关联月度 KR」自动归类对齐，保证进度层层汇总不掉链。",
             ],
           },
           {
-            title: "② 计划拟定：标签方形云图 + 三档推进方案卡片 Tab 对比",
-            list: [
-              "进入「计划拟定」，在「这次计划主要打算做什么呢？」方形云图中按重要度依次点选目标标签（标签下目标达成进度越低面积越大），并在下方 Markdown 富文本输入框补充约束。",
-              "AI 每次自动产出「硬核 / 普通 / 休闲」三档对比方案，点选卡片 Tab 即可展开查看结构化的目标推进预测、预计达成时长与节奏说明，满意后按档采纳落盘。",
-            ],
-          },
-        ],
-      },
-      {
-        id: "schedule",
-        shortLabel: "日程与重排",
-        title: "第三步：高效打卡执行与突发动态重排",
-        ctaLabel: "打开今日日程 →",
-        animCaption: "突发插会/起晚时，保护 P0 任务并智能顺延其余事项",
-        animHtml: `
-          <div class="ga-box">
-            <div class="ga-pill-row ga-urgent-drop">
-              <span>突发：临时紧急插会 30m</span>
-              <span>插入</span>
-            </div>
-            <div class="ga-pill-row ga-task-shift">
-              <span>P0 核心开发任务</span>
-              <span class="badge badge-approved">优先保护</span>
-            </div>
-            <div class="ga-pill-row ga-task-shift" style="opacity:0.78">
-              <span>P2 常规整理任务</span>
-              <span class="badge badge-P2">智能顺延</span>
-            </div>
-          </div>
-        `,
-        ctaAction: () => switchView("today"),
-        cards: [
-          {
-            title: "① 完成打卡时顺手写 1 句「进展记录」",
-            desc: "每项任务完成、中断或顺延时，简短记录客观产出（如“完成 3/5 接口联调”）。这些一手事实将直接驱动周/月/年复盘和 OKR 自动回写。",
-          },
-          {
-            title: "② 空日程云图生成 & 突发动态重排 & 全量未完成队列",
-            list: [
-              "今日日程为空时，直接点选目标标签云图或用富文本/Markdown 输入想法，一键生成今日时间块；已有日程遇到突发变化时，智能重排自动保护进行中与 P0 任务。",
-              "各模块页面顶部会实时展示当前模块全部未完成 AI 任务，历史生成结果可随时在右上角「AI 队列」查看与重试。",
+            heading: "目标标签体系与关键词云图",
+            points: [
+              "每个年度最多维护 12 个精炼标签（如「画画」「身体健康」），新建年目标自动提炼，月/周目标自动复用；老数据也可在「目标标签」弹窗中一键 AI 补全。",
+              "在新建计划或排今日日程时，系统会根据标签达成率生成方形关键词云图——进度越落后方块越大，按优先顺序点选即可告诉 AI 这次重点推进什么。",
             ],
           },
         ],
       },
       {
-        id: "review",
-        shortLabel: "复盘与生态",
-        title: "第四步：图表化周期复盘 & 外部生态留痕",
-        ctaLabel: "前往周期复盘 →",
-        animCaption: "复盘自动回写 OKR，并一键留痕至 Notion / Obsidian / 日历",
-        animHtml: `
-          <div class="ga-box" style="align-items:center">
-            <svg width="240" height="132" viewBox="0 0 240 132" aria-hidden="true">
-              <line x1="120" y1="66" x2="46" y2="28" stroke="var(--blue)" stroke-width="2" class="ga-sync-line" />
-              <line x1="120" y1="66" x2="196" y2="28" stroke="#30d158" stroke-width="2" class="ga-sync-line" />
-              <line x1="120" y1="66" x2="120" y2="112" stroke="#ff9f0a" stroke-width="2" class="ga-sync-line" />
-              <rect x="86" y="48" width="68" height="36" rx="10" fill="var(--callout-blue-bg)" stroke="var(--blue)" stroke-width="1.5" />
-              <text x="120" y="70" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-strong)">Clotho</text>
-              <rect x="12" y="10" width="68" height="28" rx="8" fill="var(--surface)" stroke="var(--border)" />
-              <text x="46" y="28" text-anchor="middle" font-size="11" fill="var(--text-strong)">Notion</text>
-              <rect x="158" y="10" width="74" height="28" rx="8" fill="var(--surface)" stroke="var(--border)" />
-              <text x="195" y="28" text-anchor="middle" font-size="11" fill="var(--text-strong)">Obsidian</text>
-              <rect x="76" y="98" width="88" height="28" rx="8" fill="var(--surface)" stroke="var(--border)" />
-              <text x="120" y="116" text-anchor="middle" font-size="11" fill="var(--text-strong)">苹果日历</text>
-            </svg>
-          </div>
-        `,
-        ctaAction: () => switchView("reviews"),
-        cards: [
+        id: "drafts",
+        badge: "节奏规划",
+        title: "计划拟定与三档推进方案",
+        subtitle: "硬核 / 普通 / 休闲三档透明对比，先看预期进展与风险再落盘",
+        ctaLabel: "前往计划拟定",
+        ctaAction: () => switchView("drafts"),
+        icon: `<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.8h7.5l3.5 3.5V16a1.2 1.2 0 0 1-1.2 1.2h-9.8A1.2 1.2 0 0 1 3.3 16V4a1.2 1.2 0 0 1 1.2-1.2Z"/><path d="M11.6 2.8v3.8h3.8M6.5 10.2h7M6.5 13.4h4.5"/></svg>`,
+        sections: [
           {
-            title: "① 异步周期复盘：图表 / 纯文本双模式 + 吸底收起",
-            list: [
-              "点击生成周/月/年复盘后自动在后台运行并回写 OKR 进度；左侧历史复盘列表支持吸顶与无感切换。",
-              "图表模式下提供两列 OKR 总览与两列 KR 评估手风琴卡片（KR 权重前置展示），展开较多记录时收起按钮自动吸附在页面底部方便随时收起。",
+            heading: "三档方案对比与风险评估",
+            points: [
+              "每次起草计划，AI 会同步给出「硬核模式」「普通模式」「休闲模式」三档方案，一目了然对比每档的方案说明、预计达成时长（含按期达成风险评估）与目标推进预测 XP 进度条。",
+              "结构化日程清单按计划周期自动分组展示（日计划按上午/下午/晚上，周计划按周一~周日，月计划按周，年计划按月），点击正文右上角图标可在计划文档与任务清单间无缝切换。",
             ],
           },
           {
-            title: "② Notion / Obsidian / 苹果日历三端留痕",
-            desc: "进入「设置 → 生态联动」，每个系统卡片内都附有可折叠的详细留痕教程，按需启用即可打通个人知识库与日历。",
+            heading: "多轮审阅修订与异步 AI 队列",
+            points: [
+              "对草案有调整意见时，传统模式可在底部留言让 AI 修订为下一版本（v2 / v3），对话模式直接继续发消息即可迭代；满意后再点击「采纳并落盘」写入日程。",
+              "所有 AI 耗时生成（计划草案、复盘、动态重排、OKR 提炼）均在后台异步运行，随时点顶栏「AI 队列」查看实时进度或重试失败任务。",
+            ],
           },
         ],
       },
       {
-        id: "theme",
-        shortLabel: "主题与安全",
-        title: "第五步：动态主题彩蛋、推送提醒与隐私加密",
-        ctaLabel: "前往外观与安全设置 →",
-        animCaption: "雪花/星星会落在卡片边缘堆叠，打字时欢快跃起抖落",
-        animHtml: `
-          <div class="ga-box" style="align-items:center">
-            <svg width="240" height="130" viewBox="0 0 240 130" aria-hidden="true">
-              <circle cx="52" cy="18" r="2.6" fill="var(--blue)" class="ga-flake" style="animation-delay:0s" />
-              <circle cx="96" cy="12" r="2.2" fill="#e8d19b" class="ga-flake" style="animation-delay:0.6s" />
-              <circle cx="144" cy="16" r="2.8" fill="var(--blue)" class="ga-flake" style="animation-delay:1.1s" />
-              <circle cx="186" cy="10" r="2.0" fill="#e8d19b" class="ga-flake" style="animation-delay:1.7s" />
-              <path d="M36 74 Q82 65 120 70 T204 74 L204 78 L36 78 Z" fill="var(--callout-blue-border)" />
-              <rect x="34" y="76" width="172" height="44" rx="11" fill="var(--surface)" stroke="var(--border)" stroke-width="1.4" />
-              <text x="120" y="96" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text-strong)">星星 / 下雪液态玻璃</text>
-              <text x="120" y="112" text-anchor="middle" font-size="10.5" fill="var(--text-muted)">AES-256 加密 · 定时热备份</text>
-            </svg>
-          </div>
-        `,
+        id: "analytics",
+        badge: "复盘闭环",
+        title: "执行看板与周期复盘",
+        subtitle: "用客观执行数据照见真实节奏，让每一周都比上一周更顺手",
+        ctaLabel: "查看执行看板",
+        ctaAction: () => switchView("dashboard"),
+        icon: `<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 16.5V10.5M7.8 16.5V6.5M12.2 16.5V8.8M16.5 16.5V4"/></svg>`,
+        sections: [
+          {
+            heading: "执行看板：多周期趋势与重排归因",
+            points: [
+              "支持按日 / 周 / 月 / 年自由切换周期，实时统计总完成率、P0 守护率、专注时长、状态构成与延期原因分布。",
+              "清晰量化每一次动态重排的触发场景、紧急插队次数与拆分续做记录，帮你定位真正的效率瓶颈。",
+            ],
+          },
+          {
+            heading: "周期复盘：30 秒速览 + OKR 自动回写",
+            points: [
+              "复盘支持「图表模式 / 纯文本」双视图，顶部提供 30 秒速览（做得最好 / 最大卡点 / 下周微调），点击按钮可直接将复盘洞察带入下周计划起草。",
+              "系统基于客观完成记录自动评估每条 KR 并回写目标进度，以两列折叠卡片和双段进度条直观呈现回写前后变化。",
+            ],
+          },
+        ],
+      },
+      {
+        id: "eco",
+        badge: "联动与安全",
+        title: "生态联动、主题外观与数据安全",
+        subtitle: "打通你常用的笔记与日历工具，私有数据加密留痕不怕误删",
+        ctaLabel: "打开系统设置",
         ctaAction: () => {
-          state.settingsTab = "appearance";
+          state.settingsTab = "notion";
           switchView("settings");
         },
-        cards: [
+        icon: `<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="8.5" width="13" height="8.5" rx="2"/><path d="M6.5 8.5V6a3.5 3.5 0 1 1 7 0v2.5"/></svg>`,
+        sections: [
           {
-            title: "① 星星 / 下雪双动态主题（专属冰霜配色）",
-            list: [
-              "在「设置 → 主题与外观」可自由切换深浅色、液态玻璃透明度，以及「星星主题 / 下雪主题」（下雪主题配备专属冰霜浅蓝/深冬冰蓝配色）。",
-              "雪花与星星会温柔地落在卡片上沿堆积，随着你打字输入会带位移跳起并逐渐抖落。",
+            heading: "Notion / Obsidian / 苹果日历多端联动",
+            points: [
+              "在「系统设置 → 生态联动」中按需开启 Notion（一键建 5 库 + Calendar）、Obsidian（URI 直写 / 目录直写 / Vault 包导出）与苹果日历（iCalendar 实时订阅 / CalDAV）。",
+              "新建或编辑日程时，直接在弹窗底部点选要同步的第三方应用按钮即可，未配置的应用会自动置灰提示。",
             ],
           },
           {
-            title: "② 全系统「废弃箱」防误删（默认保留 14 天）+ 加密热备份",
-            list: [
-              "日程、OKR 目标、计划草案、周期复盘与目标标签的删除操作均为「废弃」软删除，默认在「废弃箱」保留 14 天（支持自定义 1–90 天），期间随时可一键还原，超期自动清理。",
-              "每个账号拥有独立 SQLite 数据库，支持自定义密文加密、每日定时热备份，以及一键导出 Notion / Obsidian 兼容 ZIP 包。",
+            heading: "外观定制、废弃箱与加密热备份",
+            points: [
+              "支持浅色 / 深色主题、星空 / 下雪 / 关闭动态背景、Liquid Glass 开关与透明度微调，以及简中 / 繁中 / 英语 / 日语四语言切换。",
+              "全系统删除均进入左侧导航「废弃箱」（默认保留 14 天，支持随时查看详情并一键还原）；在「安全与数据」中可配置自定义密文加密、每日定时热备份、ZIP 数据导出及查看后台活跃定时任务。",
             ],
           },
         ],
@@ -289,177 +189,174 @@ window.ClothoGuide = function initClothoGuide(ctx) {
     ];
   }
 
-  function mountGuideInteractive(root, chapters, { isModal = false, initialIdx = 0 } = {}) {
-    if (!root) return;
-    let activeIdx = Math.max(0, Math.min(chapters.length - 1, initialIdx));
-
-    const renderStep = (idx) => {
-      activeIdx = Math.max(0, Math.min(chapters.length - 1, idx));
-      const ch = chapters[activeIdx];
-      const doneSet = new Set(getCompletedGuideSteps());
-      const doneCount = chapters.filter((c) => doneSet.has(c.id)).length;
-
-      const progPill = root.querySelector("#guide-progress-pill");
-      if (progPill) {
-        progPill.textContent =
-          doneCount >= chapters.length
-            ? `已全部完成 ${doneCount} / ${chapters.length} 步`
-            : `引导进度：已完成 ${doneCount} / ${chapters.length} 步`;
-      }
-
-      const stepper = root.querySelector("#guide-stepper");
-      if (stepper) {
-        stepper.innerHTML = chapters
-          .map((item, i) => {
-            const isDone = doneSet.has(item.id);
-            const isActive = i === activeIdx;
-            return `
-              <button type="button" class="guide-step-node ${isActive ? "is-active" : ""} ${isDone ? "is-done" : ""}" data-step-idx="${i}" role="tab" aria-selected="${isActive}">
-                <span class="guide-step-circle">${isDone ? "✓" : i + 1}</span>
-                <span class="guide-step-label">${escapeHtml(item.shortLabel)}</span>
-              </button>
-            `;
-          })
-          .join("");
-        stepper.querySelectorAll("[data-step-idx]").forEach((btn) => {
-          btn.onclick = () => renderStep(Number(btn.dataset.stepIdx));
-        });
-      }
-
-      const animStage = root.querySelector("#guide-anim-stage");
-      if (animStage) {
-        animStage.innerHTML = `
-          <div class="guide-anim-caption">${escapeHtml(ch.animCaption)}</div>
-          ${ch.animHtml}
-        `;
-      }
-
-      const panel = root.querySelector("#guide-chapter-panel");
-      if (panel) {
-        const isStepDone = doneSet.has(ch.id);
-        panel.innerHTML = `
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px">
-            <strong style="font-size:16px;color:var(--text-strong)">${escapeHtml(ch.title)}</strong>
-            ${isStepDone ? `<span class="badge badge-done">✓ 已跟随执行</span>` : `<span class="badge badge-draft">待体验</span>`}
-          </div>
-          ${ch.cards
-            .map(
-              (card) => `
-            <div class="guide-card">
-              <div class="guide-card-title">${escapeHtml(card.title)}</div>
-              ${card.desc ? `<p class="guide-card-desc">${escapeHtml(card.desc)}</p>` : ""}
-              ${
-                card.list
-                  ? `<ul class="guide-card-list">${card.list.map((li) => `<li>${escapeHtml(li)}</li>`).join("")}</ul>`
-                  : ""
-              }
-            </div>`
-            )
-            .join("")}
-        `;
-        panel.scrollTop = 0;
-      }
-
-      const prevBtn = root.querySelector("#btn-guide-prev");
-      const nextBtn = root.querySelector("#btn-guide-next");
-      if (prevBtn) {
-        prevBtn.disabled = activeIdx === 0;
-        prevBtn.onclick = () => renderStep(activeIdx - 1);
-      }
-      if (nextBtn) {
-        nextBtn.disabled = activeIdx === chapters.length - 1;
-        nextBtn.onclick = () => renderStep(activeIdx + 1);
-      }
-
-      const ctaBtn = root.querySelector("#btn-guide-cta");
-      if (ctaBtn) {
-        const isStepDone = doneSet.has(ch.id);
-        ctaBtn.textContent = isStepDone ? `${ch.ctaLabel}（再次前往）` : ch.ctaLabel;
-        ctaBtn.onclick = () => {
-          markGuideStepDone(ch.id);
-          if (isModal) closeModal();
-          if (window.ClothoUI && window.ClothoUI.toast) {
-            window.ClothoUI.toast(`✓ 已记录完成指南第 ${activeIdx + 1} 步「${ch.shortLabel}」`, "success");
-          }
-          ch.ctaAction();
-        };
-      }
-    };
-
-    renderStep(activeIdx);
-  }
-
   function renderGuideView() {
-    const chapters = buildGuideChapters();
-    const completedInit = new Set(getCompletedGuideSteps());
-    const firstUndone = chapters.find((c) => !completedInit.has(c.id));
-    const initialIdx = firstUndone ? chapters.indexOf(firstUndone) : 0;
-
+    const modules = buildGuideModules();
     const container = document.getElementById("view-container");
     if (!container) return;
+
+    const renderModulesHtml = (filterId) => {
+      const list = filterId === "all" ? modules : modules.filter((m) => m.id === filterId);
+      return list
+        .map(
+          (mod) => `
+        <section class="guide-mod-card glass-panel" id="guide-mod-${escapeHtml(mod.id)}">
+          <div class="guide-mod-head">
+            <div class="guide-mod-head-left">
+              <span class="guide-mod-icon" aria-hidden="true">${mod.icon}</span>
+              <div>
+                <div class="guide-mod-title-row">
+                  <h2 class="guide-mod-title">${escapeHtml(mod.title)}</h2>
+                  <span class="badge badge-draft">${escapeHtml(mod.badge)}</span>
+                </div>
+                <p class="guide-mod-sub">${escapeHtml(mod.subtitle)}</p>
+              </div>
+            </div>
+            <button type="button" class="btn btn-sm guide-mod-cta" data-guide-cta="${escapeHtml(mod.id)}">${escapeHtml(mod.ctaLabel)} →</button>
+          </div>
+          <div class="guide-mod-sections">
+            ${mod.sections
+              .map(
+                (sec) => `
+              <div class="guide-sec-box">
+                <h3 class="guide-sec-heading">${escapeHtml(sec.heading)}</h3>
+                <ul class="guide-sec-list">
+                  ${sec.points.map((pt) => `<li>${escapeHtml(pt)}</li>`).join("")}
+                </ul>
+              </div>`
+              )
+              .join("")}
+          </div>
+        </section>`
+        )
+        .join("");
+    };
+
     container.innerHTML = `
       <div class="notion-page-header">
         <div class="notion-page-title-row">
           <div>
             <h1 class="page-title">Clotho 使用指南</h1>
-            <p class="page-sub">把想法，织进每一天的日程 · 按下面 5 步快速打通 AI 模型、OKR 计划、动态排程、周期复盘与生态安全全流程</p>
+            <p class="page-sub">把想法，织进每一天的日程 · 按功能模块整理的完整手册，随时查阅、随点直达</p>
           </div>
-          <span class="guide-progress-pill" id="guide-progress-pill">引导进度：已完成 0 / ${chapters.length} 步</span>
         </div>
       </div>
-      <div class="glass-panel guide-page-panel" id="guide-page-root">
-        <div class="guide-stepper" id="guide-stepper" role="tablist"></div>
-        <div class="guide-body-grid is-full-page">
-          <div class="guide-anim-stage" id="guide-anim-stage"></div>
-          <div class="guide-chapter-panel is-full-page" id="guide-chapter-panel"></div>
-        </div>
-        <div class="guide-footer-bar">
-          <div class="form-row">
-            <button type="button" class="btn btn-sm" id="btn-guide-prev">← 上一步</button>
-            <button type="button" class="btn btn-sm" id="btn-guide-next">下一步 →</button>
-          </div>
-          <div class="form-row">
-            <button type="button" class="btn btn-primary btn-sm" id="btn-guide-cta"></button>
-          </div>
-        </div>
+
+      <div class="guide-quickstart-strip">
+        <button type="button" class="guide-qs-pill" data-qs-action="models">
+          <span class="guide-qs-num">01</span>
+          <span class="guide-qs-copy"><strong>接入 AI 模型</strong><small>支持多厂商 + 503 自动回退</small></span>
+        </button>
+        <button type="button" class="guide-qs-pill" data-qs-action="goals">
+          <span class="guide-qs-num">02</span>
+          <span class="guide-qs-copy"><strong>定下核心 OKR</strong><small>AI 帮拆指标并提炼目标标签</small></span>
+        </button>
+        <button type="button" class="guide-qs-pill" data-qs-action="today">
+          <span class="guide-qs-num">03</span>
+          <span class="guide-qs-copy"><strong>编织今日日程</strong><small>精确 / 松散排布 + 一键动态重排</small></span>
+        </button>
+      </div>
+
+      <div class="guide-filter-bar" id="guide-filter-bar" role="tablist" aria-label="按模块筛选使用指南">
+        <button type="button" class="chip-btn active" data-guide-filter="all" role="tab" aria-selected="true">全部模块 (${modules.length})</button>
+        ${modules
+          .map(
+            (m) =>
+              `<button type="button" class="chip-btn" data-guide-filter="${escapeHtml(m.id)}" role="tab" aria-selected="false">${escapeHtml(m.badge)} · ${escapeHtml(m.title.split("与")[0])}</button>`
+          )
+          .join("")}
+      </div>
+
+      <div class="guide-handbook-list" id="guide-handbook-list">
+        ${renderModulesHtml("all")}
       </div>
     `;
-    mountGuideInteractive(container, chapters, { isModal: false, initialIdx });
+
+    const bindCtas = () => {
+      const byId = Object.fromEntries(modules.map((m) => [m.id, m]));
+      container.querySelectorAll("[data-guide-cta]").forEach((btn) => {
+        btn.onclick = () => {
+          const target = byId[btn.dataset.guideCta];
+          if (target && typeof target.ctaAction === "function") target.ctaAction();
+        };
+      });
+    };
+    bindCtas();
+
+    container.querySelectorAll("[data-qs-action]").forEach((btn) => {
+      btn.onclick = () => {
+        const act = btn.dataset.qsAction;
+        if (act === "models") {
+          state.settingsTab = "models";
+          switchView("settings");
+        } else if (act === "goals") {
+          switchView("goals");
+        } else {
+          switchView("today");
+        }
+      };
+    });
+
+    container.querySelectorAll("#guide-filter-bar [data-guide-filter]").forEach((btn) => {
+      btn.onclick = () => {
+        const fid = btn.dataset.guideFilter || "all";
+        container.querySelectorAll("#guide-filter-bar [data-guide-filter]").forEach((b) => {
+          const isAct = b === btn;
+          b.classList.toggle("active", isAct);
+          b.setAttribute("aria-selected", isAct ? "true" : "false");
+        });
+        const listEl = document.getElementById("guide-handbook-list");
+        if (listEl) {
+          listEl.innerHTML = renderModulesHtml(fid);
+          bindCtas();
+        }
+      };
+    });
   }
 
   function openClothoGuideModal({ isFirstLogin = false } = {}) {
-    const chapters = buildGuideChapters();
-    const completedInit = new Set(getCompletedGuideSteps());
-    const firstUndone = chapters.find((c) => !completedInit.has(c.id));
-    const initialIdx = firstUndone ? chapters.indexOf(firstUndone) : 0;
-
     openModal(`
       <div class="card-header">
-        <h2 class="card-title">Clotho食用指南${isFirstLogin ? ` <span class="badge badge-approved" style="margin-left:6px">欢迎首次使用</span>` : ""}</h2>
+        <h2 class="card-title">欢迎来到 Clotho ${isFirstLogin ? `<span class="badge badge-approved" style="margin-left:6px">首次使用</span>` : ""}</h2>
       </div>
-      <div class="guide-modal-top-meta">
-        <p class="guide-modal-intro">按下面 5 步快速打通 <strong>AI 模型 → OKR 计划 → 日程重排 → 周期复盘 → 生态与安全</strong> 全流程，点击每步底部按钮前往配置时将自动记录你的完成进度：</p>
-        <span class="guide-progress-pill" id="guide-progress-pill">已完成 0 / ${chapters.length} 步</span>
-      </div>
-      <div class="guide-stepper" id="guide-stepper" role="tablist"></div>
-      <div class="guide-body-grid">
-        <div class="guide-anim-stage" id="guide-anim-stage"></div>
-        <div class="guide-chapter-panel" id="guide-chapter-panel"></div>
+      <p class="page-sub" style="margin:0 0 14px">把想法，织进每一天的日程。只需 3 步就能跑通属于你的 AI 个人规划工作流：</p>
+      <div class="guide-welcome-list">
+        <div class="guide-sec-box">
+          <div class="guide-sec-heading">1. 接入主力 AI 模型</div>
+          <p class="guide-card-desc">在「系统设置 → AI 模型管理」填入你的 API Key（支持 Gemini / OpenAI / DeepSeek / Claude / Ollama），推荐配双模型自动兜底。</p>
+        </div>
+        <div class="guide-sec-box">
+          <div class="guide-sec-heading">2. 写下目标并生成三档计划草案</div>
+          <p class="guide-card-desc">支持「传统模式」直接填表，或切换顶栏「对话模式」由 AI 用选择题帮你细化目标、评估现实负载并对比硬核 / 普通 / 休闲三档方案。</p>
+        </div>
+        <div class="guide-sec-box">
+          <div class="guide-sec-heading">3. 灵活执行、动态重排与周期复盘</div>
+          <p class="guide-card-desc">日程支持精确与松散时段、AI 一句话填表、多端联动（Notion / Obsidian / 苹果日历）以及周期客观复盘自动回写 OKR。</p>
+        </div>
       </div>
       <div class="guide-footer-bar">
+        <button type="button" class="btn btn-sm" id="btn-welcome-full-guide">阅读完整使用指南</button>
         <div class="form-row">
-          <button type="button" class="btn btn-sm" id="btn-guide-prev">← 上一步</button>
-          <button type="button" class="btn btn-sm" id="btn-guide-next">下一步 →</button>
-        </div>
-        <div class="form-row">
-          <button type="button" class="btn btn-primary btn-sm" id="btn-guide-cta"></button>
-          <button type="button" class="btn btn-ghost btn-sm" id="btn-guide-close">稍后再看</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-welcome-go-models">去配置 AI 模型 →</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-guide-close">先逛逛</button>
         </div>
       </div>
-    `, { closeOnBackdrop: true, xl: true });
+    `, { closeOnBackdrop: true, wide: true });
 
-    const dialog = document.getElementById("modal-dialog");
-    mountGuideInteractive(dialog, chapters, { isModal: true, initialIdx });
+    const fullBtn = document.getElementById("btn-welcome-full-guide");
+    if (fullBtn) {
+      fullBtn.onclick = () => {
+        closeModal();
+        switchView("guide");
+      };
+    }
+    const goModels = document.getElementById("btn-welcome-go-models");
+    if (goModels) {
+      goModels.onclick = () => {
+        closeModal();
+        state.settingsTab = "models";
+        switchView("settings");
+      };
+    }
     const gClose = document.getElementById("btn-guide-close");
     if (gClose) gClose.onclick = closeModal;
   }
@@ -468,6 +365,5 @@ window.ClothoGuide = function initClothoGuide(ctx) {
     maybeShowFirstLoginGuide,
     openClothoGuideModal,
     renderGuideView,
-    markGuideStepDone,
   };
 };

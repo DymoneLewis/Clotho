@@ -2450,7 +2450,9 @@
           <div class="agent-now-focus-bar" data-focus-task-id="${escapeHtml(focusTask.id)}">
             <div class="agent-focus-time-col">
               <div class="agent-focus-t-start">${escapeHtml(focusStartStr)}</div>
-              <div class="agent-focus-t-sep" aria-hidden="true"></div>
+              <div class="agent-focus-t-sep" aria-hidden="true">
+                <svg width="10" height="14" viewBox="0 0 10 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M5 1.5 C1.6 4.8, 8.4 11.2, 5 14.5"/></svg>
+              </div>
               <div class="agent-focus-t-end">${escapeHtml(focusEndStr)}</div>
             </div>
             <div class="agent-ticket-perf" aria-hidden="true">
@@ -2592,8 +2594,8 @@
             </div>
             <button type="button" class="agent-sched-orb-btn ${waterStateCls}" id="agent-sched-orb-btn" data-completion-pct="${completionPct}" title="今日完成率 ${completionPct}% · 点击打开日程助手" aria-label="打开日程助手（今日完成率 ${completionPct}%）" aria-controls="agent-sched-popover" aria-expanded="${state.agentTodayOrbOpen ? "true" : "false"}">
               <span class="orb-water-layer" style="transform:translateY(${waterOffsetPct}%)" aria-hidden="true">
-                <svg class="orb-wave orb-wave-back" viewBox="0 0 120 12" preserveAspectRatio="none"><path d="M0 6 Q 15 0, 30 6 T 60 6 T 90 6 T 120 6 V 12 H 0 Z" fill="currentColor"/></svg>
-                <svg class="orb-wave orb-wave-front" viewBox="0 0 120 12" preserveAspectRatio="none"><path d="M0 6 Q 15 11, 30 6 T 60 6 T 90 6 T 120 6 V 12 H 0 Z" fill="currentColor"/><path class="orb-wave-rim" d="M0 6 Q 15 11, 30 6 T 60 6 T 90 6 T 120 6"/></svg>
+                <svg class="orb-wave orb-wave-back" viewBox="0 0 120 18" preserveAspectRatio="none"><path d="M0 9 Q 15 1, 30 9 T 60 9 T 90 9 T 120 9 V 18 H 0 Z" fill="currentColor"/></svg>
+                <svg class="orb-wave orb-wave-front" viewBox="0 0 120 18" preserveAspectRatio="none"><path d="M0 9 Q 15 17, 30 9 T 60 9 T 90 9 T 120 9 V 18 H 0 Z" fill="currentColor"/><path class="orb-wave-rim" d="M0 9 Q 15 17, 30 9 T 60 9 T 90 9 T 120 9"/></svg>
                 <span class="orb-water-body"></span>
               </span>
               <span class="agent-orb-icon" aria-hidden="true">

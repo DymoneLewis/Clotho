@@ -563,22 +563,44 @@
     return Number.isFinite(rawPct) ? Math.max(0, Math.min(100, Math.round(rawPct))) : 0;
   }
 
-  function renderXpProgressBarHtml(prog) {
+  function renderXpProgressBarHtml(prog, opts = {}) {
     if (!prog || !prog.hasBar) return "";
-    const base = Math.max(0, Math.min(100, Number(prog.base || 0)));
-    const gain = Math.max(0, Math.min(100 - base, Number(prog.gain || 0)));
-    const target = Math.min(100, base + gain);
+    const base = Math.max(0, Math.min(100, Number(prog.base ?? 0)));
+    const rawTarget = prog.target !== undefined ? Number(prog.target) : base + Number(prog.gain ?? 0);
+    const target = Math.max(0, Math.min(100, rawTarget));
+    const isDrop = target < base;
+    const gainWidth = isDrop ? base : target;
+    const baseWidth = isDrop ? target : base;
+    const showLegend = opts.showLegend !== false;
+    const sizeCls = opts.size === "sm" ? "is-sm" : "";
+    const leftLabel = opts.leftLabel !== undefined ? opts.leftLabel : `当前 ${base}%`;
+    const rightLabel = opts.rightLabel !== undefined ? opts.rightLabel : `预计 ${target}%`;
     return `
-      <div class="xp-bar-wrap">
+      <div class="xp-bar-wrap ${sizeCls}">
         <div class="xp-bar-track" role="progressbar" aria-valuenow="${target}" aria-valuemin="0" aria-valuemax="100">
-          ${base > 0 ? `<span class="xp-bar-base" style="width:${base}%"></span>` : ""}
-          ${gain > 0 ? `<span class="xp-bar-gain" style="left:${base}%;width:${gain}%"></span>` : ""}
+          ${gainWidth > baseWidth ? `<span class="xp-bar-gain ${isDrop ? "is-drop" : ""}" style="width:${gainWidth}%"></span>` : ""}
+          ${baseWidth > 0 ? `<span class="xp-bar-base" style="width:${baseWidth}%"></span>` : ""}
         </div>
-        <div class="xp-bar-legend">
-          <span class="xp-legend-base"><i class="xp-dot-base"></i>当前 ${base}%</span>
-          <span class="xp-legend-target">预计 ${target}%</span>
-        </div>
+        ${
+          showLegend
+            ? `<div class="xp-bar-legend">
+                 <span class="xp-legend-base"><i class="xp-dot-base"></i>${escapeHtml(leftLabel)}</span>
+                 <span class="xp-legend-target">${escapeHtml(rightLabel)}</span>
+               </div>`
+            : ""
+        }
       </div>`;
+  }
+
+  function isRedundantForecastProgressClause(clause) {
+    const s = String(clause || "").trim();
+    if (!s) return true;
+    // Strip pure/redundant progress restatements like "预计本周推进20%", "本周预计推进至60%", "预计达成+15%"
+    const stripped = s
+      .replace(/(?:当前|原有|原进度|目前|已有|本次|本周|本月|本季|今年|今日|今天|预计|预期|目标|进度|推进|达成|提升|增长|可达|将|可|约|至|到|为|\+|→|->|=>|~|—|-|\s|\d{1,3}%)+/g, "")
+      .replace(/[，,。.;；:：()（）\[\]【】]/g, "")
+      .trim();
+    return stripped.length <= 1;
   }
 
   function extractForecastDetailBullets(desc) {
@@ -592,24 +614,27 @@
       return " ";
     });
     parenMatches.forEach((inner) => {
-      // Skip pure "+20%" parenthetical deltas
-      if (/^[+\-]?\d{1,3}\s*%$/.test(inner)) return;
+      if (isRedundantForecastProgressClause(inner)) return;
       splitOutsideParens(inner, /[，,、;；\r\n]/).forEach((s) => {
-        const clean = s.replace(/^(?:通过|包括|涵盖|实现|完成|主要)[：:]?\s*/, "").trim();
-        if (clean) bullets.push(clean);
+        const clean = s.replace(/^(?:通过|包括|涵盖|实现|主要)[：:]?\s*/, "").trim();
+        if (clean && !isRedundantForecastProgressClause(clean) && !bullets.includes(clean)) {
+          bullets.push(clean);
+        }
       });
     });
-    // 2. Also strip leading progress phrasing from outer text and see if meaningful detail remains
+    // 2. Also strip leading progress phrasing from outer text and see if meaningful non-redundant detail remains
     const remainder = stripped
       .replace(/^(?:当前|原有|原进度|目前|已有)\s*\d{1,3}\s*%\s*(?:→|->|=>|~|至|到|—|-)?\s*/g, "")
-      .replace(/^(?:预计|目标|进度|推进|达成|提升|增长|可达|将|可|约|本次)+(?:\s*(?:推进|达成|提升|至|到|进度|目标|为))*\s*[+\-]?\d{1,3}\s*%\s*/g, "")
+      .replace(/^(?:预计|预期|本周|本月|本季|今日|本次|目标|进度|推进|达成|提升|增长|可达|将|可|约)+(?:\s*(?:推进|达成|提升|至|到|进度|目标|为|约))*\s*[+\-]?\d{1,3}\s*%\s*/g, "")
       .replace(/[+\-]?\d{1,3}\s*%\s*(?:→|->|=>|~|至|到|—|-)\s*\d{1,3}\s*%/g, "")
       .replace(/^[，,。.;；:：\-\s]+/, "")
       .trim();
-    if (remainder && !/^[+\-]?\d{1,3}\s*%$/.test(remainder)) {
+    if (remainder && !isRedundantForecastProgressClause(remainder)) {
       splitOutsideParens(remainder, /[，,、;；\r\n]/).forEach((s) => {
         const clean = s.trim();
-        if (clean && !bullets.includes(clean)) bullets.push(clean);
+        if (clean && !isRedundantForecastProgressClause(clean) && !bullets.includes(clean)) {
+          bullets.push(clean);
+        }
       });
     }
     return bullets;
@@ -670,7 +695,6 @@
         const headlineHtml = prog.hasBar
           ? `<div class="draft-forecast-headline">
                <span class="draft-forecast-headline-main">预计目标达成进度 <strong>+${prog.gain}%</strong></span>
-               <span class="draft-forecast-init-badge">当前 ${prog.base}%</span>
              </div>`
           : `<div class="draft-forecast-headline"><span class="draft-forecast-headline-main">按本档方案稳步推进</span></div>`;
 
@@ -1165,6 +1189,7 @@
     bindRichTextBox,
     setRichTextContent,
     getRichTextAsMarkdown,
+    renderXpProgressBarHtml,
     renderForecastUlHtml,
     renderStructuredPointsHtml,
     renderThreeModeTabsHtml,
