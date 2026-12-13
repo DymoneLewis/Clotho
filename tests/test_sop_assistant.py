@@ -4201,6 +4201,86 @@ def test_growth_emergent_global_achievements_and_custom_contracts(client: TestCl
     assert shared[0]["discovered_by_name"] == e_ach["discovered_by_name"]
     assert shared[0]["clue_text"]
 
+    # 4. Verify achievements are strictly ordered from easiest to hardest (common -> rare -> epic -> legendary)
+    rarity_rank = {"common": 0, "rare": 1, "epic": 2, "legendary": 3}
+    ach_ranks = [(rarity_rank[a["rarity"]], a["xp"]) for a in ov1["achievements"]]
+    assert ach_ranks == sorted(ach_ranks)
+
+
+def test_agent_plan_session_recommends_and_preserves_growth_challenges(client: TestClient):
+    # Seed a tagged goal so Growth Profile has domain-specific challenges
+    client.post(
+        "/api/goals",
+        json={
+            "title": "提升色彩与速写能力",
+            "level": "year",
+            "period_key": "2026",
+            "tag": "画画",
+            "key_results": [
+                {"title": "完成 50 张速写", "target_value": 50, "current_value": 10, "unit": "张", "weight": 100, "tag": "画画"}
+            ],
+        },
+    )
+
+    s_res = client.post("/api/agent/sessions", json={"module": "drafts", "level": "week", "period_key": "2026-W51"})
+    assert s_res.status_code == 200
+    sid = s_res.json()["session"]["id"]
+
+    async def fake_plan_reply(messages, **kwargs):
+        payload = {
+            "intent": "ready_with_draft",
+            "reply": "给你排好了这周的三档方案，挑一个顺手的节奏吧！",
+            "workload_check": {"status": "ok", "estimated_weekly_hours": 10, "summary": "节奏轻松稳妥", "suggestion": "保持即可"},
+            "questions": [],
+            "draft": {
+                "level": "week",
+                "period_key": "2026-W51",
+                "title": "W51 画画与复盘计划",
+                "subtitle": "保持轻量化高频画画打卡",
+                "summary": "每天稳推 1 小时",
+                "markdown": "## 本周重点\n- 每日速写练习",
+                "tasks": [
+                    {
+                        "title": "速写结构专项练习",
+                        "goal_tag": "画画",
+                        "priority": "P0",
+                        "scheduled_date": "2026-12-21",
+                        "start_time": "09:30",
+                        "end_time": "10:30",
+                        "duration_minutes": 60,
+                    }
+                ],
+            },
+        }
+        return LLMResponse(json.dumps(payload, ensure_ascii=False), "gemini/gemini-2.5-pro", "Gem", "gemini", 60, {})
+
+    with patch("backend.services.llm_router.llm_router.chat", side_effect=fake_plan_reply):
+        m_res = client.post(f"/api/agent/sessions/{sid}/message", json={"content": "帮我排一下这周画画的计划"})
+    assert m_res.status_code == 200
+    sess = m_res.json()["session"]
+    rec_ch = sess.get("recommended_challenges") or []
+    assert len(rec_ch) == 3
+
+    # Verify exact sync with Growth Profile micro-challenges
+    ov = client.get("/api/growth/overview").json()
+    growth_ids = {c["id"] for c in ov["challenges"]}
+    assert {c["id"] for c in rec_ch} == growth_ids
+
+    # Claim one challenge directly from the conversational step
+    pick_id = rec_ch[0]["id"]
+    cl = client.post(f"/api/growth/challenges/{pick_id}/claim")
+    assert cl.status_code == 200
+
+    # Adopt the plan -> existing claimed/unclaimed challenges from this session must be preserved!
+    ad = client.post(f"/api/agent/sessions/{sid}/adopt", json={"selected_mode": "normal"})
+    assert ad.status_code == 200
+    adopted_sess = ad.json()["session"]
+    post_rec = adopted_sess.get("recommended_challenges") or []
+    assert len(post_rec) == 3
+    picked_after = next(c for c in post_rec if c["id"] == pick_id)
+    assert picked_after["is_claimed"] is True
+
+
 
 
 

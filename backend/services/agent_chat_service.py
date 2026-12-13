@@ -45,6 +45,15 @@ class AgentChatService:
                 md["payload"] = _safe_json_loads(md.pop("payload_json", "{}"), {})
                 parsed_msgs.append(md)
             out["messages"] = parsed_msgs
+            # For plan sessions with a ready/archived draft, attach live Growth Profile micro-challenges
+            if out.get("module") == "drafts" and out.get("stage") in ("draft_ready", "archived"):
+                try:
+                    from backend.services.growth_service import list_active_micro_challenges
+                    out["recommended_challenges"] = list_active_micro_challenges(
+                        [out.get("id") or "", out.get("adopted_entity_id") or ""]
+                    )
+                except Exception:
+                    out["recommended_challenges"] = []
         return out
 
     def list_sessions(self, module: Optional[str] = None, limit: int = 30) -> List[Dict[str, Any]]:
@@ -598,6 +607,22 @@ class AgentChatService:
                 next_draft = self._normalize_goal_draft(raw_draft, next_level, next_period, ctx["existing_year_tags"])
             else:
                 next_draft = self._normalize_plan_draft(raw_draft, next_level, next_period)
+                # Refresh Growth Profile micro-challenges tailored to this plan draft so user can claim right in chat
+                try:
+                    from backend.services.growth_service import generate_plan_challenges
+                    plan_tags: List[str] = list(kw_list)
+                    for t in (next_draft.get("tasks") or []):
+                        gt = str(t.get("goal_tag") or "").strip()
+                        if gt and gt not in plan_tags:
+                            plan_tags.append(gt)
+                    generate_plan_challenges(
+                        plan_draft_id=session_id,
+                        preferred_tags=plan_tags or None,
+                        count=3,
+                        replace_unclaimed=True,
+                    )
+                except Exception:
+                    pass
             next_level = next_draft.get("level") or next_level
             next_period = next_draft.get("period_key") or next_period
             if next_draft.get("title"):
@@ -779,6 +804,12 @@ class AgentChatService:
                         now,
                     ),
                 )
+            # Rebind any micro-challenges dealt during this chat session to the adopted draft ID before approve_plan_draft runs
+            try:
+                from backend.services.growth_service import rebind_plan_challenges
+                rebind_plan_challenges(session_id, draft_id)
+            except Exception:
+                pass
             approved = self.engine.approve_plan_draft(draft_id, selected_mode=norm_mode)
             adopted_entity_type = "draft"
             adopted_entity_id = draft_id

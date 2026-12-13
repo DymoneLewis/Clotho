@@ -1044,6 +1044,17 @@ def _sync_achievements_and_discoveries(metrics: Dict[str, Any], raw: Dict[str, A
         unlock_cnt = int(row.get("unlock_count") or 0)
         unlock_rate = min(100, round((unlock_cnt / total_users) * 100)) if unlock_cnt > 0 else 0
 
+        # Extract numeric difficulty threshold for easy-to-hard ordering
+        try:
+            rule_obj = json.loads(row.get("rule_json") or "{}")
+        except Exception:
+            rule_obj = {}
+        raw_rule_target = rule_obj.get("target") if isinstance(rule_obj, dict) else None
+        try:
+            diff_target = float(raw_rule_target) if raw_rule_target is not None else float(target or 1)
+        except (TypeError, ValueError):
+            diff_target = float(target or 1)
+
         compendium.append(
             {
                 "id": aid,
@@ -1065,6 +1076,7 @@ def _sync_achievements_and_discoveries(metrics: Dict[str, Any], raw: Dict[str, A
                 "is_discoverer": is_discoverer,
                 "current": cur,
                 "target": target,
+                "_diff_target": diff_target,
                 "unlocked_at": my_u["unlocked_at"] if my_u else "",
                 "my_rank": my_u["unlock_rank"] if my_u else 0,
                 "discovered_by_name": row.get("discovered_by_name") or "",
@@ -1075,15 +1087,20 @@ def _sync_achievements_and_discoveries(metrics: Dict[str, Any], raw: Dict[str, A
             }
         )
 
-    # Sort: unlocked first (legendary -> epic -> rare -> common), then core, then mystery
-    rarity_ord = {"legendary": 0, "epic": 1, "rare": 2, "common": 3}
+    # Sort strictly from easiest to hardest: common -> rare -> epic -> legendary,
+    # then lower XP reward -> smaller quantitative threshold -> higher global unlock count
+    rarity_ord = {"common": 0, "rare": 1, "epic": 2, "legendary": 3}
     compendium.sort(
         key=lambda a: (
-            0 if a["is_discoverer"] else 1 if a["unlocked"] else 2,
             rarity_ord.get(a["rarity"], 9),
-            -a["unlock_count"],
+            int(a["xp"]),
+            float(a["_diff_target"]),
+            -int(a["unlock_count"]),
+            a["slug"],
         )
     )
+    for item in compendium:
+        item.pop("_diff_target", None)
 
     return {
         "compendium": compendium,
@@ -1379,6 +1396,51 @@ def generate_plan_challenges(
                 }
             )
     return created
+
+
+def list_active_micro_challenges(plan_ids: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    """Return live Growth Profile micro-challenges (all active ones + any completed ones from the given plan IDs)."""
+    clean_ids = [str(x).strip() for x in (plan_ids or []) if str(x).strip()]
+    with db.session() as conn:
+        active_rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM user_challenges WHERE status = 'active' ORDER BY created_at DESC LIMIT 3"
+            ).fetchall()
+        ]
+        completed_rows: List[Dict[str, Any]] = []
+        if clean_ids:
+            placeholders = ",".join("?" for _ in clean_ids)
+            completed_rows = [
+                dict(r)
+                for r in conn.execute(
+                    f"SELECT * FROM user_challenges WHERE status = 'completed' AND plan_draft_id IN ({placeholders}) ORDER BY completed_at DESC LIMIT 3",
+                    clean_ids,
+                ).fetchall()
+            ]
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    for r in active_rows + completed_rows:
+        if r["id"] in seen:
+            continue
+        seen.add(r["id"])
+        r["reward_xp"] = int(r.get("xp_reward") or 20)
+        r["duration_minutes"] = int(r.get("duration_minutes") or 25)
+        r["is_claimed"] = bool(r.get("linked_task_id"))
+        out.append(r)
+    return out
+
+
+def rebind_plan_challenges(old_plan_id: str, new_plan_id: str) -> int:
+    """Re-associate active/completed micro-challenges from an agent session to the adopted formal draft ID."""
+    if not old_plan_id or not new_plan_id:
+        return 0
+    with db.session() as conn:
+        cur = conn.execute(
+            "UPDATE user_challenges SET plan_draft_id = ? WHERE plan_draft_id = ? AND status IN ('active', 'completed')",
+            (new_plan_id, old_plan_id),
+        )
+        return int(cur.rowcount or 0)
 
 
 def swap_challenge(challenge_id: str) -> Dict[str, Any]:

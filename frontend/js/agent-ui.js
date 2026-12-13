@@ -308,6 +308,108 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     `;
   }
 
+  function _isAgentChallengeSkipped(sessionId) {
+    if (!sessionId) return false;
+    try {
+      return sessionStorage.getItem(`clotho_agent_chl_skip_${sessionId}`) === "1";
+    } catch {
+      return false;
+    }
+  }
+
+  function _setAgentChallengeSkipped(sessionId, skipped) {
+    if (!sessionId) return;
+    try {
+      if (skipped) sessionStorage.setItem(`clotho_agent_chl_skip_${sessionId}`, "1");
+      else sessionStorage.removeItem(`clotho_agent_chl_skip_${sessionId}`);
+    } catch {}
+  }
+
+  function renderAgentChallengesPromptHtml(session) {
+    if (!session || session.module !== "drafts") return "";
+    if (session.stage !== "draft_ready" && session.stage !== "archived") return "";
+    const list = Array.isArray(session.recommended_challenges) ? session.recommended_challenges : [];
+    if (!list.length) return "";
+
+    const skipped = _isAgentChallengeSkipped(session.id);
+    if (skipped) {
+      return `
+        <div class="agent-challenge-prompt-wrap is-skipped" data-agent-chl-wrap>
+          <div class="agent-challenge-skipped-bar">
+            <span>已跳过本轮计划微挑战，随时可在左侧「成长档案」里领取。</span>
+            <button type="button" class="btn btn-ghost btn-sm" data-agent-chl-unskip>再看看推荐</button>
+          </div>
+        </div>
+      `;
+    }
+
+    const isArchived = session.status === "archived";
+    const heading = isArchived ? "计划已经落盘啦，顺手领个小挑战热身吗？" : "顺手领个计划微挑战吗？";
+    const claimedCnt = list.filter((c) => c.status === "completed" || c.is_claimed || c.linked_task_id).length;
+
+    return `
+      <div class="agent-msg agent-msg-assistant agent-challenge-prompt-wrap" data-agent-chl-wrap>
+        <div class="agent-avatar-mark" aria-hidden="true">
+          <img src="/icons/icon.svg?v=6" alt="" width="20" height="20" />
+        </div>
+        <div class="agent-msg-body">
+          <div class="agent-draft-card agent-challenge-card">
+            <div class="agent-challenge-head">
+              <div class="agent-challenge-head-text">
+                <div class="agent-draft-kicker">成长档案 · 同步微挑战推荐</div>
+                <h3 class="agent-challenge-title">${heading}</h3>
+                <p class="agent-challenge-sub">以下微挑战直接同步自「成长档案」，领取后自动加入今日日程，完成后自动结算 XP。</p>
+              </div>
+              <div class="agent-challenge-head-actions">
+                <button type="button" class="btn btn-ghost btn-sm" data-agent-chl-goto-growth>成长档案 →</button>
+                ${
+                  claimedCnt === 0
+                    ? `<button type="button" class="btn btn-ghost btn-sm" data-agent-chl-skip>暂不领取</button>`
+                    : ""
+                }
+              </div>
+            </div>
+            <div class="agent-chl-list">
+              ${list
+                .map((c) => {
+                  const isDone = c.status === "completed";
+                  const isClaimed = Boolean(c.is_claimed || c.linked_task_id);
+                  const xp = c.reward_xp || c.xp_reward || 20;
+                  const dur = c.duration_minutes || 25;
+                  return `
+                    <div class="agent-chl-row ${isDone ? "is-done" : isClaimed ? "is-claimed" : ""}" data-chl-id="${escapeHtml(c.id)}">
+                      <div class="agent-chl-main">
+                        <div class="agent-chl-meta">
+                          ${c.tag_name ? `<span class="task-goal-tag-pill">${escapeHtml(c.tag_name)}</span>` : ""}
+                          <span class="challenge-xp-pill">+${xp} XP</span>
+                          <span class="challenge-dur">${dur} 分钟</span>
+                        </div>
+                        <div class="agent-chl-name">${escapeHtml(c.title || "")}</div>
+                        ${c.description ? `<div class="agent-chl-desc">${escapeHtml(c.description)}</div>` : ""}
+                      </div>
+                      <div class="agent-chl-actions">
+                        ${
+                          isDone
+                            ? `<span class="badge badge-done">✦ 已结算 +${xp} XP</span>`
+                            : isClaimed
+                            ? `<span class="badge badge-approved">✓ 已入今日日程</span>`
+                            : `
+                              <button type="button" class="btn btn-primary btn-sm" data-agent-chl-claim="${escapeHtml(c.id)}">领取挑战</button>
+                              <button type="button" class="btn btn-ghost btn-sm" data-agent-chl-swap="${escapeHtml(c.id)}">换一个</button>
+                            `
+                        }
+                      </div>
+                    </div>
+                  `;
+                })
+                .join("")}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   function setActiveAgentSession(moduleName, sessionId) {
     const val = sessionId ? String(sessionId) : null;
     state.activeAgentSessionByModule[moduleName] = val;
@@ -713,6 +815,8 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       `
       : "";
 
+    const challengePromptHtml = !isGoals && !inFlight && !needsRetryReply ? renderAgentChallengesPromptHtml(activeSession) : "";
+
     const levelOptions = isGoals ? ["year", "month", "week"] : ["day", "week", "month", "year"];
 
     mountEl.innerHTML = `
@@ -826,6 +930,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                 : `
               <div class="agent-thread" data-agent-thread>
                 ${threadMessagesHtml}
+                ${challengePromptHtml}
                 ${optimisticInFlightBubbleHtml}
                 ${retryBarHtml}
                 <div class="agent-thinking-row ${inFlight ? "" : "hidden"}" data-agent-thinking-row>
@@ -1247,6 +1352,106 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     };
 
     bindAgentDraftCardEvents(mountEl);
+
+    // Bind conversational micro-challenge prompt card events (claim / swap / skip / goto growth)
+    const bindAgentChallengePromptEvents = (scopeEl) => {
+      if (!scopeEl || !activeSession) return;
+      const refreshChallengeCardInPlace = async () => {
+        try {
+          const detail = await request(`/api/agent/sessions/${encodeURIComponent(activeSession.id)}`);
+          if (detail && detail.session) {
+            activeSession.recommended_challenges = detail.session.recommended_challenges || [];
+          }
+        } catch {}
+        const wrap = mountEl.querySelector("[data-agent-chl-wrap]");
+        if (!wrap) return;
+        const tmp = document.createElement("div");
+        tmp.innerHTML = renderAgentChallengesPromptHtml(activeSession);
+        const nextWrap = tmp.firstElementChild;
+        if (nextWrap) {
+          wrap.replaceWith(nextWrap);
+          bindAgentChallengePromptEvents(nextWrap);
+        }
+      };
+
+      scopeEl.querySelectorAll("[data-agent-chl-claim]").forEach((btn) => {
+        btn.onclick = async () => {
+          const cid = btn.dataset.agentChlClaim;
+          if (!cid) return;
+          btn.disabled = true;
+          btn.textContent = "领取中…";
+          try {
+            await request(`/api/growth/challenges/${encodeURIComponent(cid)}/claim`, { method: "POST" });
+            toast("已领取微挑战并加入今日日程！完成后自动结算 XP", "success");
+            await refreshChallengeCardInPlace();
+          } catch (err) {
+            toast((err && err.message) || "领取挑战失败", "error");
+            btn.disabled = false;
+            btn.textContent = "领取挑战";
+          }
+        };
+      });
+
+      scopeEl.querySelectorAll("[data-agent-chl-swap]").forEach((btn) => {
+        btn.onclick = async () => {
+          const cid = btn.dataset.agentChlSwap;
+          if (!cid) return;
+          btn.disabled = true;
+          btn.textContent = "更换中…";
+          try {
+            await request(`/api/growth/challenges/${encodeURIComponent(cid)}/swap`, { method: "POST" });
+            toast("已为你换了一个新的微挑战", "success");
+            await refreshChallengeCardInPlace();
+          } catch (err) {
+            toast((err && err.message) || "更换挑战失败", "error");
+            btn.disabled = false;
+            btn.textContent = "换一个";
+          }
+        };
+      });
+
+      const skipBtn = scopeEl.querySelector("[data-agent-chl-skip]");
+      if (skipBtn) {
+        skipBtn.onclick = () => {
+          _setAgentChallengeSkipped(activeSession.id, true);
+          const wrap = mountEl.querySelector("[data-agent-chl-wrap]");
+          if (!wrap) return;
+          const tmp = document.createElement("div");
+          tmp.innerHTML = renderAgentChallengesPromptHtml(activeSession);
+          const nextWrap = tmp.firstElementChild;
+          if (nextWrap) {
+            wrap.replaceWith(nextWrap);
+            bindAgentChallengePromptEvents(nextWrap);
+          }
+        };
+      }
+
+      const unskipBtn = scopeEl.querySelector("[data-agent-chl-unskip]");
+      if (unskipBtn) {
+        unskipBtn.onclick = () => {
+          _setAgentChallengeSkipped(activeSession.id, false);
+          const wrap = mountEl.querySelector("[data-agent-chl-wrap]");
+          if (!wrap) return;
+          const tmp = document.createElement("div");
+          tmp.innerHTML = renderAgentChallengesPromptHtml(activeSession);
+          const nextWrap = tmp.firstElementChild;
+          if (nextWrap) {
+            wrap.replaceWith(nextWrap);
+            bindAgentChallengePromptEvents(nextWrap);
+          }
+        };
+      }
+
+      const gotoGrowthBtn = scopeEl.querySelector("[data-agent-chl-goto-growth]");
+      if (gotoGrowthBtn) {
+        gotoGrowthBtn.onclick = () => {
+          state.growthActiveTab = "challenges";
+          if (isDrawer && typeof onCloseDrawer === "function") onCloseDrawer();
+          switchView("growth");
+        };
+      }
+    };
+    bindAgentChallengePromptEvents(mountEl);
 
     // Bind archived next-chain decomposition CTA (年→月→周一键续聊)
     const chainBtn = mountEl.querySelector("[data-agent-next-chain]");
