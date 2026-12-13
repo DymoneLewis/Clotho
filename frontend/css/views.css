@@ -2440,26 +2440,26 @@
 .draft-mode-forecast-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+  gap: 12px;
 }
 .draft-mode-forecast-cell {
   border: 1px solid var(--border);
   background: var(--surface-subtle);
-  border-radius: 10px;
-  padding: 10px 12px;
+  border-radius: 12px;
+  padding: 13px 14px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 9px;
 }
 .draft-mode-forecast-label {
-  font-size: 11.5px;
-  font-weight: 650;
-  color: var(--text-muted);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-strong);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding-bottom: 5px;
+  padding-bottom: 7px;
   border-bottom: 1px dashed var(--border);
 }
 .draft-mode-forecast-val {
@@ -3308,5 +3308,211 @@
   margin-top: 5px;
   line-height: 1.45;
 }
+
+/* ============================================================================
+   Multi-Column Overlapping Timeline + Recurring & Loose-Mode Tasks
+   ============================================================================ */
+.tl-overlap-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--pill-blue-text);
+  background: var(--pill-blue-bg);
+  border: 1px solid var(--pill-blue-border);
+  white-space: nowrap;
+}
+.tl-overlap-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--tl-cols, 2), minmax(0, 1fr));
+  gap: 10px;
+  align-items: start;
+  width: 100%;
+}
+.tl-col-lane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.tl-col-card-wrap {
+  min-width: 0;
+}
+.task-item.is-compact-col {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  height: 100%;
+}
+.task-item.is-compact-col > .task-status-select {
+  align-self: flex-start;
+  height: 24px;
+  font-size: 11.5px;
+}
+.task-item.is-compact-col > .task-time-btn {
+  align-self: flex-start;
+  font-size: 11.5px;
+  padding: 2px 7px;
+}
+.task-item.is-compact-col > .task-actions {
+  justify-content: flex-end;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-secondary);
+}
+
+@media (max-width: 780px) {
+  .tl-overlap-grid {
+    grid-template-columns: repeat(var(--tl-cols, 2), minmax(220px, 1fr));
+    overflow-x: auto;
+    padding-bottom: 4px;
+  }
+}
+
+/* Recurring & Loose-Mode Badges + Inline Sub-items Checklist */
+.badge-recur {
+  background: var(--pill-purple-bg);
+  border-color: var(--pill-purple-border);
+  color: var(--pill-purple-text);
+}
+.badge-loose {
+  background: var(--pill-green-bg);
+  border-color: var(--pill-green-border);
+  color: var(--pill-green-text);
+}
+.task-item.is-loose-task {
+  border-left: 3px solid var(--pill-green-text);
+}
+.btn-loose-checkin {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-strong);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+.btn-loose-checkin:hover {
+  border-color: var(--text-strong);
+  background: var(--surface-hover);
+}
+.btn-loose-checkin.is-due {
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+}
+.loose-sub-box {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-secondary);
+}
+.loose-sub-head {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+.loose-sub-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.loose-sub-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+  line-height: 1.45;
+}
+.loose-sub-row.is-done {
+  color: var(--text-faint);
+  text-decoration: line-through;
+}
+
+/* Sub-Items Editor in Create / Edit Task Modals */
+.subitems-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+.subitems-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.subitem-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.subitem-edit-input {
+  flex: 1;
+  min-width: 0;
+}
+.subitems-add-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.subitems-empty {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  padding: 4px 2px;
+}
+
+/* 1-Tap Low-Friction Loose Check-in Modal */
+.loose-checkin-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 6px;
+}
+.loose-checkin-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 14px;
+  color: var(--text-strong);
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+.loose-checkin-item:hover {
+  border-color: var(--text-strong);
+}
+.loose-checkin-item.is-done {
+  background: var(--pill-green-bg);
+  border-color: var(--pill-green-border);
+}
+.loose-checkin-item.is-done .loose-checkin-text {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
 
 

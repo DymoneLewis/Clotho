@@ -154,6 +154,12 @@ CREATE TABLE IF NOT EXISTS tasks (
     progress_note TEXT NOT NULL DEFAULT '',
     completed_at TEXT NOT NULL DEFAULT '',
     deleted_at TEXT NOT NULL DEFAULT '',
+    recurrence_rule TEXT NOT NULL DEFAULT '',
+    recurrence_series_id TEXT NOT NULL DEFAULT '',
+    recurrence_end_date TEXT NOT NULL DEFAULT '',
+    schedule_mode TEXT NOT NULL DEFAULT 'exact',
+    time_slot_label TEXT NOT NULL DEFAULT '',
+    sub_items_json TEXT NOT NULL DEFAULT '[]',
     goal_id TEXT REFERENCES goals(id) ON DELETE SET NULL,
     notion_page_id TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
@@ -660,6 +666,12 @@ class Database:
                 ("reminder_sent_at", "TEXT NOT NULL DEFAULT ''"),
                 ("progress_note", "TEXT NOT NULL DEFAULT ''"),
                 ("completed_at", "TEXT NOT NULL DEFAULT ''"),
+                ("recurrence_rule", "TEXT NOT NULL DEFAULT ''"),
+                ("recurrence_series_id", "TEXT NOT NULL DEFAULT ''"),
+                ("recurrence_end_date", "TEXT NOT NULL DEFAULT ''"),
+                ("schedule_mode", "TEXT NOT NULL DEFAULT 'exact'"),
+                ("time_slot_label", "TEXT NOT NULL DEFAULT ''"),
+                ("sub_items_json", "TEXT NOT NULL DEFAULT '[]'"),
             ]
             for col_name, col_def in task_migrations:
                 if col_name not in task_cols:

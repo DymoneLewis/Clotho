@@ -499,6 +499,60 @@
     return out;
   }
 
+  function parseProgressDelta(text) {
+    const str = String(text || "");
+    // 1. Explicit range: "30% → 55%", "从 20% 提升至 45%", "20%-45%", "20% 到 45%"
+    const rangeM = /(\d{1,3})\s*%\s*(?:→|->|=>|~|至|到|—|-)\s*(\d{1,3})\s*%/.exec(str);
+    if (rangeM) {
+      const base = Math.max(0, Math.min(100, Number(rangeM[1])));
+      const target = Math.max(base, Math.min(100, Number(rangeM[2])));
+      return { hasBar: true, base, gain: Math.max(0, target - base), target };
+    }
+    // 2. Base + delta: "当前 30% ... +20%"
+    const curM = /(?:当前|原有|原进度|目前|已有)\s*(\d{1,3})\s*%/.exec(str);
+    const deltaM = /\+\s*(\d{1,3})\s*%/.exec(str);
+    if (curM && deltaM) {
+      const base = Math.max(0, Math.min(100, Number(curM[1])));
+      const gain = Math.max(0, Math.min(100 - base, Number(deltaM[1])));
+      return { hasBar: true, base, gain, target: base + gain };
+    }
+    // 3. Delta only: "+20%" -> render as pure XP gain segment from 0
+    if (deltaM) {
+      const gain = Math.max(4, Math.min(100, Number(deltaM[1])));
+      return { hasBar: true, base: 0, gain, target: gain };
+    }
+    // 4. Target percentage only: "推进至 60%" / "预计 45%"
+    const singleM = /(\d{1,3})\s*%/.exec(str);
+    if (singleM) {
+      const target = Math.max(4, Math.min(100, Number(singleM[1])));
+      return { hasBar: true, base: 0, gain: target, target };
+    }
+    return { hasBar: false, base: 0, gain: 0, target: 0 };
+  }
+
+  function renderXpProgressBarHtml(prog) {
+    if (!prog || !prog.hasBar) return "";
+    const base = Math.max(0, Math.min(100, prog.base));
+    const gain = Math.max(0, Math.min(100 - base, prog.gain));
+    const target = Math.min(100, base + gain);
+    const legendParts = [];
+    if (base > 0) {
+      legendParts.push(`<span class="xp-legend-base"><i class="xp-dot-base"></i>原进度 ${base}%</span>`);
+    }
+    if (gain > 0) {
+      legendParts.push(`<span class="xp-legend-gain"><i class="xp-dot-gain"></i>本次 +${gain}%</span>`);
+    }
+    legendParts.push(`<span class="xp-legend-target">预计 ${target}%</span>`);
+    return `
+      <div class="xp-bar-wrap">
+        <div class="xp-bar-track" role="progressbar" aria-valuenow="${target}" aria-valuemin="0" aria-valuemax="100">
+          ${base > 0 ? `<span class="xp-bar-base" style="width:${base}%"></span>` : ""}
+          ${gain > 0 ? `<span class="xp-bar-gain" style="left:${base}%;width:${gain}%"></span>` : ""}
+        </div>
+        <div class="xp-bar-legend">${legendParts.join("")}</div>
+      </div>`;
+  }
+
   function renderForecastUlHtml(rawForecast) {
     let list = [];
     if (Array.isArray(rawForecast)) {
@@ -513,26 +567,118 @@
 
     return `<div class="draft-comp-list">${list
       .map((item) => {
-        // Parse optional "标签：说明" + percentage lift like "+20%" or "40%→60%"
-        const sepM = /^([^：:]{2,18})[：:]\s*(.+)$/.exec(item);
-        const label = sepM ? sepM[1].trim() : "";
-        const body = sepM ? sepM[2].trim() : item;
-        const pctMatch = /(\+\s*\d{1,3}%|\d{1,3}%\s*(?:→|->|~|-)\s*\d{1,3}%|\d{1,3}%)/.exec(body);
-        const pctTag = pctMatch ? pctMatch[1].replace(/\s+/g, "") : "";
-        const numM = /(\d{1,3})%/.exec(pctTag);
-        const barPct = numM ? Math.min(100, Math.max(12, Number(numM[1]))) : 0;
-        const cleanBody = pctMatch ? body.replace(pctMatch[0], "").replace(/^[：:，,\s]+|[：:，,\s]+$/g, "").trim() : body;
+        // Parse "标题：进度说明" or "[标签] 标题 进度说明"
+        let title = "";
+        let desc = item;
+        const sepM = /^([^：:]{2,26})[：:]\s*(.+)$/.exec(item);
+        if (sepM) {
+          title = sepM[1].trim();
+          desc = sepM[2].trim();
+        } else {
+          const bracketM = /^[【\[]([^】\]]{1,18})[】\]]\s*(.+)$/.exec(item);
+          if (bracketM) {
+            title = bracketM[1].trim();
+            desc = bracketM[2].trim();
+          } else {
+            const clauseM = /^([^，,（(]{2,20})[，,]\s*(.+)$/.exec(item);
+            if (clauseM) {
+              title = clauseM[1].trim();
+              desc = clauseM[2].trim();
+            } else {
+              title = item;
+              desc = "";
+            }
+          }
+        }
+        const prog = parseProgressDelta(item);
+        const progressLine =
+          desc ||
+          (prog.hasBar
+            ? prog.base > 0
+              ? `当前 ${prog.base}% → 预计 ${prog.target}%（+${prog.gain}%）`
+              : `预计推进 +${prog.gain}%`
+            : "按本档方案稳步推进");
+
         return `
-          <div class="draft-comp-row">
-            <div class="draft-comp-row-top">
-              ${label ? `<span class="draft-comp-tag">${escapeHtml(label)}</span>` : ""}
-              <span class="draft-comp-text">${escapeHtml(cleanBody || body)}</span>
-              ${pctTag ? `<span class="draft-comp-metric">${escapeHtml(pctTag)}</span>` : ""}
-            </div>
-            ${barPct > 0 ? `<div class="draft-comp-bar"><span style="width:${barPct}%"></span></div>` : ""}
+          <div class="draft-comp-row is-forecast">
+            <div class="draft-comp-title-line">${escapeHtml(title)}</div>
+            <div class="draft-comp-desc-line">${escapeHtml(progressLine)}</div>
+            ${renderXpProgressBarHtml(prog)}
           </div>`;
       })
       .join("")}</div>`;
+  }
+
+  function renderEstimatedDurationHtml(rawText, fallbackText) {
+    const text = String(rawText || fallbackText || "").trim();
+    if (!text) return "";
+    const chunks = splitOutsideParens(text, /[;\uFF1B\u3002\r\n]/);
+    const items = chunks.length > 0 ? chunks : [text];
+
+    const caveatRe = /^(?:注意|特别注意|提示|前提|建议|风险|补充|说明|若|如果|需注意|需预留|弹性|缓冲|注意留白|提醒)|(?:注意|需注意|请留意|风险在于|前提是|否则|建议预留)/;
+    const mainItems = [];
+    const caveatItems = [];
+
+    items.forEach((pt) => {
+      const cleanPt = pt.trim();
+      if (!cleanPt) return;
+      if (caveatRe.test(cleanPt) && items.length > 1) {
+        caveatItems.push(cleanPt.replace(/^(?:注意|特别注意|提示|补充说明|提醒)[：:]\s*/, ""));
+      } else {
+        mainItems.push(cleanPt);
+      }
+    });
+
+    if (!mainItems.length && caveatItems.length) {
+      mainItems.push(caveatItems.shift());
+    }
+
+    const mainHtml = `<div class="draft-comp-list">${mainItems
+      .map((pt) => {
+        let title = "";
+        let desc = "";
+        const parenM = /^([^（(]{2,28})[（(]([^）)]+)[）)]\s*(.*)$/.exec(pt);
+        const colonM = /^([^：:]{2,24})[：:]\s*(.+)$/.exec(pt);
+        if (parenM) {
+          title = parenM[1].trim();
+          desc = [parenM[2].trim(), parenM[3].trim()].filter(Boolean).join(" · ");
+        } else if (colonM) {
+          title = colonM[1].trim();
+          desc = colonM[2].trim();
+        } else {
+          const splitM = /^([^，,]{2,22})[，,]\s*(.+)$/.exec(pt);
+          if (splitM) {
+            title = splitM[1].trim();
+            desc = splitM[2].trim();
+          } else {
+            title = pt;
+            desc = "";
+          }
+        }
+        const prog = parseProgressDelta(pt);
+        const durationBadgeM = /(约?\s*\d+(?:\.\d+)?\s*(?:天|周|个月|月|小时|h|小时\/周|周内|天内))/.exec(pt);
+        const durationBadge = !prog.hasBar && durationBadgeM ? durationBadgeM[1].replace(/\s+/g, "") : "";
+
+        return `
+          <div class="draft-comp-row is-duration">
+            <div class="draft-comp-title-line">${escapeHtml(title)}</div>
+            ${desc ? `<div class="draft-comp-desc-line">${escapeHtml(desc)}</div>` : ""}
+            ${prog.hasBar ? renderXpProgressBarHtml(prog) : durationBadge ? `<div class="draft-comp-progress-row"><span class="draft-comp-pace-pill">预估周期 · ${escapeHtml(durationBadge)}</span></div>` : ""}
+          </div>`;
+      })
+      .join("")}</div>`;
+
+    const caveatHtml = caveatItems.length
+      ? `
+        <div class="draft-caveat-box">
+          <div class="draft-caveat-title">需要注意</div>
+          <ul class="draft-caveat-list">
+            ${caveatItems.map((c) => `<li>${escapeHtml(c)}</li>`).join("")}
+          </ul>
+        </div>`
+      : "";
+
+    return mainHtml + caveatHtml;
   }
 
   function renderStructuredPointsHtml(rawText, fallbackText) {
@@ -543,36 +689,28 @@
     const items = chunks.length > 0 ? chunks : [text];
     return `<div class="draft-comp-list">${items
       .map((pt) => {
-        const parenM = /^([^（(]{2,26})[（(]([^）)]+)[）)]\s*(.*)$/.exec(pt);
+        const parenM = /^([^（(]{2,28})[（(]([^）)]+)[）)]\s*(.*)$/.exec(pt);
         if (parenM) {
           const head = parenM[1].trim();
           const detail = parenM[2].trim();
           const rest = parenM[3].trim();
           return `
             <div class="draft-comp-row">
-              <div class="draft-comp-row-top">
-                <span class="draft-comp-head-pill">${escapeHtml(head)}</span>
-                ${rest ? `<span class="draft-comp-text">${escapeHtml(rest)}</span>` : ""}
-              </div>
-              <div class="draft-comp-sub">${escapeHtml(detail)}</div>
+              <div class="draft-comp-title-line">${escapeHtml(head)}</div>
+              <div class="draft-comp-desc-line">${escapeHtml([detail, rest].filter(Boolean).join(" · "))}</div>
             </div>`;
         }
-        const colonM = /^([^：:]{2,16})[：:]\s*(.+)$/.exec(pt);
+        const colonM = /^([^：:]{2,20})[：:]\s*(.+)$/.exec(pt);
         if (colonM) {
           return `
             <div class="draft-comp-row">
-              <div class="draft-comp-row-top">
-                <span class="draft-comp-tag">${escapeHtml(colonM[1].trim())}</span>
-                <span class="draft-comp-text">${escapeHtml(colonM[2].trim())}</span>
-              </div>
+              <div class="draft-comp-title-line">${escapeHtml(colonM[1].trim())}</div>
+              <div class="draft-comp-desc-line">${escapeHtml(colonM[2].trim())}</div>
             </div>`;
         }
         return `
           <div class="draft-comp-row">
-            <div class="draft-comp-row-top">
-              <span class="draft-mode-kv-bullet"></span>
-              <span class="draft-comp-text">${escapeHtml(pt)}</span>
-            </div>
+            <div class="draft-comp-desc-line">${escapeHtml(pt)}</div>
           </div>`;
       })
       .join("")}</div>`;
@@ -604,7 +742,7 @@
         ${
           headerText
             ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px">
-                 <span style="font-size:13px;font-weight:650;color:var(--text-strong)">${escapeHtml(headerText)}</span>
+                 <span style="font-size:14px;font-weight:650;color:var(--text-strong)">${escapeHtml(headerText)}</span>
                  ${headerTip ? renderInfoTip(headerTip) : ""}
                </div>`
             : ""
@@ -637,16 +775,16 @@
         <div class="draft-mode-card-body ${activeCornerClass}" role="tabpanel">
           <div class="draft-mode-forecast-grid">
             <div class="draft-mode-forecast-cell">
+              <div class="draft-mode-forecast-label"><span>方案说明</span><span class="draft-mode-kv-pill">${escapeHtml(modeLabel)}</span></div>
+              ${renderStructuredPointsHtml(activeVariant.summary || activeVariant.intensity, (PACING_MODE_META[resolvedMode] || {}).desc)}
+            </div>
+            <div class="draft-mode-forecast-cell">
+              <div class="draft-mode-forecast-label"><span>预计达成时长</span><span class="draft-mode-kv-pill">周期预估</span></div>
+              ${renderEstimatedDurationHtml(activeVariant.estimated_completion_time, "按当前周期节奏达成")}
+            </div>
+            <div class="draft-mode-forecast-cell">
               <div class="draft-mode-forecast-label"><span>目标推进预测</span><span class="draft-mode-kv-pill">量化预期</span></div>
               ${renderForecastUlHtml(activeVariant.goal_progress_forecast)}
-            </div>
-            <div class="draft-mode-forecast-cell">
-              <div class="draft-mode-forecast-label"><span>预计达成所需时长</span><span class="draft-mode-kv-pill">周期预估</span></div>
-              ${renderStructuredPointsHtml(activeVariant.estimated_completion_time, "按当前周期节奏达成")}
-            </div>
-            <div class="draft-mode-forecast-cell">
-              <div class="draft-mode-forecast-label"><span>方案节奏说明</span><span class="draft-mode-kv-pill">${escapeHtml(modeLabel)}</span></div>
-              ${renderStructuredPointsHtml(activeVariant.summary || activeVariant.intensity, (PACING_MODE_META[resolvedMode] || {}).desc)}
             </div>
           </div>
         </div>

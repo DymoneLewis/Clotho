@@ -3890,3 +3890,83 @@ def test_task_multi_target_sync_and_multilang_settings(client: TestClient):
     assert sr["obsidian"]["uri"].startswith("obsidian://new?")
     assert sr["apple_calendar"]["synced"] is True
 
+
+def test_recurring_tasks_and_loose_mode_checkin(client: TestClient):
+    # 1. Create a daily recurring task starting on 2026-12-20
+    r_rec = client.post(
+        "/api/tasks",
+        json={
+            "title": "每日晨间英语听力",
+            "priority": "P1",
+            "scheduled_date": "2026-12-20",
+            "start_time": "08:00",
+            "end_time": "08:30",
+            "recurrence_rule": "daily",
+        },
+    )
+    assert r_rec.status_code == 200
+    origin = r_rec.json()["task"]
+    assert origin["recurrence_rule"] == "daily"
+    assert origin["recurrence_series_id"].startswith("rec_")
+
+    # Querying a future date auto-materializes the daily occurrence
+    day2 = client.get("/api/tasks?scheduled_date=2026-12-22").json()["tasks"]
+    rec_day2 = [t for t in day2 if t["title"] == "每日晨间英语听力"]
+    assert len(rec_day2) == 1
+    assert rec_day2[0]["start_time"] == "08:00"
+    assert rec_day2[0]["recurrence_series_id"] == origin["recurrence_series_id"]
+
+    # Deleting series stops future generation
+    d_res = client.delete(f"/api/tasks/{origin['id']}?delete_series=true")
+    assert d_res.status_code == 200
+    day3 = client.get("/api/tasks?scheduled_date=2026-12-23").json()["tasks"]
+    assert not any(t["title"] == "每日晨间英语听力" for t in day3)
+
+    # 2. Create a loose-mode task with multiple sub-items
+    r_loose = client.post(
+        "/api/tasks",
+        json={
+            "title": "下午创作与健康模块",
+            "priority": "P0",
+            "scheduled_date": "2026-12-21",
+            "start_time": "14:00",
+            "end_time": "18:00",
+            "schedule_mode": "loose",
+            "time_slot_label": "下午",
+            "sub_items": [
+                {"title": "色彩课第一章练习", "done": False},
+                {"title": "健身拉伸 30 分钟", "done": False},
+                {"title": "整理本周笔记", "done": False},
+            ],
+        },
+    )
+    assert r_loose.status_code == 200
+    lt = r_loose.json()["task"]
+    assert lt["schedule_mode"] == "loose"
+    assert lt["time_slot_label"] == "下午"
+    assert len(lt["sub_items"]) == 3
+
+    # 3. 1-tap loose check-in: mark 2 done, carry over 1 unfinished to tomorrow (2026-12-22)
+    updated_subs = [
+        {**lt["sub_items"][0], "done": True},
+        {**lt["sub_items"][1], "done": True},
+        {**lt["sub_items"][2], "done": False},
+    ]
+    ci = client.post(
+        f"/api/tasks/{lt['id']}/loose-checkin",
+        json={
+            "sub_items": updated_subs,
+            "quick_tag": "推进大半",
+            "carry_over_unfinished": True,
+        },
+    )
+    assert ci.status_code == 200
+    ci_body = ci.json()
+    assert ci_body["task"]["status"] == "done"
+    assert "完成 2/3 项" in ci_body["task"]["progress_note"]
+    assert ci_body["carried_task"] is not None
+    assert ci_body["carried_task"]["scheduled_date"] == "2026-12-22"
+    assert len(ci_body["carried_task"]["sub_items"]) == 1
+    assert ci_body["carried_task"]["sub_items"][0]["title"] == "整理本周笔记"
+
+

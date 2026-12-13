@@ -3144,11 +3144,284 @@
     del: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.8 4.2h10.4M6.2 4.2V2.8h3.6v1.4M4.5 4.2l.6 8.8a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8.8"/></svg>`,
   };
 
+  const RECURRENCE_LABELS = {
+    "": "不重复",
+    daily: "每天",
+    weekdays: "工作日",
+    weekends: "每周末",
+    weekly: "每周",
+  };
+
+  const LOOSE_SLOT_PRESETS = [
+    { key: "上午", label: "上午 09:00–12:00", start: "09:00", end: "12:00" },
+    { key: "下午", label: "下午 14:00–18:00", start: "14:00", end: "18:00" },
+    { key: "晚间", label: "晚间 19:00–22:00", start: "19:00", end: "22:00" },
+  ];
+
+  function mountSubItemsEditor(slotId, initialItems = []) {
+    const slot = document.getElementById(slotId);
+    if (!slot) return { getItems: () => [] };
+    let items = (Array.isArray(initialItems) ? initialItems : [])
+      .map((x, idx) =>
+        typeof x === "string"
+          ? { id: `si_${Date.now()}_${idx}`, title: x.trim(), done: false }
+          : { id: x.id || `si_${Date.now()}_${idx}`, title: String(x.title || "").trim(), done: Boolean(x.done) }
+      )
+      .filter((x) => x.title);
+
+    const render = () => {
+      slot.innerHTML = `
+        <div class="subitems-editor">
+          <div class="subitems-list">
+            ${
+              items.length
+                ? items
+                    .map(
+                      (it, idx) => `
+                  <div class="subitem-edit-row" data-si-idx="${idx}">
+                    <input type="checkbox" class="subitem-edit-chk" ${it.done ? "checked" : ""} />
+                    <input type="text" class="input subitem-edit-input" value="${escapeHtml(it.title)}" placeholder="输入待办事项…" />
+                    <button type="button" class="task-icon-btn danger subitem-edit-del" title="移除" aria-label="移除">${TASK_ICONS.del}</button>
+                  </div>`
+                    )
+                    .join("")
+                : `<div class="subitems-empty">添加这个时段打算推进的几件事，时段结束后点选勾选即可低成本更新进展</div>`
+            }
+          </div>
+          <div class="subitems-add-row">
+            <input type="text" class="input subitem-new-input" placeholder="输入一件事项，回车或点「+ 添加」…" />
+            <button type="button" class="btn btn-sm subitem-add-btn">+ 添加</button>
+          </div>
+        </div>
+      `;
+
+      slot.querySelectorAll(".subitem-edit-row").forEach((row) => {
+        const idx = Number(row.dataset.siIdx);
+        row.querySelector(".subitem-edit-chk").onchange = (e) => {
+          if (items[idx]) items[idx].done = e.target.checked;
+        };
+        row.querySelector(".subitem-edit-input").oninput = (e) => {
+          if (items[idx]) items[idx].title = e.target.value;
+        };
+        row.querySelector(".subitem-edit-del").onclick = () => {
+          items.splice(idx, 1);
+          render();
+        };
+      });
+
+      const addInput = slot.querySelector(".subitem-new-input");
+      const addAction = () => {
+        const val = (addInput.value || "").trim();
+        if (!val) return;
+        items.push({ id: `si_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, title: val, done: false });
+        render();
+        slot.querySelector(".subitem-new-input")?.focus();
+      };
+      slot.querySelector(".subitem-add-btn").onclick = addAction;
+      addInput.onkeydown = (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          addAction();
+        }
+      };
+    };
+
+    render();
+    return {
+      getItems: () =>
+        items
+          .map((it) => ({ id: it.id, title: String(it.title || "").trim(), done: Boolean(it.done) }))
+          .filter((it) => it.title),
+    };
+  }
+
+  function openLooseCheckinModal(task) {
+    const subs = Array.isArray(task.sub_items)
+      ? task.sub_items.map((x) => ({ ...x }))
+      : [];
+    const slotText = `${task.time_slot_label ? task.time_slot_label + " · " : ""}${task.start_time || ""}${task.end_time ? "–" + task.end_time : ""}`;
+    const quickTags = ["全部搞定", "推进大半", "临时被打断", "精力不足"];
+    let selectedTag = "";
+
+    openModal(`
+      <div class="card-header">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <h2 class="card-title">快速结算进展</h2>
+          <span class="badge badge-loose">${escapeHtml(slotText || "松散时段")}</span>
+        </div>
+        ${CLOSE_ICON_BTN}
+      </div>
+      <div style="font-size:14px;font-weight:650;color:var(--text-strong);margin-bottom:10px">${escapeHtml(task.title)}</div>
+
+      ${
+        subs.length
+          ? `
+        <div class="field-label">勾选本时段已完成的事项（零打字，自动汇总进展）</div>
+        <div class="loose-checkin-list" id="lc-sub-list">
+          ${subs
+            .map(
+              (s, idx) => `
+            <label class="loose-checkin-item ${s.done ? "is-done" : ""}" data-lc-idx="${idx}">
+              <input type="checkbox" class="lc-chk" ${s.done ? "checked" : ""} />
+              <span class="loose-checkin-text">${escapeHtml(s.title)}</span>
+            </label>`
+            )
+            .join("")}
+        </div>`
+          : `<div class="subitems-empty" style="margin-bottom:12px">该松散时段未拆分子事项，直接点选下方状态标签即可快速结算。</div>`
+      }
+
+      <div class="form-group" style="margin-top:12px">
+        <label class="field-label">一句话状态（点选即可）</label>
+        <div class="quick-chips" id="lc-tag-row">
+          ${quickTags.map((tg) => `<button type="button" class="chip-btn lc-tag-btn" data-lc-tag="${escapeHtml(tg)}">${escapeHtml(tg)}</button>`).join("")}
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="field-label">补充备注（可选）</label>
+        <input id="lc-note" class="input" placeholder="留空也可以，系统会根据勾选自动生成进展记录…" />
+      </div>
+
+      <label id="lc-carry-row" style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-strong);margin-bottom:16px;cursor:pointer">
+        <input type="checkbox" id="lc-carry" ${subs.some((s) => !s.done) ? "checked" : ""} />
+        <span>未完成项自动顺延到明天同一时段</span>
+      </label>
+
+      <div class="form-row" style="justify-content:flex-end">
+        <button type="button" class="btn" id="lc-cancel">稍后</button>
+        <button type="button" class="btn btn-primary" id="lc-submit">完成结算</button>
+      </div>
+    `);
+
+    const carryRow = document.getElementById("lc-carry-row");
+    const carryChk = document.getElementById("lc-carry");
+    const syncCarryVisibility = () => {
+      const hasUnfinished = subs.some((s) => !s.done);
+      if (carryRow) carryRow.style.display = subs.length && hasUnfinished ? "flex" : "none";
+      if (!hasUnfinished && carryChk) carryChk.checked = false;
+    };
+    syncCarryVisibility();
+
+    document.querySelectorAll("#lc-sub-list .loose-checkin-item").forEach((row) => {
+      const idx = Number(row.dataset.lcIdx);
+      const chk = row.querySelector(".lc-chk");
+      chk.onchange = () => {
+        subs[idx].done = chk.checked;
+        row.classList.toggle("is-done", chk.checked);
+        syncCarryVisibility();
+      };
+    });
+
+    document.querySelectorAll(".lc-tag-btn").forEach((btn) => {
+      btn.onclick = () => {
+        const tg = btn.dataset.lcTag;
+        selectedTag = selectedTag === tg ? "" : tg;
+        document.querySelectorAll(".lc-tag-btn").forEach((b) => b.classList.toggle("active", b.dataset.lcTag === selectedTag));
+        if (selectedTag === "全部搞定" && subs.length) {
+          subs.forEach((s) => { s.done = true; });
+          document.querySelectorAll("#lc-sub-list .loose-checkin-item").forEach((r) => {
+            r.classList.add("is-done");
+            const c = r.querySelector(".lc-chk");
+            if (c) c.checked = true;
+          });
+          syncCarryVisibility();
+        }
+      };
+    });
+
+    document.getElementById("m-close").onclick = closeModal;
+    document.getElementById("lc-cancel").onclick = closeModal;
+    document.getElementById("lc-submit").onclick = async () => {
+      const submitBtn = document.getElementById("lc-submit");
+      submitBtn.disabled = true;
+      submitBtn.textContent = "结算中…";
+      try {
+        const res = await request(`/api/tasks/${task.id}/loose-checkin`, {
+          method: "POST",
+          body: JSON.stringify({
+            sub_items: subs,
+            quick_tag: selectedTag,
+            note: (document.getElementById("lc-note")?.value || "").trim(),
+            carry_over_unfinished: Boolean(carryChk && carryChk.checked && subs.some((s) => !s.done)),
+          }),
+        });
+        closeModal();
+        toast(
+          res && res.carried_task
+            ? "进展已结算，未完成项已自动排到明天同一时段"
+            : "本时段进展已结算",
+          "success"
+        );
+        renderTodayView();
+      } catch (err) {
+        toast(err.message, "error");
+        submitBtn.disabled = false;
+        submitBtn.textContent = "完成结算";
+      }
+    };
+  }
+
+  function packTimelineClusters(timed, toMins) {
+    const enriched = timed
+      .map((t) => {
+        const sMin = toMins(t.start_time) ?? 0;
+        const dur = Math.max(15, Number(t.duration_minutes || 45));
+        const rawEnd = toMins(t.end_time);
+        const eMin = rawEnd !== null && rawEnd > sMin ? rawEnd : sMin + dur;
+        return { task: t, sMin, eMin, dur: Math.max(15, eMin - sMin) };
+      })
+      .sort((a, b) => a.sMin - b.sMin || b.eMin - a.eMin);
+
+    const clusters = [];
+    for (const item of enriched) {
+      const last = clusters[clusters.length - 1];
+      if (!last || item.sMin >= last.end) {
+        clusters.push({ start: item.sMin, end: item.eMin, items: [item] });
+      } else {
+        last.items.push(item);
+        last.end = Math.max(last.end, item.eMin);
+      }
+    }
+
+    // Greedy interval column packing inside each overlapping cluster
+    clusters.forEach((cluster) => {
+      const colEnds = [];
+      const columns = [];
+      cluster.items.forEach((item) => {
+        let placedCol = -1;
+        for (let c = 0; c < colEnds.length; c++) {
+          if (colEnds[c] <= item.sMin) {
+            placedCol = c;
+            break;
+          }
+        }
+        if (placedCol === -1) {
+          placedCol = colEnds.length;
+          colEnds.push(item.eMin);
+          columns.push([]);
+        } else {
+          colEnds[placedCol] = item.eMin;
+        }
+        item.col = placedCol;
+        columns[placedCol].push(item);
+      });
+      cluster.totalCols = Math.max(1, columns.length);
+      cluster.columns = columns;
+    });
+
+    return clusters;
+  }
+
   function renderScheduleTimelineHtml(tasks) {
     const toMins = (hhmm) => {
       if (!hhmm || !hhmm.includes(":")) return null;
       const [h, m] = hhmm.split(":").map(Number);
       return Number.isNaN(h) || Number.isNaN(m) ? null : h * 60 + m;
+    };
+    const minsToHHMM = (mins) => {
+      const clamped = Math.max(0, Math.min(1439, Math.round(mins)));
+      return `${String(Math.floor(clamped / 60)).padStart(2, "0")}:${String(clamped % 60).padStart(2, "0")}`;
     };
     const untimed = tasks.filter((t) => !t.start_time || t.plan_level === "month" || t.plan_level === "year");
     const timed = tasks
@@ -3182,7 +3455,7 @@
       html += `
         <div class="tl-allday-group">
           <div class="tl-section-label">全天待办 / 截止事项 (${untimed.length})</div>
-          <div class="tl-allday-list">${untimed.map(renderTaskRow).join("")}</div>
+          <div class="tl-allday-list">${untimed.map((t) => renderTaskRow(t)).join("")}</div>
         </div>`;
     }
 
@@ -3190,29 +3463,25 @@
       return html + (isToday ? `<div class="tl-track has-now-rail" data-is-today="1" style="min-height:36px">${nowFloatingHtml}</div>` : "");
     }
 
+    const clusters = packTimelineClusters(timed, toMins);
     const itemsHtml = [];
 
-    timed.forEach((t, idx) => {
-      const sMin = toMins(t.start_time) ?? 0;
-      const dur = Math.max(5, Number(t.duration_minutes || 45));
-      const eMin = toMins(t.end_time) ?? sMin + dur;
-
-      // Insert free-gap / lunch divider between consecutive tasks when gap >= 30m
-      if (idx > 0) {
-        const prev = timed[idx - 1];
-        const prevS = toMins(prev.start_time) ?? 0;
-        const prevE = toMins(prev.end_time) ?? prevS + Math.max(5, Number(prev.duration_minutes || 45));
-        const gap = sMin - prevE;
+    clusters.forEach((cluster, cIdx) => {
+      // Insert free-gap divider between consecutive clusters when gap >= 30m
+      if (cIdx > 0) {
+        const prev = clusters[cIdx - 1];
+        const gap = cluster.start - prev.end;
         if (gap >= 30) {
-          const isLunch = prevE <= lunchEndM && sMin >= lunchStartM && Math.min(sMin, lunchEndM) - Math.max(prevE, lunchStartM) >= 30;
-          const isEveningBreak = !isLunch && prevE <= eveEndM && sMin >= eveStartM && Math.min(sMin, eveEndM) - Math.max(prevE, eveStartM) >= 30;
-          const prevEndStr = prev.end_time || window.NotionPickers.addMinutesHM(prev.start_time, Math.max(5, Number(prev.duration_minutes || 45)));
+          const isLunch = prev.end <= lunchEndM && cluster.start >= lunchStartM && Math.min(cluster.start, lunchEndM) - Math.max(prev.end, lunchStartM) >= 30;
+          const isEveningBreak = !isLunch && prev.end <= eveEndM && cluster.start >= eveStartM && Math.min(cluster.start, eveEndM) - Math.max(prev.end, eveStartM) >= 30;
+          const prevEndStr = minsToHHMM(prev.end);
+          const nextStartStr = minsToHHMM(cluster.start);
           const durText = gap >= 60 ? `${(gap / 60).toFixed(gap % 60 === 0 ? 0 : 1)}h` : `${gap}m`;
           const suggestDur = Math.min(60, gap);
           const suggestEnd = window.NotionPickers.addMinutesHM(prevEndStr, suggestDur);
           itemsHtml.push(`
-            <div class="tl-gap-row" data-start-min="${prevE}" data-end-min="${sMin}">
-              <div class="tl-time-col tl-gap-time">${escapeHtml(prevEndStr)}–${escapeHtml(t.start_time)}</div>
+            <div class="tl-gap-row" data-start-min="${prev.end}" data-end-min="${cluster.start}">
+              <div class="tl-time-col tl-gap-time">${escapeHtml(prevEndStr)}–${escapeHtml(nextStartStr)}</div>
               <div class="tl-axis-col"><span class="tl-gap-dot">${FOUR_POINT_STAR_SVG(10)}</span></div>
               <div class="tl-gap-card">
                 <span>${isLunch ? "午休 / 空闲时段" : isEveningBreak ? "晚休 / 空闲时段" : "空闲时段"} · ${durText}</span>
@@ -3223,35 +3492,88 @@
         }
       }
 
-      const durLabel = dur >= 60 ? `${(dur / 60).toFixed(dur % 60 === 0 ? 0 : 1)}h` : `${dur}m`;
-      const isActiveNow = isToday && nowMins >= sMin && nowMins <= eMin && t.status !== "done" && t.status !== "deferred_done";
-      itemsHtml.push(`
-        <div class="tl-item ${isActiveNow ? "is-now-slot" : ""} status-${t.status}" data-start-min="${sMin}" data-end-min="${eMin}">
-          <div class="tl-time-col">
-            <span class="tl-start">${escapeHtml(t.start_time)}</span>
-            <span class="tl-end">${escapeHtml(t.end_time || "")}</span>
-            <span class="tl-dur">${durLabel}</span>
+      if (cluster.totalCols === 1) {
+        const entry = cluster.items[0];
+        const t = entry.task;
+        const durLabel = entry.dur >= 60 ? `${(entry.dur / 60).toFixed(entry.dur % 60 === 0 ? 0 : 1)}h` : `${entry.dur}m`;
+        const isActiveNow = isToday && nowMins >= entry.sMin && nowMins <= entry.eMin && t.status !== "done" && t.status !== "deferred_done";
+        itemsHtml.push(`
+          <div class="tl-item ${isActiveNow ? "is-now-slot" : ""} status-${t.status}" data-start-min="${entry.sMin}" data-end-min="${entry.eMin}">
+            <div class="tl-time-col">
+              <span class="tl-start">${escapeHtml(t.start_time)}</span>
+              <span class="tl-end">${escapeHtml(t.end_time || "")}</span>
+              <span class="tl-dur">${durLabel}</span>
+            </div>
+            <div class="tl-axis-col">
+              <span class="tl-node status-${t.status} ${isActiveNow ? "is-pulsing" : ""}">${FOUR_POINT_STAR_SVG(16)}</span>
+            </div>
+            <div class="tl-card-col">
+              ${renderTaskRow(t)}
+            </div>
           </div>
-          <div class="tl-axis-col">
-            <span class="tl-node status-${t.status} ${isActiveNow ? "is-pulsing" : ""}">${FOUR_POINT_STAR_SVG(16)}</span>
+        `);
+      } else {
+        // Multi-column concurrent time-block cluster
+        const cStartStr = minsToHHMM(cluster.start);
+        const cEndStr = minsToHHMM(cluster.end);
+        const cDur = Math.max(15, cluster.end - cluster.start);
+        const cDurLabel = cDur >= 60 ? `${(cDur / 60).toFixed(cDur % 60 === 0 ? 0 : 1)}h` : `${cDur}m`;
+        const isClusterNow =
+          isToday &&
+          nowMins >= cluster.start &&
+          nowMins <= cluster.end &&
+          cluster.items.some((x) => x.task.status !== "done" && x.task.status !== "deferred_done");
+
+        const pxPerMin = 0.85;
+        const lanesHtml = cluster.columns
+          .map((colItems) => {
+            let cursorMin = cluster.start;
+            const colCards = colItems
+              .map((entry) => {
+                const gapAbove = Math.max(0, entry.sMin - cursorMin);
+                const marginTopPx = Math.min(72, Math.round(gapAbove * pxPerMin));
+                cursorMin = entry.eMin;
+                return `<div class="tl-col-card-wrap" style="${marginTopPx > 0 ? `margin-top:${marginTopPx}px` : ""}">${renderTaskRow(entry.task, { compact: true })}</div>`;
+              })
+              .join("");
+            return `<div class="tl-col-lane">${colCards}</div>`;
+          })
+          .join("");
+
+        itemsHtml.push(`
+          <div class="tl-item is-multi-col ${isClusterNow ? "is-now-slot" : ""}" data-start-min="${cluster.start}" data-end-min="${cluster.end}">
+            <div class="tl-time-col">
+              <span class="tl-start">${escapeHtml(cStartStr)}</span>
+              <span class="tl-end">${escapeHtml(cEndStr)}</span>
+              <span class="tl-dur">${cDurLabel}</span>
+              <span class="tl-overlap-pill">并行 ${cluster.items.length} 项</span>
+            </div>
+            <div class="tl-axis-col">
+              <span class="tl-node status-in_progress ${isClusterNow ? "is-pulsing" : ""}">${FOUR_POINT_STAR_SVG(16)}</span>
+            </div>
+            <div class="tl-card-col">
+              <div class="tl-overlap-grid" style="--tl-cols:${cluster.totalCols}">${lanesHtml}</div>
+            </div>
           </div>
-          <div class="tl-card-col">
-            ${renderTaskRow(t)}
-          </div>
-        </div>
-      `);
+        `);
+      }
     });
 
     html += `<div class="tl-track ${isToday ? "has-now-rail" : ""}" data-is-today="${isToday ? "1" : "0"}">${itemsHtml.join("")}${nowFloatingHtml}</div>`;
     return html;
   }
 
-  function renderTaskRow(t) {
+  function renderTaskRow(t, opts = {}) {
+    const isCompact = Boolean(opts && opts.compact);
+    const isLoose = t.schedule_mode === "loose";
+    const subItems = Array.isArray(t.sub_items) ? t.sub_items : [];
     const isDdl = t.plan_level === "year" || t.plan_level === "month";
     const timeLabel = isDdl
       ? `截止 ${t.scheduled_date ? t.scheduled_date.slice(5) : "待定"}`
       : t.start_time
-      ? `${t.start_time}${t.end_time ? "–" + t.end_time : ""}`
+      ? `${isLoose && t.time_slot_label ? t.time_slot_label + " " : ""}${t.start_time}${t.end_time ? "–" + t.end_time : ""}`
+      : isLoose && t.time_slot_label
+      ? `${t.time_slot_label} · 松散时段`
       : `全天 · ${t.duration_minutes}m`;
     const ddlTag =
       t.plan_level === "year"
@@ -3259,6 +3581,12 @@
         : t.plan_level === "month"
         ? `<span class="badge badge-draft">月度 DDL</span>`
         : "";
+    const recurTag = t.recurrence_rule
+      ? `<span class="badge badge-recur" title="周期性日程：${escapeHtml(RECURRENCE_LABELS[t.recurrence_rule] || t.recurrence_rule)}">↻ ${escapeHtml(RECURRENCE_LABELS[t.recurrence_rule] || t.recurrence_rule)}</span>`
+      : "";
+    const looseTag = isLoose
+      ? `<span class="badge badge-loose">松散时段</span>`
+      : "";
     let remindTag = "";
     if (t.remind_at) {
       if (t.reminder_sent_at) {
@@ -3290,6 +3618,40 @@
     const backfillChip =
       needsProgress && !hasProgress
         ? `<button type="button" class="btn-backfill-progress" title="该日程尚未记录进展，点击补录以用于复盘与 OKR 评估">补录进展</button>`
+        : "";
+    const isLooseEndPassed = (() => {
+      if (!isLoose || t.status === "done" || t.status === "deferred_done") return false;
+      if (t.scheduled_date !== todayStr(0) || !t.end_time) return false;
+      const [eh, em] = t.end_time.split(":").map(Number);
+      if (Number.isNaN(eh) || Number.isNaN(em)) return false;
+      const now = new Date();
+      return now.getHours() * 60 + now.getMinutes() >= eh * 60 + em;
+    })();
+    const looseCheckinBtn = isLoose
+      ? `<button type="button" class="btn-loose-checkin ${isLooseEndPassed ? "is-due" : ""}" title="低思考成本快速勾选更新本时段进展">${isLooseEndPassed ? "时段结束 · 快速结算" : "快速结算"}</button>`
+      : "";
+    const looseSubBlock =
+      isLoose && subItems.length
+        ? (() => {
+            const doneCnt = subItems.filter((s) => s.done).length;
+            return `
+              <div class="loose-sub-box">
+                <div class="loose-sub-head">
+                  <span>本时段待办 (${doneCnt}/${subItems.length})</span>
+                </div>
+                <div class="loose-sub-list">
+                  ${subItems
+                    .map(
+                      (s) => `
+                    <label class="loose-sub-row ${s.done ? "is-done" : ""}" data-sub-id="${escapeHtml(s.id)}">
+                      <input type="checkbox" class="loose-sub-chk" ${s.done ? "checked" : ""} />
+                      <span>${escapeHtml(s.title)}</span>
+                    </label>`
+                    )
+                    .join("")}
+                </div>
+              </div>`;
+          })()
         : "";
     const descBlock = t.description
       ? `<div class="task-clamp-box task-desc-box">
@@ -3329,9 +3691,9 @@
       ? `<span class="task-goal-tag-pill" title="关联目标标签：${escapeHtml(parsedGoalTag)}">${escapeHtml(parsedGoalTag)}</span>`
       : "";
     return `
-      <div class="task-item ${rowStateCls}" data-task-id="${t.id}">
+      <div class="task-item ${rowStateCls} ${isCompact ? "is-compact-col" : ""} ${isLoose ? "is-loose-task" : ""}" data-task-id="${t.id}">
         <select class="task-status-select status-${t.status}" title="切换日程状态（完成 / 延期完成 / 被打断 / 延期时需记录进展）" aria-label="日程状态">${statusOpts}</select>
-        <button type="button" class="task-time task-time-btn btn-edit-task-time" title="点击手动修改时间与提醒并同步 Notion">
+        <button type="button" class="task-time task-time-btn btn-edit-task-time" title="点击手动修改时间与提醒">
           <span>${escapeHtml(timeLabel)}</span>
           <span class="time-edit-hint">✎</span>
         </button>
@@ -3340,6 +3702,9 @@
             <span class="task-title">${escapeHtml(displayTitle)}</span>
             <div class="task-props">
               <span class="badge badge-${t.priority}">${t.priority}</span>
+              ${recurTag}
+              ${looseTag}
+              ${looseCheckinBtn}
               ${backfillChip}
               ${ddlTag}
               ${remindTag}
@@ -3348,6 +3713,7 @@
               ${notionTag}
             </div>
           </div>
+          ${looseSubBlock}
           ${descBlock}
           ${progressNoteBlock}
         </div>
@@ -3355,10 +3721,10 @@
           ${goalTagPill}
           ${progressActionBtn}
           ${t.status === "deferred" ? `<button type="button" class="task-icon-btn btn-undefer-task" title="取消顺延，恢复为待办日程" aria-label="取消顺延">${TASK_ICONS.undefer}</button>` : ""}
-          <button type="button" class="task-icon-btn btn-edit-task" title="编辑日程并同步 Notion" aria-label="编辑日程">${TASK_ICONS.edit}</button>
+          <button type="button" class="task-icon-btn btn-edit-task" title="编辑日程" aria-label="编辑日程">${TASK_ICONS.edit}</button>
           <button type="button" class="task-icon-btn ${t.is_locked ? "is-active" : ""} btn-lock-task" title="${t.is_locked ? "解锁时段" : "锁定时段（重排不移动）"}" aria-label="${t.is_locked ? "解锁时段" : "锁定时段"}">${t.is_locked ? TASK_ICONS.lockClosed : TASK_ICONS.lockOpen}</button>
           <button type="button" class="task-icon-btn btn-defer-task" title="顺延并记录进展" aria-label="顺延">${TASK_ICONS.defer}</button>
-          <button type="button" class="task-icon-btn danger btn-del-task" title="删除任务" aria-label="删除任务">${TASK_ICONS.del}</button>
+          <button type="button" class="task-icon-btn danger btn-del-task" title="废弃日程" aria-label="废弃日程">${TASK_ICONS.del}</button>
         </div>
       </div>
     `;
@@ -3380,6 +3746,45 @@
           e.stopPropagation();
           openProgressNoteModal(task, task.status, { isBackfill: true });
         };
+      }
+      const looseCheckinBtn = row.querySelector(".btn-loose-checkin");
+      if (looseCheckinBtn) {
+        looseCheckinBtn.onclick = (e) => {
+          e.stopPropagation();
+          openLooseCheckinModal(task);
+        };
+      }
+      const looseSubBox = row.querySelector(".loose-sub-box");
+      if (looseSubBox) {
+        looseSubBox.onclick = (e) => e.stopPropagation();
+        looseSubBox.querySelectorAll(".loose-sub-row").forEach((sRow) => {
+          const chk = sRow.querySelector(".loose-sub-chk");
+          const subId = sRow.dataset.subId;
+          if (!chk || !subId) return;
+          chk.onchange = async (e) => {
+            e.stopPropagation();
+            const nextSubs = (Array.isArray(task.sub_items) ? task.sub_items : []).map((s) =>
+              s.id === subId ? { ...s, done: chk.checked } : s
+            );
+            sRow.classList.toggle("is-done", chk.checked);
+            try {
+              const allDone = nextSubs.length > 0 && nextSubs.every((s) => s.done);
+              const doneCnt = nextSubs.filter((s) => s.done).length;
+              const autoNote = `完成 ${doneCnt}/${nextSubs.length} 项` + (doneCnt ? `：${nextSubs.filter((s) => s.done).map((s) => s.title).join("、")}` : "");
+              await request(`/api/tasks/${id}`, {
+                method: "PATCH",
+                body: JSON.stringify({
+                  sub_items: nextSubs,
+                  progress_note: autoNote,
+                  status: allDone ? "done" : doneCnt > 0 && task.status === "todo" ? "in_progress" : task.status,
+                }),
+              });
+              renderTodayView();
+            } catch (err) {
+              toast(err.message, "error");
+            }
+          };
+        });
       }
       const progressEditBtn = row.querySelector(".btn-progress-note");
       if (progressEditBtn) {
@@ -3488,18 +3893,22 @@
       }
 
       row.querySelector(".btn-del-task").onclick = async () => {
+        const isRecurring = Boolean(task.recurrence_rule && task.recurrence_series_id);
         const ok = await showConfirmDialog({
-          title: "确认废弃该日程任务？",
-          message: `任务「${task.title}」将被移入废弃箱。`,
-          detail: "废弃数据默认保留 14 天，期间可前往「系统设置 → 废弃箱」随时一键还原，超期后系统将自动清理。",
-          confirmText: "确认废弃",
+          title: isRecurring ? "确认废弃该周期性日程？" : "确认废弃该日程任务？",
+          message: isRecurring
+            ? `任务「${task.title}」属于周期性日程（${RECURRENCE_LABELS[task.recurrence_rule] || task.recurrence_rule}），确认将同时停止后续重复生成并移入废弃箱？`
+            : `任务「${task.title}」将被移入废弃箱。`,
+          detail: "废弃数据默认保留 14 天，期间可前往「废弃箱」随时一键还原，超期后系统将自动清理。",
+          confirmText: isRecurring ? "停止重复并废弃" : "确认废弃",
           danger: true,
         });
         if (!ok) return;
         try {
-          const res = await request(`/api/tasks/${id}`, { method: "DELETE" });
+          const url = isRecurring ? `/api/tasks/${id}?delete_series=true` : `/api/tasks/${id}`;
+          const res = await request(url, { method: "DELETE" });
           const days = (res && res.retention_days) || 14;
-          toast(`任务已废弃（可在「设置 → 废弃箱」还原，${days} 天后自动清理）`, "success");
+          toast(`任务已废弃（可在「废弃箱」还原，${days} 天后自动清理）`, "success");
           renderTodayView();
         } catch (err) { toast(err.message, "error"); }
       };
@@ -3721,16 +4130,37 @@
         })
       : `<select id="et-prio" class="select"><option value="P0">P0</option><option value="P1">P1</option><option value="P2">P2</option></select>`;
 
+    const initMode =
+      task.schedule_mode === "loose"
+        ? "loose"
+        : hasSpecificTime
+        ? "timed"
+        : "allday";
     const alldaySelectHtml = window.ClothoComponents
       ? window.ClothoComponents.renderSelect({
           id: "et-allday",
-          value: hasSpecificTime ? "timed" : "allday",
+          value: initMode,
           options: [
-            { value: "timed", label: "指定起止时段（同步第三方日历时间块）" },
+            { value: "timed", label: "精确时段（指定起止时刻）" },
+            { value: "loose", label: "松散时段（选大块时段批量推进多件事）" },
             { value: "allday", label: "全天待办（不占具体时间块）" },
           ],
         })
-      : `<select id="et-allday" class="select"><option value="timed">指定起止时段</option><option value="allday">全天待办</option></select>`;
+      : `<select id="et-allday" class="select"><option value="timed">精确时段</option><option value="loose">松散时段</option><option value="allday">全天待办</option></select>`;
+
+    const recurSelectHtml = window.ClothoComponents
+      ? window.ClothoComponents.renderSelect({
+          id: "et-recur",
+          value: task.recurrence_rule || "",
+          options: [
+            { value: "", label: "不重复（单次日程）" },
+            { value: "daily", label: "每天定点重复" },
+            { value: "weekdays", label: "工作日重复（周一至周五）" },
+            { value: "weekends", label: "每周末重复" },
+            { value: "weekly", label: "每周同一天重复" },
+          ],
+        })
+      : `<select id="et-recur" class="select"><option value="">不重复</option><option value="daily">每天</option></select>`;
 
     const goalSelectHtml = window.ClothoComponents
       ? window.ClothoComponents.renderSelect({
@@ -3807,7 +4237,21 @@
         </div>
       </div>
 
-      <div id="et-time-block" style="${hasSpecificTime ? "" : "display:none"}">
+      <div id="et-loose-block" style="${initMode === "loose" ? "" : "display:none"}">
+        <div class="form-group">
+          <label class="field-label">快捷大块时段 ${renderInfoTip("无需精确到几点几分，选一个时间段，把这段时间想做的几件事列在下面即可")}</label>
+          <div class="quick-chips" style="margin-bottom:8px">
+            ${LOOSE_SLOT_PRESETS.map(
+              (p) => `<button type="button" class="chip-btn et-loose-preset ${task.time_slot_label === p.key ? "active" : ""}" data-slot-label="${p.key}" data-slot-start="${p.start}" data-slot-end="${p.end}">${p.label}</button>`
+            ).join("")}
+          </div>
+          <input id="et-slot-label" class="input" value="${escapeHtml(task.time_slot_label || "")}" placeholder="时段名称，例如：上午 / 下午 / 晚间专注" style="margin-bottom:10px" />
+          <label class="field-label">本时段待推进事项清单</label>
+          <div id="et-subitems-slot"></div>
+        </div>
+      </div>
+
+      <div id="et-time-block" style="${initMode !== "allday" ? "" : "display:none"}">
         <div class="form-row">
           <div class="form-group">
             <label class="field-label">开始时间</label>
@@ -3829,6 +4273,24 @@
             .join("")}
         </div>
       </div>
+
+      <div class="form-row">
+        <div class="form-group" style="flex:1;min-width:180px">
+          <label class="field-label">重复周期 ${renderInfoTip("设为周期性日程后，系统会在对应日期自动定点生成该日程")}</label>
+          ${recurSelectHtml}
+        </div>
+        <div class="form-group" id="et-recur-end-wrap" style="flex:1;min-width:160px;${task.recurrence_rule ? "" : "display:none"}">
+          <label class="field-label">重复截止日期（留空持续生效）</label>
+          <input id="et-recur-end" type="date" class="input" value="${escapeHtml(task.recurrence_end_date || "")}" />
+        </div>
+      </div>
+      ${
+        task.recurrence_series_id
+          ? `<label style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text-muted);margin:-4px 0 12px;cursor:pointer">
+               <input type="checkbox" id="et-apply-series" checked /> 同步更新本周期后续尚未开始的日程
+             </label>`
+          : ""
+      }
 
       <div class="form-group">
         <label class="field-label">关联目标</label>
@@ -3857,7 +4319,11 @@
     const durInput = document.getElementById("et-dur");
     const modeSel = document.getElementById("et-allday");
     const timeBlock = document.getElementById("et-time-block");
+    const looseBlock = document.getElementById("et-loose-block");
+    const recurSel = document.getElementById("et-recur");
+    const recurEndWrap = document.getElementById("et-recur-end-wrap");
     const saveBtn = document.getElementById("et-save");
+    const subItemsEditor = mountSubItemsEditor("et-subitems-slot", task.sub_items || []);
     const syncTargetsWidget = window.ClothoComponents
       ? window.ClothoComponents.bindChipMultiSelect("et-sync-targets")
       : null;
@@ -3896,9 +4362,29 @@
     });
 
     modeSel.onchange = () => {
-      timeBlock.style.display = modeSel.value === "timed" ? "" : "none";
+      const m = modeSel.value;
+      timeBlock.style.display = m !== "allday" ? "" : "none";
+      if (looseBlock) looseBlock.style.display = m === "loose" ? "" : "none";
       if (remWidget) remWidget.refreshPreview();
     };
+    if (recurSel && recurEndWrap) {
+      recurSel.onchange = () => {
+        recurEndWrap.style.display = recurSel.value ? "" : "none";
+      };
+    }
+    document.querySelectorAll(".et-loose-preset").forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll(".et-loose-preset").forEach((b) => b.classList.toggle("active", b === btn));
+        const lblEl = document.getElementById("et-slot-label");
+        if (lblEl) lblEl.value = btn.dataset.slotLabel || "";
+        if (startPicker && endPicker && btn.dataset.slotStart && btn.dataset.slotEnd) {
+          startPicker.setValue(btn.dataset.slotStart, true);
+          endPicker.setValue(btn.dataset.slotEnd, true);
+          const diff = window.NotionPickers.diffMinutesHM(btn.dataset.slotStart, btn.dataset.slotEnd);
+          if (diff > 0 && durInput) durInput.value = String(diff);
+        }
+      };
+    });
 
     const existingEtComp = (task.completed_at || "").trim().replace("T", " ");
     const etDoneDatePicker = window.NotionPickers.mountDatePicker("et-done-date-slot", {
@@ -3941,10 +4427,12 @@
         completedAtVal = `${dDate} ${dTime}`;
       }
 
-      const isTimed = modeSel.value === "timed";
+      const modeVal = modeSel.value;
+      const isTimed = modeVal !== "allday";
+      const isLooseMode = modeVal === "loose";
       const newDate = document.getElementById("et-date").value;
-      const newStart = isTimed ? startPicker.getValue() : "";
-      const newEnd = isTimed ? endPicker.getValue() : "";
+      const newStart = isTimed && startPicker ? startPicker.getValue() : "";
+      const newEnd = isTimed && endPicker ? endPicker.getValue() : "";
       let newDur = Math.max(5, Number(durInput.value || initDur));
 
       if (isTimed) {
@@ -3972,6 +4460,12 @@
           duration_minutes: newDur,
           is_locked: document.getElementById("et-locked").checked,
           goal_id: document.getElementById("et-goal").value || null,
+          recurrence_rule: recurSel ? recurSel.value : "",
+          recurrence_end_date: document.getElementById("et-recur-end")?.value || "",
+          apply_to_series: Boolean(document.getElementById("et-apply-series")?.checked),
+          schedule_mode: isLooseMode ? "loose" : "exact",
+          time_slot_label: isLooseMode ? (document.getElementById("et-slot-label")?.value || "").trim() : "",
+          sub_items: isLooseMode ? subItemsEditor.getItems() : [],
           sync_notion: selectedSyncTargets.includes("notion"),
           sync_targets: selectedSyncTargets,
           ...remPayload,
@@ -4023,97 +4517,175 @@
     const pStart = (preset && preset.start_time) || "09:30";
     const pDur = Math.max(5, Number((preset && preset.duration_minutes) || 60));
     const pEnd = (preset && preset.end_time) || window.NotionPickers.addMinutesHM(pStart, pDur);
-    const goalOptions = [`<option value="">不关联目标</option>`]
-      .concat(state.goals.map((g) => `<option value="${g.id}">[${LEVEL_CN[g.level]}] ${escapeHtml(g.title)}</option>`))
-      .join("");
+    const goalSelectHtml = window.ClothoComponents
+      ? window.ClothoComponents.renderSelect({
+          id: "t-goal",
+          value: "",
+          options: [{ value: "", label: "不关联目标" }].concat(
+            state.goals.map((g) => ({ value: g.id, label: `[${LEVEL_CN[g.level]}] ${g.title}` }))
+          ),
+        })
+      : `<select id="t-goal" class="select"><option value="">不关联目标</option></select>`;
+    const modeSelectHtml = window.ClothoComponents
+      ? window.ClothoComponents.renderSelect({
+          id: "t-sched-mode",
+          value: "exact",
+          options: [
+            { value: "exact", label: "精确时段（指定起止时刻）" },
+            { value: "loose", label: "松散时段（选大块时段批量做几件事）" },
+            { value: "allday", label: "全天待办" },
+          ],
+        })
+      : `<select id="t-sched-mode" class="select"><option value="exact">精确时段</option><option value="loose">松散时段</option><option value="allday">全天待办</option></select>`;
+    const recurSelectHtml = window.ClothoComponents
+      ? window.ClothoComponents.renderSelect({
+          id: "t-recur",
+          value: "",
+          options: [
+            { value: "", label: "不重复（单次日程）" },
+            { value: "daily", label: "每天定点重复" },
+            { value: "weekdays", label: "工作日重复（周一至周五）" },
+            { value: "weekends", label: "每周末重复" },
+            { value: "weekly", label: "每周同一天重复" },
+          ],
+        })
+      : `<select id="t-recur" class="select"><option value="">不重复</option><option value="daily">每天</option></select>`;
+
     openModal(`
       <div class="card-header"><h2 class="card-title">新建日程任务</h2>${CLOSE_ICON_BTN}</div>
-      <div class="form-group"><label class="field-label">任务标题</label><input id="t-title" class="input" placeholder="例如：完成季度核心方案评审" /></div>
+      <div class="form-group"><label class="field-label">任务标题</label><input id="t-title" class="input" placeholder="例如：完成季度核心方案评审 / 下午创作与运动时段" /></div>
       <div class="form-row">
         <div class="form-group"><label class="field-label">优先级</label>
           <select id="t-prio" class="select"><option value="P0">P0（最高优，重排优先保护）</option><option value="P1" selected>P1（常规重要）</option><option value="P2">P2（可顺延）</option></select>
         </div>
         <div class="form-group"><label class="field-label">日期</label><div id="t-date-slot"></div></div>
+        <div class="form-group"><label class="field-label">排布模式</label>${modeSelectHtml}</div>
       </div>
-      <div class="form-row form-row-fields">
-        <div class="form-group"><label class="field-label">开始时间</label><div id="t-start-slot"></div></div>
-        <div class="form-group"><label class="field-label">结束时间</label><div id="t-end-slot"></div></div>
-        <div class="form-group" style="max-width:112px;min-width:96px"><label class="field-label">时长(分钟)</label><input id="t-dur" type="number" min="5" step="5" class="input" value="${pDur}" /></div>
+
+      <div id="t-loose-block" style="display:none">
+        <div class="form-group">
+          <label class="field-label">快捷大块时段 ${renderInfoTip("选择上午/下午/晚间或自定义时间窗，把要做的几件事列在下面，结束后一键勾选结算")}</label>
+          <div class="quick-chips" style="margin-bottom:8px">
+            ${LOOSE_SLOT_PRESETS.map(
+              (p) => `<button type="button" class="chip-btn t-loose-preset" data-slot-label="${p.key}" data-slot-start="${p.start}" data-slot-end="${p.end}">${p.label}</button>`
+            ).join("")}
+          </div>
+          <input id="t-slot-label" class="input" placeholder="时段名称，例如：下午 / 晚间专注" style="margin-bottom:10px" />
+          <label class="field-label">本时段待推进事项清单</label>
+          <div id="t-subitems-slot"></div>
+        </div>
       </div>
-      <div class="quick-chips" style="margin-top:-4px;margin-bottom:12px;align-items:center">
-        <span style="font-size:11.5px;color:var(--text-faint);align-self:center;margin-right:2px">快捷时长：</span>
-        ${[30, 45, 60, 90, 120]
-          .map((m) => `<button type="button" class="chip-btn dur-chip ${pDur === m ? "active" : ""}" data-dur="${m}">${m >= 60 ? `${m / 60}h` : `${m}m`}</button>`)
-          .join("")}
-        <span style="font-size:11.5px;color:var(--text-faint);margin-left:auto">同步 Notion Calendar</span>
+
+      <div id="t-time-block">
+        <div class="form-row form-row-fields">
+          <div class="form-group"><label class="field-label">开始时间</label><div id="t-start-slot"></div></div>
+          <div class="form-group"><label class="field-label">结束时间</label><div id="t-end-slot"></div></div>
+          <div class="form-group" style="max-width:112px;min-width:96px"><label class="field-label">时长(分钟)</label><input id="t-dur" type="number" min="5" step="5" class="input" value="${pDur}" /></div>
+        </div>
+        <div class="quick-chips" style="margin-top:-4px;margin-bottom:12px;align-items:center">
+          <span style="font-size:11.5px;color:var(--text-faint);align-self:center;margin-right:2px">快捷时长：</span>
+          ${[30, 45, 60, 90, 120]
+            .map((m) => `<button type="button" class="chip-btn dur-chip ${pDur === m ? "active" : ""}" data-dur="${m}">${m >= 60 ? `${m / 60}h` : `${m}m`}</button>`)
+            .join("")}
+        </div>
       </div>
-      <div class="form-group"><label class="field-label">关联目标</label><select id="t-goal" class="select">${goalOptions}</select></div>
-      <div class="form-group"><label class="field-label">日程描述（同步为 Notion Description 文本属性）</label><textarea id="t-desc" class="textarea" placeholder="可选：填写执行要点、会议议程或交付标准"></textarea></div>
+
+      <div class="form-row">
+        <div class="form-group" style="flex:1;min-width:180px">
+          <label class="field-label">重复周期 ${renderInfoTip("设置后每天或每周定点自动出现在日程清单中")}</label>
+          ${recurSelectHtml}
+        </div>
+        <div class="form-group" id="t-recur-end-wrap" style="flex:1;min-width:160px;display:none">
+          <label class="field-label">重复截止日期（留空持续生效）</label>
+          <input id="t-recur-end" type="date" class="input" />
+        </div>
+      </div>
+
+      <div class="form-group"><label class="field-label">关联目标</label>${goalSelectHtml}</div>
+      <div class="form-group"><label class="field-label">日程描述</label><textarea id="t-desc" class="textarea" placeholder="可选：填写执行要点、会议议程或交付标准"></textarea></div>
       <div id="t-reminder-slot"></div>
       <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-muted);margin-bottom:16px">
         <input type="checkbox" id="t-locked" /> 锁定该时间块（动态重排时不可移动，适合固定会议）
       </label>
       <div class="form-row" style="justify-content:flex-end">
-        <button class="btn btn-primary" id="t-save">保存任务</button>
+        <button class="btn btn-primary" id="t-save">保存</button>
       </div>
     `, { closeOnBackdrop: false });
 
     const durInput = document.getElementById("t-dur");
-    const syncDurChips = (mins) => {
-      document.querySelectorAll(".dur-chip").forEach((c) => {
-        c.classList.toggle("active", Number(c.dataset.dur) === Number(mins));
-      });
-    };
+    const modeSel = document.getElementById("t-sched-mode");
+    const timeBlock = document.getElementById("t-time-block");
+    const looseBlock = document.getElementById("t-loose-block");
+    const recurSel = document.getElementById("t-recur");
+    const recurEndWrap = document.getElementById("t-recur-end-wrap");
+    const createSubEditor = mountSubItemsEditor("t-subitems-slot", []);
 
     let createRemWidget = null;
-    window.NotionPickers.mountDatePicker("t-date-slot", {
+    (window.ClothoComponents || window.NotionPickers).mountDatePicker("t-date-slot", {
       id: "t-date",
       value: state.selectedDate,
       onChange: () => createRemWidget && createRemWidget.refreshPreview(),
     });
-    let endPicker = null;
-    const startPicker = window.NotionPickers.mountTimePicker("t-start-slot", {
-      id: "t-start",
-      value: pStart,
-      quickTimes: ["09:00", "09:30", "10:30", "14:00", "16:00", "20:00"],
-      onChange: (newStart) => {
-        const mins = Math.max(5, Number(durInput.value || 60));
-        if (endPicker) endPicker.setValue(window.NotionPickers.addMinutesHM(newStart, mins), true);
+    const trp = window.ClothoComponents.mountTimeRangePicker({
+      startSlot: "t-start-slot",
+      endSlot: "t-end-slot",
+      startId: "t-start",
+      endId: "t-end",
+      startValue: pStart,
+      endValue: pEnd,
+      durationInput: durInput,
+      durationChipsSelector: ".dur-chip",
+      onChange: () => {
         if (createRemWidget) createRemWidget.refreshPreview();
       },
     });
-    endPicker = window.NotionPickers.mountTimePicker("t-end-slot", {
-      id: "t-end",
-      value: pEnd,
-      quickTimes: ["10:00", "11:00", "12:00", "15:00", "17:30", "21:30"],
-      onChange: (newEnd) => {
-        const diff = window.NotionPickers.diffMinutesHM(startPicker.getValue(), newEnd);
-        if (diff > 0) {
-          durInput.value = String(diff);
-          syncDurChips(diff);
-        }
-      },
-    });
+    const startPicker = trp ? trp.startPicker : null;
+    const endPicker = trp ? trp.endPicker : null;
 
     createRemWidget = mountReminderWidget("t-reminder-slot", {
       prefix: "ctrem",
       initialRemindBefore: 15,
       initialRemindAt: "",
       getDate: () => document.getElementById("t-date")?.value || "",
-      getStartTime: () => startPicker.getValue(),
+      getStartTime: () => (modeSel && modeSel.value !== "allday" && startPicker ? startPicker.getValue() : ""),
     });
 
-    durInput.oninput = () => {
-      const mins = Math.max(5, Number(durInput.value || 60));
-      endPicker.setValue(window.NotionPickers.addMinutesHM(startPicker.getValue(), mins), true);
-      syncDurChips(mins);
-    };
-    document.querySelectorAll(".dur-chip").forEach((chip) => {
-      chip.onclick = () => {
-        const mins = Number(chip.dataset.dur);
-        durInput.value = String(mins);
-        endPicker.setValue(window.NotionPickers.addMinutesHM(startPicker.getValue(), mins), true);
-        syncDurChips(mins);
+    if (modeSel) {
+      modeSel.onchange = () => {
+        const m = modeSel.value;
+        if (timeBlock) timeBlock.style.display = m !== "allday" ? "" : "none";
+        if (looseBlock) looseBlock.style.display = m === "loose" ? "" : "none";
+        if (m === "loose" && startPicker && endPicker) {
+          // Default to Afternoon 14:00-18:00 if currently short
+          const curDiff = window.NotionPickers.diffMinutesHM(startPicker.getValue(), endPicker.getValue());
+          if (curDiff <= 90) {
+            startPicker.setValue("14:00", true);
+            endPicker.setValue("18:00", true);
+            if (durInput) durInput.value = "240";
+            const sl = document.getElementById("t-slot-label");
+            if (sl && !sl.value) sl.value = "下午";
+            document.querySelectorAll(".t-loose-preset").forEach((b) => b.classList.toggle("active", b.dataset.slotLabel === "下午"));
+          }
+        }
+        if (createRemWidget) createRemWidget.refreshPreview();
+      };
+    }
+    if (recurSel && recurEndWrap) {
+      recurSel.onchange = () => {
+        recurEndWrap.style.display = recurSel.value ? "" : "none";
+      };
+    }
+    document.querySelectorAll(".t-loose-preset").forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll(".t-loose-preset").forEach((b) => b.classList.toggle("active", b === btn));
+        const lblEl = document.getElementById("t-slot-label");
+        if (lblEl) lblEl.value = btn.dataset.slotLabel || "";
+        if (startPicker && endPicker && btn.dataset.slotStart && btn.dataset.slotEnd) {
+          startPicker.setValue(btn.dataset.slotStart, true);
+          endPicker.setValue(btn.dataset.slotEnd, true);
+          const diff = window.NotionPickers.diffMinutesHM(btn.dataset.slotStart, btn.dataset.slotEnd);
+          if (diff > 0 && durInput) durInput.value = String(diff);
+        }
       };
     });
 
@@ -4121,10 +4693,16 @@
     document.getElementById("t-save").onclick = async () => {
       const title = document.getElementById("t-title").value.trim();
       if (!title) return toast("请输入任务名称", "error");
-      const startVal = document.getElementById("t-start").value;
-      const endVal = document.getElementById("t-end").value;
-      const diff = window.NotionPickers.diffMinutesHM(startVal, endVal);
-      if (diff <= 0) return toast("结束时间必须晚于开始时间", "error");
+      const m = modeSel ? modeSel.value : "exact";
+      const isTimed = m !== "allday";
+      const isLooseMode = m === "loose";
+      const startVal = isTimed && startPicker ? startPicker.getValue() : "";
+      const endVal = isTimed && endPicker ? endPicker.getValue() : "";
+      let diff = Math.max(5, Number(durInput.value || 60));
+      if (isTimed) {
+        diff = window.NotionPickers.diffMinutesHM(startVal, endVal);
+        if (diff <= 0) return toast("结束时间必须晚于开始时间", "error");
+      }
       try {
         const remPayload = createRemWidget ? createRemWidget.getPayload() : {};
         const res = await request("/api/tasks", {
@@ -4139,6 +4717,11 @@
             duration_minutes: diff,
             is_locked: document.getElementById("t-locked").checked,
             goal_id: document.getElementById("t-goal").value || null,
+            recurrence_rule: recurSel ? recurSel.value : "",
+            recurrence_end_date: document.getElementById("t-recur-end")?.value || "",
+            schedule_mode: isLooseMode ? "loose" : "exact",
+            time_slot_label: isLooseMode ? (document.getElementById("t-slot-label")?.value || "").trim() : "",
+            sub_items: isLooseMode ? createSubEditor.getItems() : [],
             remind_before_minutes: remPayload.remind_before_minutes,
             remind_at: remPayload.remind_at || "",
           }),

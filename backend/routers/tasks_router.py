@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+import json
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -19,6 +20,182 @@ from backend.services.trash_service import trash_service
 router = APIRouter(prefix="/api", tags=["tasks"], dependencies=[Depends(require_auth)])
 
 
+VALID_RECURRENCE_RULES = ("", "daily", "weekdays", "weekends", "weekly")
+VALID_SCHEDULE_MODES = ("exact", "loose")
+
+
+def _normalize_sub_items(raw: Any) -> List[Dict[str, Any]]:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw or "[]")
+        except Exception:
+            raw = []
+    if not isinstance(raw, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for item in raw:
+        if isinstance(item, str):
+            t = item.strip()
+            if t:
+                out.append({"id": new_id("si"), "title": t[:160], "done": False})
+        elif isinstance(item, dict):
+            t = str(item.get("title") or "").strip()
+            if not t:
+                continue
+            sid = str(item.get("id") or "").strip() or new_id("si")
+            out.append({"id": sid, "title": t[:160], "done": bool(item.get("done", False))})
+    return out[:30]
+
+
+def _serialize_task_row(row: Any) -> Dict[str, Any]:
+    d = dict(row)
+    d["recurrence_rule"] = str(d.get("recurrence_rule") or "")
+    d["recurrence_series_id"] = str(d.get("recurrence_series_id") or "")
+    d["recurrence_end_date"] = str(d.get("recurrence_end_date") or "")
+    d["schedule_mode"] = d.get("schedule_mode") if d.get("schedule_mode") in VALID_SCHEDULE_MODES else "exact"
+    d["time_slot_label"] = str(d.get("time_slot_label") or "")
+    d["sub_items"] = _normalize_sub_items(d.get("sub_items_json") or "[]")
+    return d
+
+
+def _matches_recurrence(rule: str, origin_dt: date, target_dt: date) -> bool:
+    if target_dt < origin_dt:
+        return False
+    if rule == "daily":
+        return True
+    if rule == "weekdays":
+        return target_dt.weekday() < 5
+    if rule == "weekends":
+        return target_dt.weekday() >= 5
+    if rule == "weekly":
+        return target_dt.weekday() == origin_dt.weekday()
+    return False
+
+
+def _ensure_recurring_tasks_for_range(conn: Any, start_str: str, end_str: str) -> None:
+    """Materialize recurring task occurrences on-demand within [start_str, end_str] (max 62 days)."""
+    try:
+        d_start = datetime.strptime(start_str[:10], "%Y-%m-%d").date()
+        d_end = datetime.strptime(end_str[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return
+    if d_end < d_start:
+        return
+    if (d_end - d_start).days > 62:
+        d_end = d_start + timedelta(days=62)
+
+    series_rows = conn.execute(
+        """
+        SELECT * FROM tasks
+        WHERE recurrence_rule != ''
+          AND recurrence_series_id != ''
+          AND deleted_at = ''
+          AND status != 'cancelled'
+          AND scheduled_date != ''
+        ORDER BY scheduled_date DESC, updated_at DESC
+        """
+    ).fetchall()
+    if not series_rows:
+        return
+
+    # Pick latest template row & earliest origin date per recurrence_series_id
+    templates: Dict[str, Dict[str, Any]] = {}
+    origin_dates: Dict[str, date] = {}
+    for r in series_rows:
+        sid = r["recurrence_series_id"]
+        if sid not in templates:
+            templates[sid] = dict(r)
+        try:
+            rd = datetime.strptime(str(r["scheduled_date"])[:10], "%Y-%m-%d").date()
+            if sid not in origin_dates or rd < origin_dates[sid]:
+                origin_dates[sid] = rd
+        except ValueError:
+            continue
+
+    existing_pairs = {
+        (r["recurrence_series_id"], r["scheduled_date"])
+        for r in conn.execute(
+            """
+            SELECT recurrence_series_id, scheduled_date FROM tasks
+            WHERE recurrence_series_id != ''
+              AND scheduled_date >= ? AND scheduled_date <= ?
+            """,
+            (d_start.isoformat(), d_end.isoformat()),
+        ).fetchall()
+    }
+
+    now_iso = utc_now_iso()
+    for sid, tpl in templates.items():
+        rule = str(tpl.get("recurrence_rule") or "").strip()
+        if rule not in ("daily", "weekdays", "weekends", "weekly"):
+            continue
+        origin_dt = origin_dates.get(sid)
+        if not origin_dt:
+            continue
+        end_limit: Optional[date] = None
+        raw_end = str(tpl.get("recurrence_end_date") or "").strip()
+        if raw_end:
+            try:
+                end_limit = datetime.strptime(raw_end[:10], "%Y-%m-%d").date()
+            except ValueError:
+                end_limit = None
+
+        # Reset sub_items done flags for fresh daily occurrences
+        tpl_subs = _normalize_sub_items(tpl.get("sub_items_json") or "[]")
+        fresh_subs_json = json.dumps(
+            [{"id": new_id("si"), "title": s["title"], "done": False} for s in tpl_subs],
+            ensure_ascii=False,
+        )
+
+        cur = max(d_start, origin_dt)
+        stop = min(d_end, end_limit) if end_limit else d_end
+        while cur <= stop:
+            cur_iso = cur.isoformat()
+            if (sid, cur_iso) not in existing_pairs and _matches_recurrence(rule, origin_dt, cur):
+                new_tid = new_id("tsk")
+                rem_before = tpl.get("remind_before_minutes")
+                rem_at = compute_remind_at(cur_iso, tpl.get("start_time") or "", rem_before) if rem_before is not None else ""
+                conn.execute(
+                    """
+                    INSERT INTO tasks (
+                        id, title, description, priority, plan_level, scheduled_date,
+                        start_time, end_time, duration_minutes, remind_before_minutes,
+                        remind_at, reminder_sent_at, status, is_locked, defer_reason,
+                        progress_note, completed_at, deleted_at,
+                        recurrence_rule, recurrence_series_id, recurrence_end_date,
+                        schedule_mode, time_slot_label, sub_items_json,
+                        goal_id, notion_page_id, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'todo', ?, '', '', '', '', ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
+                    """,
+                    (
+                        new_tid,
+                        tpl["title"],
+                        tpl.get("description") or "",
+                        tpl.get("priority") or "P1",
+                        tpl.get("plan_level") or "day",
+                        cur_iso,
+                        tpl.get("start_time") or "",
+                        tpl.get("end_time") or "",
+                        int(tpl.get("duration_minutes") or 45),
+                        rem_before,
+                        rem_at,
+                        int(tpl.get("is_locked") or 0),
+                        rule,
+                        sid,
+                        raw_end,
+                        tpl.get("schedule_mode") or "exact",
+                        tpl.get("time_slot_label") or "",
+                        fresh_subs_json,
+                        tpl.get("goal_id"),
+                        now_iso,
+                        now_iso,
+                    ),
+                )
+                existing_pairs.add((sid, cur_iso))
+            cur += timedelta(days=1)
+
+
 # ---------- Tasks ----------
 class TaskCreate(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
@@ -35,6 +212,11 @@ class TaskCreate(BaseModel):
     completed_at: str = ""
     is_locked: bool = False
     goal_id: Optional[str] = None
+    recurrence_rule: str = Field(default="", pattern="^(|daily|weekdays|weekends|weekly)$")
+    recurrence_end_date: str = ""
+    schedule_mode: str = Field(default="exact", pattern="^(exact|loose)$")
+    time_slot_label: str = ""
+    sub_items: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class TaskPatch(BaseModel):
@@ -55,8 +237,21 @@ class TaskPatch(BaseModel):
     progress_note: Optional[str] = None
     completed_at: Optional[str] = None
     goal_id: Optional[str] = None
+    recurrence_rule: Optional[str] = Field(default=None, pattern="^(|daily|weekdays|weekends|weekly)$")
+    recurrence_end_date: Optional[str] = None
+    apply_to_series: bool = False
+    schedule_mode: Optional[str] = Field(default=None, pattern="^(exact|loose)$")
+    time_slot_label: Optional[str] = None
+    sub_items: Optional[List[Dict[str, Any]]] = None
     sync_notion: bool = False
     sync_targets: Optional[List[str]] = None
+
+
+class LooseCheckinRequest(BaseModel):
+    sub_items: List[Dict[str, Any]] = Field(default_factory=list)
+    quick_tag: str = ""
+    note: str = ""
+    carry_over_unfinished: bool = False
 
 
 def normalize_completed_at(val: str) -> str:
@@ -123,11 +318,15 @@ def list_tasks(
         clauses.append("status != 'cancelled'")
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     with _db_mod.db.session() as conn:
+        if scheduled_date:
+            _ensure_recurring_tasks_for_range(conn, scheduled_date, scheduled_date)
+        elif date_from and date_to:
+            _ensure_recurring_tasks_for_range(conn, date_from, date_to)
         rows = conn.execute(
             f"SELECT * FROM tasks {where} ORDER BY scheduled_date ASC, CASE WHEN start_time = '' THEN '99:99' ELSE start_time END ASC, priority ASC",
             params,
         ).fetchall()
-    return {"tasks": [dict(r) for r in rows]}
+    return {"tasks": [_serialize_task_row(r) for r in rows]}
 
 
 @router.post("/tasks")
@@ -157,11 +356,26 @@ async def create_task(payload: TaskCreate):
     )
 
     completed_at_val = normalize_completed_at(payload.completed_at)
+    rec_rule = (payload.recurrence_rule or "").strip()
+    rec_series_id = new_id("rec") if rec_rule else ""
+    rec_end = (payload.recurrence_end_date or "").strip()[:10]
+    sched_mode = payload.schedule_mode if payload.schedule_mode in VALID_SCHEDULE_MODES else "exact"
+    slot_label = (payload.time_slot_label or "").strip()[:40]
+    sub_items_norm = _normalize_sub_items(payload.sub_items)
+    sub_items_str = json.dumps(sub_items_norm, ensure_ascii=False)
     with _db_mod.db.session() as conn:
         conn.execute(
             """
-            INSERT INTO tasks (id, title, description, priority, plan_level, scheduled_date, start_time, end_time, duration_minutes, remind_before_minutes, remind_at, reminder_sent_at, status, is_locked, defer_reason, progress_note, completed_at, goal_id, notion_page_id, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'todo', ?, '', ?, ?, ?, '', ?, ?)
+            INSERT INTO tasks (
+                id, title, description, priority, plan_level, scheduled_date,
+                start_time, end_time, duration_minutes, remind_before_minutes,
+                remind_at, reminder_sent_at, status, is_locked, defer_reason,
+                progress_note, completed_at,
+                recurrence_rule, recurrence_series_id, recurrence_end_date,
+                schedule_mode, time_slot_label, sub_items_json,
+                goal_id, notion_page_id, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'todo', ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
             """,
             (
                 tid,
@@ -178,6 +392,12 @@ async def create_task(payload: TaskCreate):
                 1 if payload.is_locked else 0,
                 payload.progress_note.strip(),
                 completed_at_val,
+                rec_rule,
+                rec_series_id,
+                rec_end,
+                sched_mode,
+                slot_label,
+                sub_items_str,
                 payload.goal_id,
                 now,
                 now,
@@ -193,7 +413,7 @@ async def create_task(payload: TaskCreate):
         except Exception as exc:
             warning = str(exc)
     with _db_mod.db.session() as conn:
-        row = dict(conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone())
+        row = _serialize_task_row(conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone())
     return {"task": row, "notion_synced": notion_synced, "notion_warning": warning}
 
 
@@ -219,15 +439,28 @@ async def update_task(task_id: str, payload: TaskPatch):
             "progress_note",
             "completed_at",
             "goal_id",
+            "recurrence_rule",
+            "recurrence_end_date",
+            "schedule_mode",
+            "time_slot_label",
         ):
             val = getattr(payload, field)
             if val is not None:
                 if field == "completed_at":
                     updates[field] = normalize_completed_at(val)
+                elif field == "recurrence_end_date":
+                    updates[field] = str(val).strip()[:10]
                 else:
                     updates[field] = val.strip() if isinstance(val, str) else val
         if payload.is_locked is not None:
             updates["is_locked"] = 1 if payload.is_locked else 0
+        if payload.sub_items is not None:
+            updates["sub_items_json"] = json.dumps(_normalize_sub_items(payload.sub_items), ensure_ascii=False)
+        if "recurrence_rule" in updates:
+            if updates["recurrence_rule"] and not existing.get("recurrence_series_id"):
+                updates["recurrence_series_id"] = new_id("rec")
+            elif not updates["recurrence_rule"]:
+                updates["recurrence_series_id"] = ""
 
         # Validate & auto-recalculate duration when start/end time changes
         eff_date = updates.get("scheduled_date", existing.get("scheduled_date") or "")
@@ -276,6 +509,42 @@ async def update_task(task_id: str, payload: TaskPatch):
         updates["updated_at"] = utc_now_iso()
         set_sql = ", ".join(f"{k} = ?" for k in updates.keys())
         conn.execute(f"UPDATE tasks SET {set_sql} WHERE id = ?", list(updates.values()) + [task_id])
+
+        # Optionally propagate template changes to future uncompleted occurrences in the same recurring series
+        series_id = updates.get("recurrence_series_id", existing.get("recurrence_series_id") or "")
+        if payload.apply_to_series and series_id:
+            prop_fields = {
+                k: updates[k]
+                for k in (
+                    "title",
+                    "description",
+                    "priority",
+                    "start_time",
+                    "end_time",
+                    "duration_minutes",
+                    "recurrence_rule",
+                    "recurrence_end_date",
+                    "schedule_mode",
+                    "time_slot_label",
+                    "sub_items_json",
+                    "goal_id",
+                )
+                if k in updates
+            }
+            if prop_fields:
+                prop_fields["updated_at"] = updates["updated_at"]
+                p_sql = ", ".join(f"{k} = ?" for k in prop_fields.keys())
+                conn.execute(
+                    f"""
+                    UPDATE tasks SET {p_sql}
+                    WHERE recurrence_series_id = ?
+                      AND id != ?
+                      AND scheduled_date > ?
+                      AND status = 'todo'
+                      AND deleted_at = ''
+                    """,
+                    list(prop_fields.values()) + [series_id, task_id, existing.get("scheduled_date") or ""],
+                )
 
     notion_synced = False
     warning: Optional[str] = None
@@ -342,13 +611,109 @@ async def update_task(task_id: str, payload: TaskPatch):
             sync_results["notion"] = {"synced": False, "warning": warning}
 
     with _db_mod.db.session() as conn:
-        updated = dict(conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone())
+        updated = _serialize_task_row(conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone())
     return {
         "task": updated,
         "notion_synced": notion_synced,
         "notion_warning": warning,
         "sync_results": sync_results,
     }
+
+
+@router.post("/tasks/{task_id}/loose-checkin")
+async def loose_task_checkin(task_id: str, payload: LooseCheckinRequest):
+    """Low-friction check-in for loose time-block tasks: toggle sub-items, auto-build progress_note, optionally carry over remaining items."""
+    now_iso = utc_now_iso()
+    carried_task: Optional[Dict[str, Any]] = None
+    with _db_mod.db.session() as conn:
+        row = conn.execute("SELECT * FROM tasks WHERE id = ? AND deleted_at = ''", (task_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="任务不存在。")
+        existing = _serialize_task_row(row)
+        subs = _normalize_sub_items(payload.sub_items if payload.sub_items else existing["sub_items"])
+        done_items = [s for s in subs if s["done"]]
+        todo_items = [s for s in subs if not s["done"]]
+
+        note_parts: List[str] = []
+        qtag = (payload.quick_tag or "").strip()
+        if qtag:
+            note_parts.append(f"[{qtag}]")
+        if subs:
+            note_parts.append(f"完成 {len(done_items)}/{len(subs)} 项")
+            if done_items:
+                note_parts.append("已完成：" + "、".join(s["title"] for s in done_items))
+            if todo_items:
+                note_parts.append("待继续：" + "、".join(s["title"] for s in todo_items))
+        user_note = (payload.note or "").strip()
+        if user_note:
+            note_parts.append(user_note)
+        progress_note = "；".join(note_parts) if note_parts else (existing.get("progress_note") or "已完成时段结算")
+
+        if subs and len(todo_items) == 0:
+            next_status = "done"
+        elif qtag in ("全部搞定", "已收尾"):
+            next_status = "done"
+        elif qtag == "临时被打断":
+            next_status = "interrupted"
+        elif payload.carry_over_unfinished and len(done_items) == 0:
+            next_status = "deferred"
+        elif len(done_items) > 0:
+            next_status = "done" if payload.carry_over_unfinished else "in_progress"
+        else:
+            next_status = existing.get("status") or "todo"
+
+        conn.execute(
+            """
+            UPDATE tasks
+            SET sub_items_json = ?, progress_note = ?, status = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (json.dumps(subs, ensure_ascii=False), progress_note, next_status, now_iso, task_id),
+        )
+
+        if payload.carry_over_unfinished and todo_items:
+            base_date = existing.get("scheduled_date") or get_local_now(_db_mod.db.get_setting("timezone", "Asia/Shanghai")).strftime("%Y-%m-%d")
+            try:
+                next_day = (datetime.strptime(base_date[:10], "%Y-%m-%d").date() + timedelta(days=1)).isoformat()
+            except ValueError:
+                next_day = base_date
+            new_tid = new_id("tsk")
+            carry_subs = [{"id": new_id("si"), "title": s["title"], "done": False} for s in todo_items]
+            conn.execute(
+                """
+                INSERT INTO tasks (
+                    id, title, description, priority, plan_level, scheduled_date,
+                    start_time, end_time, duration_minutes, remind_before_minutes,
+                    remind_at, reminder_sent_at, status, is_locked, defer_reason,
+                    progress_note, completed_at, deleted_at,
+                    recurrence_rule, recurrence_series_id, recurrence_end_date,
+                    schedule_mode, time_slot_label, sub_items_json,
+                    goal_id, notion_page_id, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', '', 'todo', 0, '', '', '', '', '', '', '', 'loose', ?, ?, ?, '', ?, ?)
+                """,
+                (
+                    new_tid,
+                    existing["title"],
+                    existing.get("description") or "",
+                    existing.get("priority") or "P1",
+                    existing.get("plan_level") or "day",
+                    next_day,
+                    existing.get("start_time") or "",
+                    existing.get("end_time") or "",
+                    int(existing.get("duration_minutes") or 120),
+                    existing.get("time_slot_label") or "",
+                    json.dumps(carry_subs, ensure_ascii=False),
+                    existing.get("goal_id"),
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            carried_task = _serialize_task_row(conn.execute("SELECT * FROM tasks WHERE id = ?", (new_tid,)).fetchone())
+
+        updated = _serialize_task_row(conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone())
+
+    return {"task": updated, "carried_task": carried_task}
 
 
 class BatchReminderRequest(BaseModel):
@@ -446,13 +811,36 @@ def get_mobile_upcoming_reminders(request: Request, days: int = Query(default=7,
 
 
 @router.delete("/tasks/{task_id}")
-async def delete_task(task_id: str):
+async def delete_task(task_id: str, delete_series: bool = Query(default=False)):
     now = utc_now_iso()
     with _db_mod.db.session() as conn:
-        row = conn.execute("SELECT id FROM tasks WHERE id = ? AND deleted_at = ''", (task_id,)).fetchone()
+        row = conn.execute(
+            "SELECT id, recurrence_series_id, scheduled_date FROM tasks WHERE id = ? AND deleted_at = ''",
+            (task_id,),
+        ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="任务不存在。")
         conn.execute("UPDATE tasks SET deleted_at = ?, updated_at = ? WHERE id = ?", (now, now, task_id))
+        if delete_series and row["recurrence_series_id"]:
+            conn.execute(
+                """
+                UPDATE tasks
+                SET recurrence_rule = '', updated_at = ?
+                WHERE recurrence_series_id = ? AND deleted_at = ''
+                """,
+                (now, row["recurrence_series_id"]),
+            )
+            conn.execute(
+                """
+                UPDATE tasks
+                SET deleted_at = ?, updated_at = ?
+                WHERE recurrence_series_id = ?
+                  AND scheduled_date >= ?
+                  AND status = 'todo'
+                  AND deleted_at = ''
+                """,
+                (now, now, row["recurrence_series_id"], row["scheduled_date"] or ""),
+            )
     return {"ok": True, "deprecated": True, "retention_days": trash_service.get_retention_days()}
 
 
