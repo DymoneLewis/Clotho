@@ -2575,7 +2575,7 @@
             <button type="button" class="agent-sched-orb-btn ${waterStateCls}" id="agent-sched-orb-btn" data-completion-pct="${completionPct}" title="今日完成率 ${completionPct}% · 点击打开日程助手" aria-label="打开日程助手（今日完成率 ${completionPct}%）" aria-controls="agent-sched-popover" aria-expanded="${state.agentTodayOrbOpen ? "true" : "false"}">
               <span class="orb-water-layer" style="transform:translateY(${waterOffsetPct}%)" aria-hidden="true">
                 <svg class="orb-wave orb-wave-back" viewBox="0 0 120 12" preserveAspectRatio="none"><path d="M0 6 Q 15 0, 30 6 T 60 6 T 90 6 T 120 6 V 12 H 0 Z" fill="currentColor"/></svg>
-                <svg class="orb-wave orb-wave-front" viewBox="0 0 120 12" preserveAspectRatio="none"><path d="M0 6 Q 15 11, 30 6 T 60 6 T 90 6 T 120 6 V 12 H 0 Z" fill="currentColor"/></svg>
+                <svg class="orb-wave orb-wave-front" viewBox="0 0 120 12" preserveAspectRatio="none"><path d="M0 6 Q 15 11, 30 6 T 60 6 T 90 6 T 120 6 V 12 H 0 Z" fill="currentColor"/><path class="orb-wave-rim" d="M0 6 Q 15 11, 30 6 T 60 6 T 90 6 T 120 6"/></svg>
                 <span class="orb-water-body"></span>
               </span>
               <span class="agent-orb-icon" aria-hidden="true">
