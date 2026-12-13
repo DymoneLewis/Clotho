@@ -3555,6 +3555,28 @@
 .ach-discoverer-plaque.is-virgin {
   border-style: dashed;
 }
+.growth-page-header {
+  margin-bottom: 20px;
+}
+.growth-page-head-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 18px;
+  flex-wrap: wrap;
+}
+.growth-page-head-copy {
+  min-width: 0;
+  flex: 1 1 320px;
+}
+.growth-page-sub {
+  margin: 10px 0 14px;
+}
+.growth-page-actions {
+  gap: 8px;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
 .growth-rules-table {
   display: flex;
   flex-direction: column;

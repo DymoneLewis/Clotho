@@ -485,13 +485,13 @@ window.ClothoGrowthUI = function initClothoGrowthUI(ctx) {
     const nextNeedXp = Math.max(0, (s.next_level_xp || 200) - (s.level_xp || 0));
 
     container.innerHTML = `
-      <div class="notion-page-header">
-        <div class="notion-page-title-row">
-          <div>
+      <div class="notion-page-header growth-page-header">
+        <div class="growth-page-head-row">
+          <div class="growth-page-head-copy">
             <h1 class="page-title">成长档案</h1>
-            <p class="page-sub">以一万小时定律为标尺记录你在现实领域的真实积累，并把每一次突破铭刻进全服成就图鉴</p>
+            <p class="page-sub growth-page-sub">以一万小时定律为标尺记录你在现实领域的真实积累，并把每一次突破铭刻进全服成就图鉴</p>
           </div>
-          <div class="form-row" style="gap:8px">
+          <div class="form-row growth-page-actions">
             <button type="button" class="btn btn-sm" id="btn-growth-privacy" title="控制诞生全服成就时展示昵称还是匿名">${s.achievement_anonymous ? "留名方式：匿名探索者" : `留名方式：${escapeHtml(s.credit_name || "公开昵称")}`}</button>
             <button type="button" class="btn btn-sm" id="btn-growth-rules">成长规则说明</button>
           </div>
