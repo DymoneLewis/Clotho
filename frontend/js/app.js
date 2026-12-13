@@ -5683,32 +5683,34 @@
       <div id="drafts-latest-job-slot" class="latest-job-slot"></div>
 
       <div class="split-layout">
-        <div class="draft-list-pane drafts-drawer-pane glass-panel" id="draft-list-drawer">
-          <div class="field-label draft-drawer-desktop-head" style="margin-bottom:8px">所有草案 (${state.drafts.length})</div>
+        <div class="draft-list-pane drafts-drawer-pane has-scroll-body glass-panel" id="draft-list-drawer">
+          <div class="field-label draft-drawer-desktop-head">所有草案 (${state.drafts.length})</div>
           <div class="draft-drawer-mobile-head">
             <span class="field-label" style="margin:0">所有草案 (${state.drafts.length})</span>
             <button type="button" class="modal-close-btn" id="btn-close-draft-drawer" aria-label="收起草案列表" title="收起">
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
             </button>
           </div>
-          ${
-            state.drafts.length === 0
-              ? `<div class="empty-state" style="padding:24px 8px">暂无计划草案，点击上方「+ 新建计划对话」即可开始</div>`
-              : state.drafts
-                  .map((d) => {
-                    const dtParts = splitDraftTitleAndSubtitle(d.title);
-                    return `
-                  <div class="draft-card-item ${d.id === state.selectedDraftId ? "active" : ""}" data-draft-id="${d.id}">
-                    <div class="draft-card-title" style="font-weight:500;font-size:13.5px;color:var(--text-strong);margin-bottom:2px">${escapeHtml(dtParts.title)}</div>
-                    ${dtParts.subtitle ? `<div class="draft-card-subtitle">${escapeHtml(dtParts.subtitle)}</div>` : ""}
-                    <div style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-muted);margin-top:4px">
-                      <span class="draft-card-badge">${renderDraftCardBadgeHtml(d)}</span>
-                      <span>${LEVEL_CN[d.level]} · ${escapeHtml(d.period_key)}</span>
-                    </div>
-                  </div>`;
-                  })
-                  .join("")
-          }
+          <div class="draft-list-scroll">
+            ${
+              state.drafts.length === 0
+                ? `<div class="empty-state" style="padding:24px 8px">暂无计划草案，点击上方「+ 新建计划对话」即可开始</div>`
+                : state.drafts
+                    .map((d) => {
+                      const dtParts = splitDraftTitleAndSubtitle(d.title);
+                      return `
+                    <div class="draft-card-item ${d.id === state.selectedDraftId ? "active" : ""}" data-draft-id="${d.id}">
+                      <div class="draft-card-title" style="font-weight:500;font-size:13.5px;color:var(--text-strong);margin-bottom:2px">${escapeHtml(dtParts.title)}</div>
+                      ${dtParts.subtitle ? `<div class="draft-card-subtitle">${escapeHtml(dtParts.subtitle)}</div>` : ""}
+                      <div style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-muted);margin-top:4px">
+                        <span class="draft-card-badge">${renderDraftCardBadgeHtml(d)}</span>
+                        <span>${LEVEL_CN[d.level]} · ${escapeHtml(d.period_key)}</span>
+                      </div>
+                    </div>`;
+                    })
+                    .join("")
+            }
+          </div>
         </div>
 
         <div class="doc-with-toc">

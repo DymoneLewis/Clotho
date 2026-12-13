@@ -658,6 +658,21 @@
   .draft-list-pane.drafts-drawer-pane .draft-drawer-desktop-head {
     display: none;
   }
+  .draft-list-pane.drafts-drawer-pane.has-scroll-body {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .draft-list-pane.drafts-drawer-pane.has-scroll-body .draft-drawer-mobile-head {
+    flex-shrink: 0;
+  }
+  .draft-list-pane.drafts-drawer-pane.has-scroll-body .draft-list-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
   .draft-drawer-mobile-head {
     display: flex;
     align-items: center;
@@ -2159,6 +2174,24 @@
     max-height: calc(100vh - 96px);
     overflow-y: auto;
     align-self: start;
+  }
+  .split-layout > .draft-list-pane.has-scroll-body {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .split-layout > .draft-list-pane.has-scroll-body .draft-drawer-desktop-head {
+    flex-shrink: 0;
+    margin: 0 0 10px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  .split-layout > .draft-list-pane.has-scroll-body .draft-list-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-right: 2px;
   }
 }
 
