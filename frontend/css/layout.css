@@ -992,13 +992,13 @@ body.sidebar-collapsed .topbar {
 
 /* Document Page Canvas (Ant Design 8px Grid × Notion Editorial Canvas) */
 .view-container {
-  max-width: 1180px;
+  max-width: 1480px;
   width: 100%;
   margin: 0 auto;
-  padding: 28px 40px 80px;
+  padding: 24px 24px 80px;
 }
 .view-container.wide {
-  max-width: 1180px;
+  max-width: 1480px;
 }
 
 /* Ant Design PageHeader × Notion Editorial Header */
@@ -1121,5 +1121,5 @@ body.sidebar-collapsed .topbar {
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
 .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
-.split-layout { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 24px; align-items: start; }
+.split-layout { display: grid; grid-template-columns: 248px minmax(0, 1fr); gap: 18px; align-items: start; }
 

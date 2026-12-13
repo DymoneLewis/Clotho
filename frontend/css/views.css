@@ -3020,8 +3020,8 @@
 /* ---------- Settings 3-Tab Layout + Sticky Right TOC ---------- */
 .settings-with-toc {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 186px;
-  gap: 24px;
+  grid-template-columns: minmax(0, 1fr) 44px;
+  gap: 16px;
   align-items: start;
 }
 .settings-main-col {

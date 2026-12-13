@@ -352,6 +352,21 @@ window.ClothoComponents = (() => {
     }
   }
 
+  function estimateHeadingPx(label) {
+    const str = String(label || "").trim();
+    let px = 0;
+    for (let i = 0; i < str.length; i++) {
+      px += str.charCodeAt(i) > 255 ? 12.5 : 6.8;
+    }
+    return px;
+  }
+
+  function computeTocBarWidthPx(label) {
+    // 30% of visual heading length, clamped to keep minimal bars crisp and right-aligned
+    const raw = Math.round(estimateHeadingPx(label) * 0.3);
+    return Math.max(10, Math.min(44, raw));
+  }
+
   function renderTocRailHtml(opts = {}) {
     const {
       title = tr("toc.title", "本页目录"),
@@ -361,6 +376,20 @@ window.ClothoComponents = (() => {
       className = "",
     } = opts;
     if (!items.length) return "";
+
+    const barsHtml = items
+      .map((it, idx) => {
+        const w = computeTocBarWidthPx(it.label);
+        return `
+          <span
+            class="cc-toc-bar-row ${it.level >= 2 ? "is-sub" : ""} ${idx === 0 ? "active" : ""}"
+            data-toc-bar-for="${esc(it.id)}"
+          >
+            <span class="cc-toc-bar" style="width:${w}px"></span>
+          </span>`;
+      })
+      .join("");
+
     const linksHtml = items
       .map(
         (it, idx) => `
@@ -378,12 +407,15 @@ window.ClothoComponents = (() => {
       .join("");
 
     return `
-      <aside ${railId ? `id="${esc(railId)}"` : ""} class="cc-toc-rail ${compact ? "is-compact" : ""} ${esc(className)}" aria-label="${esc(title)}">
-        <div class="cc-toc-head">
-          <span class="cc-toc-title">${esc(title)}</span>
-          <span class="cc-toc-count">${items.length}</span>
+      <aside ${railId ? `id="${esc(railId)}"` : ""} class="cc-toc-rail ${compact ? "is-compact" : ""} ${esc(className)}" aria-label="${esc(title)}" tabindex="0">
+        <div class="cc-toc-bars" aria-hidden="true">${barsHtml}</div>
+        <div class="cc-toc-popover">
+          <div class="cc-toc-head">
+            <span class="cc-toc-title">${esc(title)}</span>
+            <span class="cc-toc-count">${items.length}</span>
+          </div>
+          <nav class="cc-toc-list">${linksHtml}</nav>
         </div>
-        <nav class="cc-toc-list">${linksHtml}</nav>
       </aside>
     `;
   }
@@ -454,6 +486,7 @@ window.ClothoComponents = (() => {
     `;
 
     const allBtns = Array.from(mountEl.querySelectorAll("[data-toc-target]"));
+    const allBars = Array.from(mountEl.querySelectorAll("[data-toc-bar-for]"));
     const mobileDetails = mountEl.querySelector(".cc-toc-mobile-bar");
 
     const setActive = (targetId) => {
@@ -461,6 +494,9 @@ window.ClothoComponents = (() => {
         const act = b.dataset.tocTarget === targetId;
         b.classList.toggle("active", act);
         b.setAttribute("aria-current", act ? "true" : "false");
+      });
+      allBars.forEach((bar) => {
+        bar.classList.toggle("active", bar.dataset.tocBarFor === targetId);
       });
     };
 
