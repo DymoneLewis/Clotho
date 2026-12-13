@@ -2421,6 +2421,17 @@
           </div>
     `;
 
+    const completionPct = state.tasks.length ? Math.round((doneCount / state.tasks.length) * 100) : 0;
+    // Map completionPct (0..100) to crisp waterline offset (100% = empty below sphere, 0% = full)
+    const waterOffsetPct = completionPct <= 0 ? 104 : completionPct >= 100 ? -4 : Math.round(92 - completionPct * 0.88);
+    const waterStateCls = [
+      completionPct <= 0 ? "is-water-empty" : "",
+      completionPct >= 52 ? "is-water-high" : "",
+      completionPct >= 100 ? "is-water-full" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+
     const nowFocusBarHtml = isAgentMode
       ? focusTask
         ? `
@@ -2433,6 +2444,10 @@
                 <span class="badge badge-${String(focusTask.priority || "P1").toLowerCase()}">${escapeHtml(focusTask.priority || "P1")}</span>
               </div>
               <div class="agent-now-focus-title">${escapeHtml(splitTaskTagAndTitle(focusTask.title || "").title)}</div>
+            </div>
+            <div class="agent-ticket-perf" aria-hidden="true">
+              <span class="agent-ticket-notch-top"></span>
+              <span class="agent-ticket-notch-bot"></span>
             </div>
             <div class="agent-now-focus-actions">
               ${
@@ -2557,12 +2572,18 @@
             <div class="agent-sched-hover-bubble ${hasProactiveNudge ? "is-nudge" : ""}" id="agent-sched-hover-bubble">
               ${escapeHtml(orbGreeting)}
             </div>
-            <button type="button" class="agent-sched-orb-btn ${hasProactiveNudge ? "has-nudge" : ""}" id="agent-sched-orb-btn" aria-label="打开日程助手" aria-controls="agent-sched-popover" aria-expanded="${state.agentTodayOrbOpen ? "true" : "false"}">
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 3.2c1 4.8 4 7.8 8.8 8.8-4.8 1-7.8 4-8.8 8.8-1-4.8-4-7.8-8.8-8.8 4.8-1 7.8-4 8.8-8.8Z"/>
-                <circle cx="18.2" cy="5.8" r="1.2" fill="currentColor" stroke="none"/>
-              </svg>
-              ${hasProactiveNudge ? `<span class="agent-orb-nudge-dot" aria-hidden="true"></span>` : ""}
+            <button type="button" class="agent-sched-orb-btn ${waterStateCls}" id="agent-sched-orb-btn" data-completion-pct="${completionPct}" title="今日完成率 ${completionPct}% · 点击打开日程助手" aria-label="打开日程助手（今日完成率 ${completionPct}%）" aria-controls="agent-sched-popover" aria-expanded="${state.agentTodayOrbOpen ? "true" : "false"}">
+              <span class="orb-water-layer" style="transform:translateY(${waterOffsetPct}%)" aria-hidden="true">
+                <svg class="orb-wave orb-wave-back" viewBox="0 0 120 12" preserveAspectRatio="none"><path d="M0 6 Q 15 0, 30 6 T 60 6 T 90 6 T 120 6 V 12 H 0 Z" fill="currentColor"/></svg>
+                <svg class="orb-wave orb-wave-front" viewBox="0 0 120 12" preserveAspectRatio="none"><path d="M0 6 Q 15 11, 30 6 T 60 6 T 90 6 T 120 6 V 12 H 0 Z" fill="currentColor"/></svg>
+                <span class="orb-water-body"></span>
+              </span>
+              <span class="agent-orb-icon" aria-hidden="true">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 3.2c1 4.8 4 7.8 8.8 8.8-4.8 1-7.8 4-8.8 8.8-1-4.8-4-7.8-8.8-8.8 4.8-1 7.8-4 8.8-8.8Z"/>
+                  <circle cx="18.2" cy="5.8" r="1.2" fill="currentColor" stroke="none"/>
+                </svg>
+              </span>
             </button>
           </div>
         </div>`
@@ -2905,6 +2926,14 @@
 
   const PROGRESS_REQUIRED_STATUSES = new Set(["done", "deferred_done", "interrupted", "deferred"]);
 
+  function playFocusTicketTearAnimation(taskId) {
+    const card = document.querySelector(`.agent-now-focus-bar[data-focus-task-id="${CSS.escape(String(taskId || ""))}"]`);
+    if (!card) return Promise.resolve();
+    const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    card.classList.add("is-tearing");
+    return new Promise((resolve) => setTimeout(resolve, reduce ? 170 : 450));
+  }
+
   function openProgressNoteModal(task, targetStatus, opts = {}) {
     const isBackfill = Boolean(opts.isBackfill);
     const withDeferDate = Boolean(opts.withDeferDate);
@@ -3124,6 +3153,9 @@
           toast(`${actionMsg}，但 Notion 同步失败：${res.notion_warning}`, "error");
         } else {
           toast(`${actionMsg}${res.notion_synced ? "并同步 Notion" : ""}`, "success");
+        }
+        if ((targetStatus === "done" || targetStatus === "deferred_done") && !isBackfill) {
+          await playFocusTicketTearAnimation(task.id);
         }
         renderTodayView();
       } catch (err) {
@@ -3353,6 +3385,9 @@
             : "本时段进展已结算",
           "success"
         );
+        if (res && res.task && (res.task.status === "done" || res.task.status === "deferred_done")) {
+          await playFocusTicketTearAnimation(task.id);
+        }
         renderTodayView();
       } catch (err) {
         toast(err.message, "error");

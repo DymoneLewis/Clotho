@@ -1197,13 +1197,27 @@ select.select::picker-icon,
   overflow-y: auto;
   padding: 6px;
   border-radius: 13px;
-  background: var(--glass-bg-strong, var(--bg));
-  backdrop-filter: saturate(165%) blur(18px);
-  -webkit-backdrop-filter: saturate(165%) blur(18px);
-  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: saturate(155%) blur(var(--glass-blur-strong-px, 22px));
+  -webkit-backdrop-filter: saturate(155%) blur(var(--glass-blur-strong-px, 22px));
+  border: 1px solid var(--glass-border, var(--border-strong));
   box-shadow: var(--glass-shadow-float, 0 12px 32px rgba(0, 0, 0, 0.14));
   z-index: 360;
   display: none;
+}
+[data-theme="dark"] .dash-period-popover {
+  background: rgba(28, 28, 32, 0.94);
+}
+[data-bg-effect="snow"] .dash-period-popover {
+  background: rgba(244, 249, 255, 0.95);
+}
+[data-theme="dark"][data-bg-effect="snow"] .dash-period-popover {
+  background: rgba(24, 33, 48, 0.95);
+}
+html[data-liquid-glass="off"] .dash-period-popover {
+  background: var(--surface);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 .dash-period-popover.is-left-aligned {
   left: 0;

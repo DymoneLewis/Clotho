@@ -791,14 +791,25 @@
    ========================================================================= */
 
 .agent-now-focus-bar {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 0;
+  flex-wrap: nowrap;
+  padding: 0;
+  margin-bottom: 18px;
+  border-radius: var(--radius-lg);
+  background: transparent;
+  overflow: visible;
+}
+.agent-now-focus-bar.is-calm {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
   flex-wrap: wrap;
   padding: 14px 18px;
-  margin-bottom: 18px;
-  border-radius: var(--radius-lg);
   background: var(--glass-bg);
   border: 1px solid var(--border-strong);
   backdrop-filter: saturate(165%) blur(18px);
@@ -807,7 +818,155 @@
 }
 .agent-now-focus-left {
   flex: 1;
-  min-width: 220px;
+  min-width: 0;
+  padding: 14px 18px;
+  border-radius: var(--radius-lg) 0 0 var(--radius-lg);
+  background: var(--glass-bg);
+  border: 1px solid var(--border-strong);
+  border-right: none;
+  backdrop-filter: saturate(165%) blur(18px);
+  -webkit-backdrop-filter: saturate(165%) blur(18px);
+  box-shadow: var(--glass-shadow);
+  transform-origin: left center;
+  transition: transform 0.36s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), opacity 0.34s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+.agent-now-focus-bar.is-calm .agent-now-focus-left {
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+.agent-ticket-perf {
+  position: relative;
+  width: 14px;
+  flex-shrink: 0;
+  background: var(--glass-bg);
+  border-top: 1px solid var(--border-strong);
+  border-bottom: 1px solid var(--border-strong);
+  backdrop-filter: saturate(165%) blur(18px);
+  -webkit-backdrop-filter: saturate(165%) blur(18px);
+  transition: opacity 0.2s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+.agent-ticket-perf::before {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-left: 1.5px dashed var(--border-strong);
+  opacity: 0.72;
+}
+.agent-ticket-notch-top,
+.agent-ticket-notch-bot {
+  position: absolute;
+  left: 50%;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  transform: translateX(-50%);
+  pointer-events: none;
+  z-index: 2;
+}
+.agent-ticket-notch-top {
+  top: -7px;
+  clip-path: inset(50% 0 0 0);
+}
+.agent-ticket-notch-bot {
+  bottom: -7px;
+  clip-path: inset(0 0 50% 0);
+}
+.agent-now-focus-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  padding: 14px 16px;
+  border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
+  background: var(--glass-bg);
+  border: 1px solid var(--border-strong);
+  border-left: none;
+  backdrop-filter: saturate(165%) blur(18px);
+  -webkit-backdrop-filter: saturate(165%) blur(18px);
+  box-shadow: var(--glass-shadow);
+  transform-origin: top left;
+  transition: transform 0.44s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), opacity 0.4s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+.agent-now-focus-bar.is-calm .agent-now-focus-actions {
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+
+/* Ticket Tear-and-Drop Completion Animation (GPU transform + opacity only) */
+.agent-now-focus-bar.is-tearing {
+  pointer-events: none;
+}
+.agent-now-focus-bar.is-tearing .agent-ticket-perf {
+  opacity: 0;
+}
+.agent-now-focus-bar.is-tearing .agent-now-focus-left {
+  animation: clothoTicketLeftTear 0.44s cubic-bezier(0.23, 1, 0.32, 1) forwards;
+}
+.agent-now-focus-bar.is-tearing .agent-now-focus-actions {
+  animation: clothoTicketStubDrop 0.46s cubic-bezier(0.23, 1, 0.32, 1) forwards;
+}
+@keyframes clothoTicketLeftTear {
+  0%   { transform: translate3d(0, 0, 0) rotate(0deg); opacity: 1; }
+  32%  { transform: translate3d(-6px, -2px, 0) rotate(-1.2deg); opacity: 0.96; }
+  100% { transform: translate3d(-16px, 14px, 0) rotate(-3deg); opacity: 0; }
+}
+@keyframes clothoTicketStubDrop {
+  0%   { transform: translate3d(0, 0, 0) rotate(0deg) scale(1); opacity: 1; }
+  28%  { transform: translate3d(10px, 6px, 0) rotate(5deg) scale(0.99); opacity: 0.96; }
+  100% { transform: translate3d(26px, 52px, 0) rotate(14deg) scale(0.93); opacity: 0; }
+}
+
+@media (max-width: 680px) {
+  .agent-now-focus-bar:not(.is-calm) {
+    flex-direction: column;
+  }
+  .agent-now-focus-left {
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    border: 1px solid var(--border-strong);
+    border-bottom: none;
+  }
+  .agent-ticket-perf {
+    width: 100%;
+    height: 12px;
+    border-top: none;
+    border-bottom: none;
+    border-left: 1px solid var(--border-strong);
+    border-right: 1px solid var(--border-strong);
+  }
+  .agent-ticket-perf::before {
+    top: 50%;
+    bottom: auto;
+    left: 10px;
+    right: 10px;
+    transform: translateY(-50%);
+    border-left: none;
+    border-top: 1.5px dashed var(--border-strong);
+  }
+  .agent-ticket-notch-top,
+  .agent-ticket-notch-bot {
+    display: none;
+  }
+  .agent-now-focus-actions {
+    border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+    border: 1px solid var(--border-strong);
+    border-top: none;
+    justify-content: flex-end;
+  }
 }
 .agent-now-focus-kicker {
   display: flex;
@@ -896,8 +1055,8 @@
 
 .agent-sched-orb-btn {
   position: relative;
-  width: 54px;
-  height: 54px;
+  width: 56px;
+  height: 56px;
   border-radius: 50%;
   border: 1px solid var(--border-strong);
   background: var(--glass-bg-strong, var(--surface));
@@ -908,21 +1067,102 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, box-shadow 0.2s ease;
+  overflow: hidden;
+  isolation: isolate;
+  transition: transform 0.22s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), border-color 0.2s ease, box-shadow 0.2s ease;
 }
-.agent-sched-orb-btn:hover {
-  transform: translateY(-2px) scale(1.04);
-  border-color: var(--text-strong);
+.agent-orb-icon {
+  position: relative;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.14));
+  transition: transform 0.22s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
 }
-.agent-orb-nudge-dot {
+.agent-sched-orb-btn.is-water-high .agent-orb-icon {
+  color: #ffffff;
+  filter: drop-shadow(0 1px 3px rgba(6, 78, 128, 0.45));
+}
+
+/* Liquid Water-Pool Fill inside Schedule Orb (GPU transform only) */
+.orb-water-layer {
   position: absolute;
-  top: 5px;
-  right: 5px;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: #e11d48;
-  box-shadow: 0 0 0 2px var(--surface);
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  transition: transform 0.6s cubic-bezier(0.23, 1, 0.32, 1);
+  will-change: transform;
+}
+.orb-water-body {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 7px;
+  bottom: -14px;
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.78) 0%, rgba(14, 165, 233, 0.9) 55%, rgba(2, 132, 199, 0.96) 100%);
+}
+.agent-sched-orb-btn.is-water-full .orb-water-body {
+  background: linear-gradient(180deg, rgba(52, 211, 153, 0.84) 0%, rgba(16, 185, 129, 0.94) 100%);
+}
+.orb-wave {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 200%;
+  height: 11px;
+  will-change: transform;
+}
+.orb-wave-back {
+  color: rgba(125, 211, 252, 0.56);
+  transform: translate3d(-18%, -1px, 0);
+}
+.orb-wave-front {
+  color: rgba(56, 189, 248, 0.8);
+  transform: translate3d(0, 0, 0);
+}
+.agent-sched-orb-btn.is-water-full .orb-wave-back {
+  color: rgba(110, 231, 183, 0.58);
+}
+.agent-sched-orb-btn.is-water-full .orb-wave-front {
+  color: rgba(52, 211, 153, 0.86);
+}
+@media (hover: hover) {
+  .agent-sched-orb-btn:hover {
+    transform: translateY(-2px) scale(1.04);
+    border-color: var(--text-strong);
+  }
+  .agent-sched-orb-btn.is-water-empty:hover .orb-water-layer {
+    transform: translateY(82%) !important;
+  }
+  .agent-sched-orb-btn:hover .orb-wave-front {
+    animation: clothoOrbWaveFront 1.85s linear infinite;
+  }
+  .agent-sched-orb-btn:hover .orb-wave-back {
+    animation: clothoOrbWaveBack 2.55s linear infinite;
+  }
+}
+@keyframes clothoOrbWaveFront {
+  from { transform: translate3d(0, 0, 0); }
+  to   { transform: translate3d(-50%, 0, 0); }
+}
+@keyframes clothoOrbWaveBack {
+  from { transform: translate3d(-50%, -1px, 0); }
+  to   { transform: translate3d(0, -1px, 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-sched-orb-btn:hover .orb-wave-front,
+  .agent-sched-orb-btn:hover .orb-wave-back {
+    animation: none;
+  }
+  .agent-now-focus-bar.is-tearing .agent-now-focus-left,
+  .agent-now-focus-bar.is-tearing .agent-now-focus-actions {
+    animation: clothoTicketFadeReduce 0.16s ease-out forwards;
+  }
+  @keyframes clothoTicketFadeReduce {
+    from { opacity: 1; }
+    to   { opacity: 0; }
+  }
 }
 
 .agent-sched-popover {

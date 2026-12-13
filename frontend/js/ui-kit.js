@@ -782,7 +782,7 @@
               <div class="draft-mode-forecast-label"><span>预计达成时长</span><span class="draft-mode-kv-pill">周期预估</span></div>
               ${renderEstimatedDurationHtml(activeVariant.estimated_completion_time, "按当前周期节奏达成")}
             </div>
-            <div class="draft-mode-forecast-cell">
+            <div class="draft-mode-forecast-cell is-full-row">
               <div class="draft-mode-forecast-label"><span>目标推进预测</span><span class="draft-mode-kv-pill">量化预期</span></div>
               ${renderForecastUlHtml(activeVariant.goal_progress_forecast)}
             </div>

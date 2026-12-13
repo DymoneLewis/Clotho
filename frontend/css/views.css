@@ -2439,8 +2439,16 @@
 }
 .draft-mode-forecast-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+}
+.draft-mode-forecast-cell.is-full-row {
+  grid-column: 1 / -1;
+}
+.draft-mode-forecast-cell.is-full-row .draft-comp-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
 }
 .draft-mode-forecast-cell {
   border: 1px solid var(--border);
