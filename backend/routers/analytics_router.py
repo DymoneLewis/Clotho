@@ -211,9 +211,19 @@ def update_settings(payload: SettingsUpdate):
                     opacity = 0.58
                 opacity = round(max(0.15, min(0.95, opacity)), 2)
                 bg_effect = str(val.get("bg_effect") or cur_app.get("bg_effect") or "stars").lower()
-                if bg_effect not in ("stars", "snow"):
+                if bg_effect not in ("stars", "snow", "off"):
                     bg_effect = "stars"
-                val = {"theme_mode": mode, "liquid_glass_opacity": opacity, "bg_effect": bg_effect}
+                lg_enabled = bool(val.get("liquid_glass_enabled", cur_app.get("liquid_glass_enabled", True)))
+                inter_mode = str(val.get("interaction_mode") or cur_app.get("interaction_mode") or "traditional").lower()
+                if inter_mode not in ("traditional", "agent"):
+                    inter_mode = "traditional"
+                val = {
+                    "theme_mode": mode,
+                    "liquid_glass_opacity": opacity,
+                    "liquid_glass_enabled": lg_enabled,
+                    "bg_effect": bg_effect,
+                    "interaction_mode": inter_mode,
+                }
             elif field == "sync_config" and isinstance(val, dict):
                 cur_sync = db.get_setting("sync_config", {}) or {}
                 auto_en = bool(val.get("auto_sync_enabled", cur_sync.get("auto_sync_enabled", True)))

@@ -3749,3 +3749,79 @@ def test_evening_break_setting_and_schedule_protection(client: TestClient):
     assert not overflow
     # Must not overlap [18:30, 20:00)
     assert kept[0]["start_time"] == "20:00" and kept[0]["end_time"] == "21:00"
+
+
+def test_appearance_off_modes_and_agent_real_model_attribution(client: TestClient):
+    # 1. Appearance supports bg_effect="off" and liquid_glass_enabled=False
+    r_app = client.put(
+        "/api/settings",
+        json={
+            "appearance_config": {
+                "theme_mode": "dark",
+                "bg_effect": "off",
+                "liquid_glass_enabled": False,
+                "liquid_glass_opacity": 0.58,
+                "interaction_mode": "agent",
+            }
+        },
+    )
+    assert r_app.status_code == 200
+    cfg = client.get("/api/settings").json()["settings"]["appearance_config"]
+    assert cfg["bg_effect"] == "off"
+    assert cfg["liquid_glass_enabled"] is False
+    assert cfg["interaction_mode"] == "agent"
+
+    # 2. Agent Chat strips "[标签: 标题]" prefix & stores actual model_used (not "agent-chat")
+    sess = client.post("/api/agent/sessions", json={"module": "drafts", "level": "day", "period_key": "2026-12-15"}).json()["session"]
+    sid = sess["id"]
+    mock_plan = {
+        "intent": "ready_with_draft",
+        "reply": "帮你排好啦",
+        "draft": {
+            "level": "day",
+            "period_key": "2026-12-15",
+            "title": "W51 轻装启动计划",
+            "subtitle": "双课破零、运动打卡与双日短文章",
+            "summary": "稳步推进",
+            "markdown": "## 今日计划",
+            "tasks": [
+                {
+                    "title": "[画画: 完成色彩课第一章练习]",
+                    "priority": "P0",
+                    "scheduled_date": "2026-12-15",
+                    "start_time": "09:30",
+                    "end_time": "11:00",
+                    "duration_minutes": 90,
+                }
+            ],
+        },
+    }
+    with patch(
+        "backend.services.agent_chat_service.llm_router.chat",
+        new=AsyncMock(
+            return_value=LLMResponse(
+                content=json.dumps(mock_plan, ensure_ascii=False),
+                model_used="gemini-2.5-flash",
+                provider_name="Google Gemini",
+                provider_type="gemini",
+                latency_ms=15,
+                usage={},
+            )
+        ),
+    ):
+        r_msg = client.post(f"/api/agent/sessions/{sid}/message", json={"content": "排一下周二计划"})
+    assert r_msg.status_code == 200
+    ad = client.post(f"/api/agent/sessions/{sid}/adopt", json={"selected_mode": "normal"})
+    assert ad.status_code == 200
+    draft_id = ad.json()["draft_id"]
+
+    # Draft version stores real model name + source="agent_chat" + subtitle
+    detail = client.get(f"/api/drafts/{draft_id}").json()["draft"]
+    lv = detail["latest_version"]
+    assert lv["model_used"] == "gemini-2.5-flash"
+    assert lv["structured"]["source"] == "agent_chat"
+    assert lv["structured"]["subtitle"] == "双课破零、运动打卡与双日短文章"
+
+    # Task title has "[画画: ...]" cleanly stripped
+    tasks = client.get("/api/tasks?scheduled_date=2026-12-15").json()["tasks"]
+    assert any(t["title"] == "完成色彩课第一章练习" for t in tasks)

@@ -46,7 +46,8 @@ window.ClothoStarfield = (() => {
   let dpr = 1;
   let rafId = null;
 
-  let mode = localStorage.getItem("clotho_bg_effect") === "snow" ? "snow" : "stars";
+  const _savedBgMode = localStorage.getItem("clotho_bg_effect");
+  let mode = _savedBgMode === "snow" || _savedBgMode === "off" ? _savedBgMode : "stars";
   const reducedMotionMq = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
   let userMotionPref = localStorage.getItem("clotho_bg_motion") === "static" ? "static" : "on";
 
@@ -71,6 +72,22 @@ window.ClothoStarfield = (() => {
       cancelAnimationFrame(rafId);
       rafId = null;
     }
+    if (mode === "off") {
+      fgFalling = [];
+      settled = [];
+      sliding = [];
+      dustMotes = [];
+      if (ctx && width && height) ctx.clearRect(0, 0, width, height);
+      if (fxCtx && width && height) fxCtx.clearRect(0, 0, width, height);
+      if (docCtx && docCanvas) docCtx.clearRect(0, 0, width, docHeight || height);
+      if (canvas) canvas.style.display = "none";
+      if (fxCanvas) fxCanvas.style.display = "none";
+      if (docCanvas) docCanvas.style.display = "none";
+      return;
+    }
+    if (canvas) canvas.style.display = "";
+    if (fxCanvas) fxCanvas.style.display = "";
+    if (docCanvas) docCanvas.style.display = "";
     if (document.hidden) return;
     if (isMotionPaused()) {
       fgFalling = [];
@@ -1483,12 +1500,20 @@ window.ClothoStarfield = (() => {
   }
 
   function setMode(nextMode) {
-    const normalized = nextMode === "snow" ? "snow" : "stars";
+    const normalized = nextMode === "snow" || nextMode === "off" ? nextMode : "stars";
     const changed = normalized !== mode;
     mode = normalized;
     localStorage.setItem("clotho_bg_effect", mode);
+    if (mode === "off") {
+      shelfMap = new WeakMap();
+      syncLoopState();
+      const hud = document.getElementById("starfield-hud");
+      if (hud) hud.style.display = "none";
+      return;
+    }
+    const hud = document.getElementById("starfield-hud");
+    if (hud) hud.style.display = "";
     if (changed) {
-      // Clear previous theme's settled/falling particles and seed a welcoming burst of the new mode
       fgFalling = [];
       settled = [];
       sliding = [];
@@ -1505,6 +1530,7 @@ window.ClothoStarfield = (() => {
       } else {
         renderStaticFrame();
       }
+      syncLoopState();
     }
     updateHud();
   }

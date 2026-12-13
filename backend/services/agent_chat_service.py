@@ -355,6 +355,7 @@ class AgentChatService:
             "level": lvl,
             "period_key": pk,
             "title": str(raw_draft.get("title") or f"{pk} 执行计划草案").strip(),
+            "subtitle": str(raw_draft.get("subtitle") or "").strip(),
             "summary": str(raw_draft.get("summary") or active_var["summary"]).strip(),
             "markdown": str(raw_draft.get("markdown") or active_var["markdown"]).strip(),
             "goals": raw_draft.get("goals") if isinstance(raw_draft.get("goals"), list) else active_var["goals"],
@@ -468,12 +469,13 @@ class AgentChatService:
             draft_schema = f"""  "draft": {{
     "level": "day 或 week 或 month 或 year（默认 {session['level'] or 'week'}）",
     "period_key": "{session['period_key']}",
-    "title": "计划草案标题",
+    "title": "简短主标题（≤12字，例如：W51 轻装启动计划）",
+    "subtitle": "一句要点副标题（≤24字，例如：双课破零、运动打卡与双日短文章）",
     "summary": "2句话核心推进策略",
     "markdown": "清晰的 Markdown 计划书",
     "goals": [],
     "tasks": [
-      {{"title": "具体可执行任务（必填，严禁留空）", "description": "交付要点", "priority": "P0", "scheduled_date": "{ctx['today']}", "due_date": "{ctx['today']}", "start_time": "", "end_time": "", "duration_minutes": 60}}
+      {{"title": "纯净动作标题（严禁带[目标标签: ...]前缀）", "goal_tag": "对应目标标签（可选）", "description": "交付要点", "priority": "P0", "scheduled_date": "{ctx['today']}", "due_date": "{ctx['today']}", "start_time": "", "end_time": "", "duration_minutes": 60}}
     ],
     "mode_variants": {{
       "hardcore": {{
@@ -666,6 +668,16 @@ class AgentChatService:
         adopted_entity_id = ""
         result_meta: Dict[str, Any] = {}
 
+        # Resolve the actual LLM model used in this session (instead of generic "agent-chat")
+        real_model_used = ""
+        for m in reversed(session.get("messages") or []):
+            if m.get("role") == "assistant":
+                payload = m.get("payload") or {}
+                mu = str(payload.get("model_used") or "").strip()
+                if mu:
+                    real_model_used = mu
+                    break
+
         if module == "goals":
             gid = new_id("gol")
             lvl = draft.get("level") if draft.get("level") in ("year", "month", "week") else "month"
@@ -680,10 +692,22 @@ class AgentChatService:
                 g_tag = self.engine._enforce_tag_pool(draft.get("tag", ""), pool, allow_empty=True)
                 conn.execute(
                     """
-                    INSERT INTO goals (id, title, description, tag, level, period_key, parent_id, status, progress, is_draft, ai_rationale, deleted_at, notion_page_id, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 0, 0, ?, '', '', ?, ?)
+                    INSERT INTO goals (id, title, description, tag, level, period_key, parent_id, status, progress, is_draft, ai_rationale, extraction_model, deleted_at, notion_page_id, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 0, 0, ?, ?, '', '', ?, ?)
                     """,
-                    (gid, str(draft.get("title") or session["title"]).strip(), str(draft.get("description") or ""), g_tag, lvl, pk, parent_id, str(draft.get("rationale") or ""), now, now),
+                    (
+                        gid,
+                        str(draft.get("title") or session["title"]).strip(),
+                        str(draft.get("description") or ""),
+                        g_tag,
+                        lvl,
+                        pk,
+                        parent_id,
+                        str(draft.get("rationale") or ""),
+                        real_model_used,
+                        now,
+                        now,
+                    ),
                 )
                 for idx, kr in enumerate(krs):
                     kr_tag = self.engine._enforce_tag_pool(kr.get("tag", "") or g_tag, pool, allow_empty=True)
@@ -724,7 +748,9 @@ class AgentChatService:
             structured = {
                 "goals": chosen_var.get("goals") or draft.get("goals") or [],
                 "tasks": chosen_var.get("tasks") or draft.get("tasks") or [],
+                "subtitle": str(draft.get("subtitle") or "").strip(),
                 "summary": chosen_var.get("summary") or draft.get("summary") or "",
+                "source": "agent_chat",
                 "pacing_mode": norm_mode,
                 "default_pacing_mode": norm_mode,
                 "selected_mode": norm_mode,
@@ -741,7 +767,7 @@ class AgentChatService:
                 conn.execute(
                     """
                     INSERT INTO draft_versions (id, draft_id, version, summary, diff_notes, markdown_content, structured_json, model_used, created_at)
-                    VALUES (?, ?, 1, ?, '由对话模式生成并采纳', ?, ?, 'agent-chat', ?)
+                    VALUES (?, ?, 1, ?, '由对话模式生成并采纳', ?, ?, ?, ?)
                     """,
                     (
                         ver_id,
@@ -749,6 +775,7 @@ class AgentChatService:
                         structured["summary"],
                         chosen_var.get("markdown") or draft.get("markdown") or "",
                         json.dumps(structured, ensure_ascii=False),
+                        real_model_used or "AI",
                         now,
                     ),
                 )

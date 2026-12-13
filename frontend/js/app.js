@@ -8,6 +8,9 @@
     PACING_MODE_META,
     ICONS,
     CLOSE_ICON_BTN,
+    renderInfoTip,
+    splitDraftTitleAndSubtitle,
+    splitTaskTagAndTitle,
     swapPanePreservingScroll,
     showConfirmDialog,
     copyText,
@@ -80,7 +83,8 @@
     userProfile: null,
     themeMode: "system",
     glassOpacity: 0.58,
-    bgEffect: localStorage.getItem("clotho_bg_effect") === "snow" ? "snow" : "stars",
+    liquidGlassEnabled: localStorage.getItem("clotho_liquid_glass_enabled") !== "0",
+    bgEffect: ["snow", "off"].includes(localStorage.getItem("clotho_bg_effect")) ? localStorage.getItem("clotho_bg_effect") : "stars",
     interactionMode: localStorage.getItem("clotho_interaction_mode") === "agent" ? "agent" : "traditional",
     agentSessionsByModule: { goals: [], drafts: [] },
     activeAgentSessionByModule: {
@@ -345,14 +349,20 @@
             .join("")}
           <button type="button" class="btn btn-ghost btn-sm" data-kw-clear="${prefix}" style="height:22px;padding:0 8px;font-size:11.5px">清空</button>
         </div>`
-      : `<div class="kw-selected-strip"><span>按想优先推进的顺序点上面的标签块就行，进度越落后的块越大</span></div>`;
+      : `<div class="kw-selected-strip"><span>按照你想优先推进的目标顺序点选标签吧！</span></div>`;
+
+    const kwTipText = usingTags
+      ? `基于${refLabel}目标标签聚合；目标进度越落后，对应标签块越大`
+      : `参考${refLabel}目标生成（待补全标签）；目标进度越落后，对应标签块越大`;
 
     return `
       <div class="kw-cloud-section" id="${prefix}-kw-cloud">
         <div class="kw-cloud-head">
-          <span class="kw-cloud-title">这次计划主要打算做什么呢？</span>
+          <span class="kw-cloud-title" style="display:inline-flex;align-items:center;gap:5px">
+            <span>这次计划主要打算做什么呢？</span>
+            ${renderInfoTip(kwTipText)}
+          </span>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <span class="kw-cloud-hint">${usingTags ? `基于${escapeHtml(refLabel)}目标标签聚合` : `参考${escapeHtml(refLabel)}目标（待补全标签）`}</span>
             ${hasUntaggedLegacy ? `<button type="button" class="btn btn-sm" data-kw-backfill="${prefix}" style="height:24px;padding:0 9px;font-size:11.5px">AI 补全历史目标标签</button>` : ""}
           </div>
         </div>
@@ -420,6 +430,12 @@
   // ---------- Theme & Liquid Glass Appearance ----------
   const _sysDarkMq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
 
+  function applyLiquidGlassEnabled(enabled = true) {
+    state.liquidGlassEnabled = enabled !== false;
+    localStorage.setItem("clotho_liquid_glass_enabled", state.liquidGlassEnabled ? "1" : "0");
+    document.documentElement.setAttribute("data-liquid-glass", state.liquidGlassEnabled ? "on" : "off");
+  }
+
   function applyLiquidGlassOpacity(opacity) {
     const clamped = Math.max(0.15, Math.min(0.95, Number(opacity) || 0.58));
     state.glassOpacity = Number(clamped.toFixed(2));
@@ -475,7 +491,7 @@
   }
 
   function applyBackgroundEffect(effect = "stars") {
-    const normalized = effect === "snow" ? "snow" : "stars";
+    const normalized = effect === "snow" || effect === "off" ? effect : "stars";
     state.bgEffect = normalized;
     localStorage.setItem("clotho_bg_effect", normalized);
     const html = document.documentElement;
@@ -624,6 +640,7 @@
     isCurrentUserAdmin,
     applyThemeMode,
     applyLiquidGlassOpacity,
+    applyLiquidGlassEnabled,
     applyBackgroundEffect,
     setInteractionMode,
     renderAvatarInnerHtml,
@@ -1319,6 +1336,7 @@
       const appCfg = state.appSettings.appearance_config;
       if (appCfg && typeof appCfg === "object") {
         if (appCfg.theme_mode) applyThemeMode(appCfg.theme_mode, { animate: false });
+        if (appCfg.liquid_glass_enabled !== undefined) applyLiquidGlassEnabled(appCfg.liquid_glass_enabled);
         if (appCfg.liquid_glass_opacity !== undefined) applyLiquidGlassOpacity(appCfg.liquid_glass_opacity);
         if (appCfg.bg_effect) applyBackgroundEffect(appCfg.bg_effect);
         if (appCfg.interaction_mode) applyInteractionMode(appCfg.interaction_mode);
@@ -2386,8 +2404,8 @@
           ${renderRichTextBoxHtml(
             "today-situation-rte",
             state.tasks.length
-              ? "跟助手说说今天有什么变化（支持 Markdown），比如：刚起晚了 10:30 才能开工、下午 4 点得出去一趟…"
-              : "跟助手说说今天想重点忙什么（支持 Markdown），比如：上午专心写方案、下午 4 点要出门…"
+              ? "跟助手说说今天有什么变化，例如：刚起晚了 10:30 才能开工、下午 4 点得出去一趟…"
+              : "跟助手说说今天想重点忙什么，例如：上午专心写方案、下午 4 点要出门…"
           )}
           <div class="rte-submit-row">
             <button type="button" class="btn btn-primary resched-icon-submit-btn" id="btn-run-reschedule" title="${state.tasks.length ? "AI 生成重排方案" : "AI 生成今日日程"}" aria-label="${state.tasks.length ? "AI 生成重排方案" : "AI 生成今日日程"}">
@@ -2410,7 +2428,7 @@
                 ${focusTask.start_time ? `<span class="agent-focus-time">${escapeHtml(focusTask.start_time)}${focusTask.end_time ? `–${escapeHtml(focusTask.end_time)}` : ""}</span>` : ""}
                 <span class="badge badge-${String(focusTask.priority || "P1").toLowerCase()}">${escapeHtml(focusTask.priority || "P1")}</span>
               </div>
-              <div class="agent-now-focus-title">${escapeHtml(focusTask.title)}</div>
+              <div class="agent-now-focus-title">${escapeHtml(splitTaskTagAndTitle(focusTask.title || "").title)}</div>
             </div>
             <div class="agent-now-focus-actions">
               ${
@@ -2444,7 +2462,7 @@
 
     const container = document.getElementById("view-container");
     container.innerHTML = `
-      <div class="notion-page-header">
+      <div class="notion-page-header no-divider">
         <div class="notion-page-top">
           <div>
             <div class="notion-page-title-wrap">
@@ -2663,6 +2681,28 @@
       };
       if (orbBtn) orbBtn.onclick = () => setOrbOpen(!state.agentTodayOrbOpen);
       if (closePopBtn) closePopBtn.onclick = () => setOrbOpen(false);
+
+      // Blur-to-close: close Schedule Assistant popover when clicking outside or pressing Escape
+      if (window._clothoSchedOutsideHandler) {
+        document.removeEventListener("pointerdown", window._clothoSchedOutsideHandler);
+      }
+      if (window._clothoSchedEscHandler) {
+        document.removeEventListener("keydown", window._clothoSchedEscHandler);
+      }
+      window._clothoSchedOutsideHandler = (e) => {
+        if (!state.agentTodayOrbOpen || state.view !== "today") return;
+        const wrap = document.getElementById("agent-sched-fab-wrap");
+        if (!wrap || wrap.contains(e.target)) return;
+        if (e.target && e.target.closest && (e.target.closest(".np-popover") || e.target.closest(".modal-overlay") || e.target.closest(".confirm-overlay"))) return;
+        setOrbOpen(false);
+      };
+      window._clothoSchedEscHandler = (e) => {
+        if (e.key === "Escape" && state.agentTodayOrbOpen && state.view === "today") {
+          setOrbOpen(false);
+        }
+      };
+      document.addEventListener("pointerdown", window._clothoSchedOutsideHandler);
+      document.addEventListener("keydown", window._clothoSchedEscHandler);
 
       const openOrbBtn = document.getElementById("agent-focus-open-orb");
       if (openOrbBtn) {
@@ -3096,7 +3136,7 @@
     edit: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11.4 2.6a1.4 1.4 0 0 1 2 2L5.6 12.4l-2.8.8.8-2.8 7.8-7.8Z"/></svg>`,
     lockClosed: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.2" y="7.2" width="9.6" height="6.4" rx="1.5"/><path d="M5.4 7.2V5.3a2.6 2.6 0 1 1 5.2 0v1.9"/></svg>`,
     lockOpen: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.2" y="7.2" width="9.6" height="6.4" rx="1.5"/><path d="M5.4 7.2V5.2a2.6 2.6 0 0 1 4.9-1.2"/></svg>`,
-    defer: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h9.2"/><path d="M8.8 4.4 12.6 8l-3.8 3.6"/></svg>`,
+    defer: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="3.2" width="11.6" height="10.4" rx="2"/><path d="M2.2 6.6h11.6M5.2 2v2.2M10.8 2v2.2"/><path d="M6 10h4M8.5 8.5L10.1 10l-1.6 1.5"/></svg>`,
     del: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.8 4.2h10.4M6.2 4.2V2.8h3.6v1.4M4.5 4.2l.6 8.8a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8.8"/></svg>`,
   };
 
@@ -3279,6 +3319,11 @@
         : t.status === "interrupted"
         ? "is-interrupted"
         : "";
+    const linkedGoal = t.goal_id ? state.goals.find((g) => g.id === t.goal_id) : null;
+    const { tag: parsedGoalTag, title: displayTitle } = splitTaskTagAndTitle(t.title, (linkedGoal && linkedGoal.tag) || t.goal_tag || "");
+    const goalTagPill = parsedGoalTag
+      ? `<span class="task-goal-tag-pill" title="关联目标标签：${escapeHtml(parsedGoalTag)}">${escapeHtml(parsedGoalTag)}</span>`
+      : "";
     return `
       <div class="task-item ${rowStateCls}" data-task-id="${t.id}">
         <select class="task-status-select status-${t.status}" title="切换日程状态（完成 / 延期完成 / 被打断 / 延期时需记录进展）" aria-label="日程状态">${statusOpts}</select>
@@ -3288,7 +3333,7 @@
         </button>
         <div class="task-body btn-edit-task-body" title="点击编辑日程标题、状态、优先级、描述、时间与提醒">
           <div class="task-head-line">
-            <span class="task-title">${escapeHtml(t.title)}</span>
+            <span class="task-title">${escapeHtml(displayTitle)}</span>
             <div class="task-props">
               <span class="badge badge-${t.priority}">${t.priority}</span>
               ${backfillChip}
@@ -3303,6 +3348,7 @@
           ${progressNoteBlock}
         </div>
         <div class="task-actions">
+          ${goalTagPill}
           ${progressActionBtn}
           ${t.status === "deferred" ? `<button type="button" class="task-icon-btn btn-undefer-task" title="取消顺延，恢复为待办日程" aria-label="取消顺延">${TASK_ICONS.undefer}</button>` : ""}
           <button type="button" class="task-icon-btn btn-edit-task" title="编辑日程并同步 Notion" aria-label="编辑日程">${TASK_ICONS.edit}</button>
@@ -3603,7 +3649,7 @@
     openModal(`
       <div class="card-header">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <h2 class="card-title">编辑日程（标题 / 优先级 / 描述 / 时间）</h2>
+          <h2 class="card-title">编辑日程 ${renderInfoTip("可调整标题、优先级、任务描述与起止时间")}</h2>
           ${task.notion_page_id ? `<span class="badge badge-done">已关联 Notion</span>` : `<span class="badge badge-draft">待同步 Notion</span>`}
         </div>
         ${CLOSE_ICON_BTN}
@@ -4197,7 +4243,10 @@
     const isCreateMode = proposal.mode === "create";
     openModal(`
       <div class="card-header">
-        <h2 class="card-title">${isCreateMode ? "今日日程生成预览" : "智能排程方案预览"}（${escapeHtml(proposal.window_start)}–${escapeHtml(proposal.window_end)}）</h2>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <h2 class="card-title">${isCreateMode ? "今日日程生成预览" : "智能排程方案预览"}</h2>
+          <span class="badge">${escapeHtml(proposal.window_start)}–${escapeHtml(proposal.window_end)}</span>
+        </div>
         ${CLOSE_ICON_BTN}
       </div>
       ${jobMetaHtml}
@@ -4703,7 +4752,7 @@
 
     const container = document.getElementById("view-container");
     container.innerHTML = `
-      <div class="notion-page-header">
+      <div class="notion-page-header no-divider">
         <div class="notion-page-top">
           <div>
             <div class="notion-page-title-wrap">
@@ -4780,16 +4829,18 @@
             state.drafts.length === 0
               ? `<div class="empty-state" style="padding:24px 8px">暂无计划草案，点击上方「+ 新建计划对话」即可开始</div>`
               : state.drafts
-                  .map(
-                    (d) => `
+                  .map((d) => {
+                    const dtParts = splitDraftTitleAndSubtitle(d.title);
+                    return `
                   <div class="draft-card-item ${d.id === state.selectedDraftId ? "active" : ""}" data-draft-id="${d.id}">
-                    <div class="draft-card-title" style="font-weight:500;font-size:13.5px;color:var(--text-strong);margin-bottom:4px">${escapeHtml(d.title)}</div>
-                    <div style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-muted)">
+                    <div class="draft-card-title" style="font-weight:500;font-size:13.5px;color:var(--text-strong);margin-bottom:2px">${escapeHtml(dtParts.title)}</div>
+                    ${dtParts.subtitle ? `<div class="draft-card-subtitle">${escapeHtml(dtParts.subtitle)}</div>` : ""}
+                    <div style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-muted);margin-top:4px">
                       <span class="draft-card-badge">${renderDraftCardBadgeHtml(d)}</span>
                       <span>${LEVEL_CN[d.level]} · ${escapeHtml(d.period_key)}</span>
                     </div>
-                  </div>`
-                  )
+                  </div>`;
+                  })
                   .join("")
           }
         </div>
@@ -5126,37 +5177,55 @@
       fallbackTasksCount: Array.isArray(structured.tasks) ? structured.tasks.length : 0,
       modeAttr: "data-draft-view-mode",
       countSuffix: " 项任务",
-      headerText: "三档推进方案对比（点选卡片 Tab 查看详情，满意后点击右上角采纳落盘）",
+      headerText: "三档推进方案对比",
+      headerTip: "点选卡片 Tab 查看各档推进预测、周期预估与节奏说明，满意后点击右上角采纳落盘",
     });
 
+    const isAgentSource = structured.source === "agent_chat" || curVer.model_used === "agent-chat";
+    const resolvedModelName =
+      curVer.model_used && curVer.model_used !== "agent-chat" ? curVer.model_used : "";
+
     const versionOptions = versions
-      .map((v) => `<option value="${v.version}" ${v.version === curVer.version ? "selected" : ""}>v${v.version} · ${escapeHtml(v.model_used || "AI")}</option>`)
+      .map((v) => {
+        const mLabel = v.model_used && v.model_used !== "agent-chat" ? v.model_used : "AI";
+        return `<option value="${v.version}" ${v.version === curVer.version ? "selected" : ""}>v${v.version} · ${escapeHtml(mLabel)}</option>`;
+      })
       .join("");
+
+    const { title: mainDraftTitle, subtitle: draftSubtitle } = splitDraftTitleAndSubtitle(d.title, structured.subtitle || "");
 
     const bodyContent =
       state.draftSubView === "markdown"
         ? `<div class="md-body">${renderMarkdown(displayMarkdown)}</div>`
         : `
-          <div class="field-label">拟写入目标 (${goals.length})</div>
-          ${goals.length ? goals.map((g) => `<div class="comment-item"><span class="badge badge-draft">${escapeHtml(g.level || d.level)}</span> <strong>${escapeHtml(g.title)}</strong><div style="color:var(--text-muted);margin-top:3px">${escapeHtml(g.description || "")}</div></div>`).join("") : `<p class="page-sub">本层级无新增目标</p>`}
-          <div class="field-label" style="margin-top:16px">拟写入任务 (${tasks.length})</div>
+          ${
+            goals.length
+              ? `<div class="field-label">拟写入目标 (${goals.length})</div>
+                 ${goals.map((g) => `<div class="comment-item"><span class="badge badge-draft">${escapeHtml(g.level || d.level)}</span> <strong>${escapeHtml(g.title)}</strong><div style="color:var(--text-muted);margin-top:3px">${escapeHtml(g.description || "")}</div></div>`).join("")}`
+              : ""
+          }
+          <div class="field-label" ${goals.length ? `style="margin-top:16px"` : ""}>拟写入任务 (${tasks.length})</div>
           ${
             tasks.length
               ? tasks
                   .map((t) => {
                     const dueVal = t.due_date || t.scheduled_date || "";
+                    const parsedT = splitTaskTagAndTitle(t.title || "", t.goal_tag || "");
                     const timeInfo =
                       d.level === "day"
                         ? `<span style="font-size:12px;color:var(--text-muted);white-space:nowrap">${escapeHtml(t.scheduled_date || "")} ${escapeHtml(t.start_time || "")}${t.end_time ? "–" + escapeHtml(t.end_time) : ""}</span>`
                         : dueVal
                         ? `<span class="badge badge-draft">截止 ${escapeHtml(dueVal)}</span>`
                         : "";
-                    return `<div class="comment-item"><div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px"><span class="badge badge-${t.priority || "P1"}">${t.priority || "P1"}</span><strong>${escapeHtml(t.title)}</strong>${timeInfo}</div>${t.description ? `<div style="font-size:12.5px;color:var(--text-muted);margin-top:4px;line-height:1.5">${escapeHtml(t.description)}</div>` : ""}</div>`;
+                    return `<div class="comment-item"><div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px"><span class="badge badge-${t.priority || "P1"}">${t.priority || "P1"}</span><strong>${escapeHtml(parsedT.title)}</strong>${parsedT.tag ? `<span class="task-goal-tag-pill">${escapeHtml(parsedT.tag)}</span>` : ""}${timeInfo}</div>${t.description ? `<div style="font-size:12.5px;color:var(--text-muted);margin-top:4px;line-height:1.5">${escapeHtml(t.description)}</div>` : ""}</div>`;
                   })
                   .join("")
               : `<p class="page-sub">无任务条目</p>`
           }
         `;
+
+    const nextSubViewLabel = state.draftSubView === "markdown" ? "切换成结构化任务清单" : "切换成计划文档";
+    const subViewIcon = state.draftSubView === "markdown" ? ICONS.listView(15) : ICONS.docView(15);
 
     const commentsHtml = (d.comments || [])
       .map(
@@ -5174,7 +5243,10 @@
     return `
       <div class="glass-panel draft-doc-panel">
         <div class="draft-header-stack">
-          <h2 class="draft-detail-title">${escapeHtml(d.title)}</h2>
+          <div class="draft-title-group">
+            <h2 class="draft-detail-title">${escapeHtml(mainDraftTitle)}</h2>
+            ${draftSubtitle ? `<p class="draft-detail-subtitle">${escapeHtml(draftSubtitle)}</p>` : ""}
+          </div>
           <div class="draft-meta-row">
             <span class="badge badge-draft">${LEVEL_CN[d.level]}计划 · ${escapeHtml(d.period_key)}</span>
             ${
@@ -5182,13 +5254,14 @@
                 ? `<span class="badge badge-approved">✓ 已采纳入库</span>`
                 : `<span class="badge badge-P1">待审阅采纳</span>`
             }
-            ${curVer.model_used ? `<span class="badge badge-P2">模型：${escapeHtml(curVer.model_used)}</span>` : ""}
+            ${isAgentSource ? `<span class="badge badge-draft">对话生成</span>` : ""}
+            ${resolvedModelName ? `<span class="badge badge-P2">模型：${escapeHtml(resolvedModelName)}</span>` : ""}
             ${d.notion_page_id ? `<span class="badge badge-done">已留痕 Notion</span>` : ""}
           </div>
           <div class="draft-actions-row">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
               <span style="font-size:12px;color:var(--text-muted)">历史版本</span>
-              <select id="draft-ver-select" class="select" style="width:auto;min-width:170px;height:32px;padding:2px 10px;font-size:12.5px">${versionOptions}</select>
+              <select id="draft-ver-select" class="select" style="width:auto;min-width:170px;height:32px;font-size:12.5px">${versionOptions}</select>
             </div>
             <div class="form-row">
               ${
@@ -5205,12 +5278,16 @@
         ${modeSwitcherHtml}
         ${renderStructuredDiffNotes(curVer)}
 
-        <div class="notion-tabs">
-          <button class="notion-tab ${state.draftSubView === "markdown" ? "active" : ""}" id="tab-draft-md">文档正文</button>
-          <button class="notion-tab ${state.draftSubView === "structured" ? "active" : ""}" id="tab-draft-struct">结构化任务清单 (${goals.length} 目标 · ${tasks.length} 任务)</button>
+        <div class="draft-content-section">
+          <div class="draft-content-head">
+            <span class="draft-content-label">${state.draftSubView === "markdown" ? "计划文档" : `结构化任务清单 (${tasks.length} 项)`}</span>
+            <button type="button" class="draft-view-switch-btn info-tip-trigger is-align-right" id="btn-toggle-draft-subview" aria-label="${nextSubViewLabel}">
+              ${subViewIcon}
+              <span class="info-tip-popover" role="tooltip">${nextSubViewLabel}</span>
+            </button>
+          </div>
+          ${bodyContent}
         </div>
-
-        ${bodyContent}
       </div>
 
       <div class="card" style="margin-top:24px">
@@ -5320,22 +5397,17 @@
         }
       };
     }
-    document.getElementById("tab-draft-md").onclick = () => {
-      state.draftSubView = "markdown";
-      const pane = document.getElementById("draft-detail-pane");
-      swapPanePreservingScroll(pane, () => {
-        pane.innerHTML = renderDraftDetailHtml(d);
-        bindDraftDetailEvents(d);
-      });
-    };
-    document.getElementById("tab-draft-struct").onclick = () => {
-      state.draftSubView = "structured";
-      const pane = document.getElementById("draft-detail-pane");
-      swapPanePreservingScroll(pane, () => {
-        pane.innerHTML = renderDraftDetailHtml(d);
-        bindDraftDetailEvents(d);
-      });
-    };
+    const toggleSubViewBtn = document.getElementById("btn-toggle-draft-subview");
+    if (toggleSubViewBtn) {
+      toggleSubViewBtn.onclick = () => {
+        state.draftSubView = state.draftSubView === "markdown" ? "structured" : "markdown";
+        const pane = document.getElementById("draft-detail-pane");
+        swapPanePreservingScroll(pane, () => {
+          pane.innerHTML = renderDraftDetailHtml(d);
+          bindDraftDetailEvents(d);
+        });
+      };
+    }
 
     const approveBtn = document.getElementById("btn-approve-draft");
     if (approveBtn) {
@@ -5599,7 +5671,7 @@
     const goalAgentSessions = state.agentSessionsByModule.goals || [];
     const container = document.getElementById("view-container");
     container.innerHTML = `
-      <div class="notion-page-header">
+      <div class="notion-page-header no-divider">
         <div class="notion-page-top">
           <div>
             <div class="notion-page-title-wrap">
@@ -5877,6 +5949,8 @@
                   <span>${LEVEL_CN[g.level]} · ${escapeHtml(periodLabel)}</span>
                   ${parentGoal ? `<span>· 承接${LEVEL_CN[parentGoal.level] || "上级"}「${escapeHtml(parentGoal.title)}」</span>` : g.level === "week" && !g.is_draft ? `<span>· 未关联月度 OKR</span>` : ""}
                   ${g.is_draft ? `<span class="badge badge-P1">草稿</span>` : ""}
+                  ${g.source === "agent_chat" ? `<span class="badge badge-draft">对话生成</span>` : ""}
+                  ${g.extraction_model && g.extraction_model !== "agent-chat" ? `<span class="badge badge-P2">模型：${escapeHtml(g.extraction_model)}</span>` : ""}
                   ${g.notion_page_id ? `<span>· Notion 已同步</span>` : ""}
                 </div>
               </div>
@@ -6696,7 +6770,7 @@
 
       <div class="section-header" style="margin-top:6px">
         <div style="display:flex;align-items:center;gap:8px">
-          <span class="section-title" style="font-size:14px">关键结果（Key Results）二次调整</span>
+          <span class="section-title" style="font-size:14px">关键结果二次调整 ${renderInfoTip("可逐条调整 Key Results（KR）的目标描述、验收标准与权重")}</span>
           <span id="kr-weight-badge" class="badge badge-P2">权重合计 0%</span>
         </div>
         <div class="form-row">

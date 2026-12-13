@@ -37,6 +37,8 @@
   const ICONS = {
     close: (size = 15) =>
       `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>`,
+    info: (size = 13) =>
+      `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v3.6"/><circle cx="8" cy="4.9" r="0.65" fill="currentColor" stroke="none"/></svg>`,
     trash: (size = 13) =>
       `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.2h11M5.8 4.2V2.9a.7.7 0 0 1 .7-.7h3a.7.7 0 0 1 .7.7v1.3M3.8 4.2l.7 8.9a1.1 1.1 0 0 0 1.1 1h4.8a1.1 1.1 0 0 0 1.1-1l.7-8.9"/></svg>`,
     send: (size = 15) =>
@@ -45,7 +47,48 @@
       `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8.5V3.5a1 1 0 0 1 1-1h5l5.3 5.3a1.4 1.4 0 0 1 0 2l-3.5 3.5a1.4 1.4 0 0 1-2 0L2.5 8.5z"/><circle cx="5.5" cy="5.5" r="0.9" fill="currentColor" stroke="none"/></svg>`,
     lock: (size = 16) =>
       `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.6"/><path d="M5.2 7V5a2.8 2.8 0 1 1 5.6 0v2"/></svg>`,
+    listView: (size = 15) =>
+      `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 4h8M5.5 8h8M5.5 12h8"/><circle cx="2.7" cy="4" r="0.9" fill="currentColor" stroke="none"/><circle cx="2.7" cy="8" r="0.9" fill="currentColor" stroke="none"/><circle cx="2.7" cy="12" r="0.9" fill="currentColor" stroke="none"/></svg>`,
+    docView: (size = 15) =>
+      `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2.2h5.2L12.8 5.8v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3.2a1 1 0 0 1 1-1Z"/><path d="M9 2.2V6h3.8M5.4 8.6h5.2M5.4 11.2h3.6"/></svg>`,
   };
+
+  function renderInfoTip(text, align = "center") {
+    const clean = String(text || "").trim();
+    if (!clean) return "";
+    const alignCls = align === "right" ? "is-align-right" : align === "left" ? "is-align-left" : "";
+    return `<span class="info-tip-trigger ${alignCls}" tabindex="0" role="note" aria-label="${escapeHtml(clean)}">${ICONS.info(13)}<span class="info-tip-popover" role="tooltip">${escapeHtml(clean)}</span></span>`;
+  }
+
+  function splitDraftTitleAndSubtitle(rawTitle, explicitSubtitle = "") {
+    const titleStr = String(rawTitle || "").trim();
+    const subStr = String(explicitSubtitle || "").trim();
+    if (subStr) return { title: titleStr || "计划草案", subtitle: subStr };
+    if (!titleStr) return { title: "计划草案", subtitle: "" };
+    const m = /^(.{2,26}?)\s*(?:：|:|—|--|\s-\s|｜|\|)\s*(.{4,})$/.exec(titleStr);
+    if (m) {
+      return { title: m[1].trim(), subtitle: m[2].trim() };
+    }
+    return { title: titleStr, subtitle: "" };
+  }
+
+  function splitTaskTagAndTitle(rawTitle, fallbackTag = "") {
+    const str = String(rawTitle || "").trim();
+    let tag = String(fallbackTag || "").trim();
+    let title = str;
+    const m1 = /^(?:\[|【)\s*([^\]】：:]{1,18})\s*[:：]\s*(.+?)\s*(?:\]|】)?$/.exec(str);
+    if (m1 && m1[2].trim()) {
+      tag = m1[1].trim();
+      title = m1[2].trim();
+    } else {
+      const m2 = /^(?:\[|【)\s*([^\]】]{1,18})\s*(?:\]|】)\s*[:：\-—]?\s*(.+)$/.exec(str);
+      if (m2 && m2[2].trim()) {
+        tag = m2[1].trim();
+        title = m2[2].trim();
+      }
+    }
+    return { tag, title };
+  }
 
   const CLOSE_ICON_BTN = `<button type="button" class="modal-close-btn" id="m-close" aria-label="关闭" title="关闭">${ICONS.close(15)}</button>`;
 
@@ -199,17 +242,29 @@
     dialog.classList.toggle("wide", Boolean(wide) && !xl);
     dialog.classList.toggle("xl", Boolean(xl));
     const pinnedCloseHtml = `
-      <div class="modal-close-anchor">
-        <button type="button" class="modal-close-btn modal-pinned-close" id="m-close" aria-label="关闭弹窗" title="关闭">
-          ${ICONS.close(15)}
-        </button>
-      </div>
+      <button type="button" class="modal-close-btn modal-pinned-close" id="m-close" aria-label="关闭弹窗" title="关闭">
+        ${ICONS.close(15)}
+      </button>
     `;
-    dialog.innerHTML = pinnedCloseHtml + html;
-    const allCloseBtns = dialog.querySelectorAll(".modal-close-btn");
-    allCloseBtns.forEach((btn, idx) => {
-      if (idx > 0) btn.remove();
-    });
+    const tmp = document.createElement("div");
+    tmp.innerHTML = html;
+    // Remove legacy inline close buttons so only the pinned top-right icon remains
+    tmp.querySelectorAll(".modal-close-btn").forEach((b) => b.remove());
+    const firstChild = tmp.firstElementChild;
+    const hasHeader = Boolean(firstChild && firstChild.classList.contains("card-header"));
+
+    dialog.innerHTML = "";
+    dialog.insertAdjacentHTML("beforeend", pinnedCloseHtml);
+    if (hasHeader) {
+      dialog.appendChild(firstChild);
+    }
+    const scrollBody = document.createElement("div");
+    scrollBody.className = "modal-scroll-body";
+    while (tmp.firstChild) {
+      scrollBody.appendChild(tmp.firstChild);
+    }
+    dialog.appendChild(scrollBody);
+
     const pinnedBtn = dialog.querySelector("#m-close");
     if (pinnedBtn) pinnedBtn.onclick = closeModal;
 
@@ -416,35 +471,110 @@
       .trim();
   }
 
-  // ---------- Unified 3-Mode Pacing Tabs + Forecast Renderer ----------
+  // ---------- Unified 3-Mode Pacing Tabs + Componentized Forecast Renderer ----------
+  function splitOutsideParens(rawText, delimiters = /[;\uFF1B\u3002\r\n]/) {
+    const str = String(rawText || "").trim();
+    if (!str) return [];
+    const out = [];
+    let buf = "";
+    let depth = 0;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (ch === "(" || ch === "（" || ch === "[" || ch === "【") {
+        depth += 1;
+        buf += ch;
+      } else if (ch === ")" || ch === "）" || ch === "]" || ch === "】") {
+        depth = Math.max(0, depth - 1);
+        buf += ch;
+      } else if (depth === 0 && delimiters.test(ch)) {
+        const piece = buf.replace(/^[-*•·]\s*/, "").trim();
+        if (piece) out.push(piece);
+        buf = "";
+      } else {
+        buf += ch;
+      }
+    }
+    const tail = buf.replace(/^[-*•·]\s*/, "").trim();
+    if (tail) out.push(tail);
+    return out;
+  }
+
   function renderForecastUlHtml(rawForecast) {
     let list = [];
     if (Array.isArray(rawForecast)) {
       list = rawForecast.map((x) => String(x || "").trim()).filter(Boolean);
     } else if (typeof rawForecast === "string" && rawForecast.trim()) {
-      const parts = rawForecast.split(/[\r\n]+|[；;]+/).map((s) => s.replace(/^[-*•·]\s*/, "").trim()).filter(Boolean);
-      list = parts.length === 1 && parts[0].includes("、")
+      const parts = splitOutsideParens(rawForecast, /[;\uFF1B\r\n]/);
+      list = parts.length === 1 && parts[0].includes("、") && !/[（(]/.test(parts[0])
         ? parts[0].split("、").map((s) => s.trim()).filter(Boolean)
         : parts;
     }
     if (!list.length) list = ["稳步推进当前周期核心 OKR"];
-    return `<ul class="draft-forecast-list">${list.map((it) => `<li>${escapeHtml(it)}</li>`).join("")}</ul>`;
+
+    return `<div class="draft-comp-list">${list
+      .map((item) => {
+        // Parse optional "标签：说明" + percentage lift like "+20%" or "40%→60%"
+        const sepM = /^([^：:]{2,18})[：:]\s*(.+)$/.exec(item);
+        const label = sepM ? sepM[1].trim() : "";
+        const body = sepM ? sepM[2].trim() : item;
+        const pctMatch = /(\+\s*\d{1,3}%|\d{1,3}%\s*(?:→|->|~|-)\s*\d{1,3}%|\d{1,3}%)/.exec(body);
+        const pctTag = pctMatch ? pctMatch[1].replace(/\s+/g, "") : "";
+        const numM = /(\d{1,3})%/.exec(pctTag);
+        const barPct = numM ? Math.min(100, Math.max(12, Number(numM[1]))) : 0;
+        const cleanBody = pctMatch ? body.replace(pctMatch[0], "").replace(/^[：:，,\s]+|[：:，,\s]+$/g, "").trim() : body;
+        return `
+          <div class="draft-comp-row">
+            <div class="draft-comp-row-top">
+              ${label ? `<span class="draft-comp-tag">${escapeHtml(label)}</span>` : ""}
+              <span class="draft-comp-text">${escapeHtml(cleanBody || body)}</span>
+              ${pctTag ? `<span class="draft-comp-metric">${escapeHtml(pctTag)}</span>` : ""}
+            </div>
+            ${barPct > 0 ? `<div class="draft-comp-bar"><span style="width:${barPct}%"></span></div>` : ""}
+          </div>`;
+      })
+      .join("")}</div>`;
   }
 
   function renderStructuredPointsHtml(rawText, fallbackText) {
     const text = String(rawText || fallbackText || "").trim();
     if (!text) return "";
-    const chunks = text
-      .split(/[\r\n]+|[；;。]+/)
-      .map((s) => s.replace(/^[-*•·]\s*/, "").trim())
-      .filter(Boolean);
-    const items = chunks.length > 1
-      ? chunks
-      : text.includes("，") && text.length > 26
-      ? text.split(/，+/).map((s) => s.trim()).filter(Boolean)
-      : [text];
-    return `<div class="draft-mode-kv-list">${items
-      .map((pt) => `<div class="draft-mode-kv-item"><span class="draft-mode-kv-bullet"></span><span>${escapeHtml(pt)}</span></div>`)
+    // Never split inside parentheses so "(工作日每天 3 小时画画 + 1 小时运动，双日约 20 分钟)" stays intact
+    const chunks = splitOutsideParens(text, /[;\uFF1B\u3002\r\n]/);
+    const items = chunks.length > 0 ? chunks : [text];
+    return `<div class="draft-comp-list">${items
+      .map((pt) => {
+        const parenM = /^([^（(]{2,26})[（(]([^）)]+)[）)]\s*(.*)$/.exec(pt);
+        if (parenM) {
+          const head = parenM[1].trim();
+          const detail = parenM[2].trim();
+          const rest = parenM[3].trim();
+          return `
+            <div class="draft-comp-row">
+              <div class="draft-comp-row-top">
+                <span class="draft-comp-head-pill">${escapeHtml(head)}</span>
+                ${rest ? `<span class="draft-comp-text">${escapeHtml(rest)}</span>` : ""}
+              </div>
+              <div class="draft-comp-sub">${escapeHtml(detail)}</div>
+            </div>`;
+        }
+        const colonM = /^([^：:]{2,16})[：:]\s*(.+)$/.exec(pt);
+        if (colonM) {
+          return `
+            <div class="draft-comp-row">
+              <div class="draft-comp-row-top">
+                <span class="draft-comp-tag">${escapeHtml(colonM[1].trim())}</span>
+                <span class="draft-comp-text">${escapeHtml(colonM[2].trim())}</span>
+              </div>
+            </div>`;
+        }
+        return `
+          <div class="draft-comp-row">
+            <div class="draft-comp-row-top">
+              <span class="draft-mode-kv-bullet"></span>
+              <span class="draft-comp-text">${escapeHtml(pt)}</span>
+            </div>
+          </div>`;
+      })
       .join("")}</div>`;
   }
 
@@ -456,6 +586,7 @@
     extraBtnAttrs = "",
     countSuffix = " 项任务",
     headerText = "",
+    headerTip = "",
     marginTop = "",
   } = {}) {
     if (!variants || typeof variants !== "object") return "";
@@ -472,8 +603,9 @@
       <div class="draft-mode-switcher"${marginTop ? ` style="margin-top:${marginTop}"` : ""}>
         ${
           headerText
-            ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px">
                  <span style="font-size:13px;font-weight:650;color:var(--text-strong)">${escapeHtml(headerText)}</span>
+                 ${headerTip ? renderInfoTip(headerTip) : ""}
                </div>`
             : ""
         }
@@ -509,7 +641,7 @@
               ${renderForecastUlHtml(activeVariant.goal_progress_forecast)}
             </div>
             <div class="draft-mode-forecast-cell">
-              <div class="draft-mode-forecast-label"><span>预计达成目标所需时长</span><span class="draft-mode-kv-pill">周期预估</span></div>
+              <div class="draft-mode-forecast-label"><span>预计达成所需时长</span><span class="draft-mode-kv-pill">周期预估</span></div>
               ${renderStructuredPointsHtml(activeVariant.estimated_completion_time, "按当前周期节奏达成")}
             </div>
             <div class="draft-mode-forecast-cell">
@@ -630,6 +762,9 @@
     PACING_MODE_META,
     ICONS,
     CLOSE_ICON_BTN,
+    renderInfoTip,
+    splitDraftTitleAndSubtitle,
+    splitTaskTagAndTitle,
     swapPanePreservingScroll,
     showConfirmDialog,
     copyText,

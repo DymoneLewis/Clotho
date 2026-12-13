@@ -4,6 +4,7 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
   const {
     LEVEL_CN,
     TASK_STATUS_CN,
+    renderInfoTip,
     swapPanePreservingScroll,
     showConfirmDialog,
     copyText,
@@ -762,7 +763,7 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
             ? `
         <div class="rev-okr-section">
           <div class="rev-section-head">
-            <div class="rev-section-title">OKR 评估总览（按进展由高到低）</div>
+            <div class="rev-section-title">OKR 评估总览 ${renderInfoTip("按当前最新进展由高到低排列，默认展示前 3 行")}</div>
             <div class="rev-chart-kpis">
               <span class="rev-kpi-chip is-blue">共 ${objEntries.length} 项目标</span>
               <span class="rev-kpi-chip">KR 均进度 ${avgOkrPct}%</span>
@@ -901,17 +902,181 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
     `;
   }
 
+  function sanitizeReviewMarkdown(md) {
+    let text = String(md || "");
+    text = text.replace(/`?completed_tasks_detail`?\s*(?:为空|无数据|列表为空)[。.]?/gi, "本周无已完成任务记录。");
+    text = text.replace(/`?(?:interrupted_items|deferred_items|reschedule_events|reschedule_analytics)`?\s*(?:为空|无数据|均为空)[。.]?/gi, "本周期暂无动态重排记录。");
+    text = text.replace(/`?progress_note`?/gi, "进展记录");
+    return text;
+  }
+
+  function stripReviewChartReplacedSections(md, { stripCore = true, stripOkr = false } = {}) {
+    let out = String(md || "");
+    if (stripCore) {
+      out = out.replace(/(?:^|\n)#{1,3}\s*一、核心数据[^\n]*\n[\s\S]*?(?=\n#{1,3}\s|$)/, "\n");
+    }
+    if (stripOkr) {
+      out = stripReviewOkrSections(out);
+    }
+    return out.replace(/\n{3,}/g, "\n\n").trim();
+  }
+
+  function renderReviewCoreAndRescheduleVisuals(activeRev) {
+    let metrics = {};
+    try {
+      metrics = typeof activeRev.metrics_json === "string"
+        ? JSON.parse(activeRev.metrics_json || "{}")
+        : (activeRev.metrics_json || {});
+    } catch {
+      metrics = {};
+    }
+    const total = Number(metrics.total_tasks ?? activeRev.total_tasks ?? 0);
+    const done = Number(metrics.completed_tasks ?? activeRev.completed_tasks ?? 0);
+    const defDone = Number(metrics.deferred_done_tasks || 0);
+    const interrupted = Number(metrics.interrupted_tasks || 0);
+    const deferred = Number(metrics.deferred_tasks || 0);
+    const compRate = Math.max(0, Math.min(100, Number(metrics.completion_rate ?? activeRev.completion_rate ?? 0)));
+    const p0Rate = Math.max(0, Math.min(100, Number(metrics.p0_rate ?? activeRev.p0_rate ?? 0)));
+    const p0Comp = Number(metrics.p0_completed || 0);
+    const p0Total = Number(metrics.p0_total || 0);
+    const focusMin = Number(metrics.focus_minutes || 0);
+    const focusHours = (focusMin / 60).toFixed(1);
+    const otherOpen = Math.max(0, total - done - interrupted - deferred);
+
+    const ra = (metrics && typeof metrics.reschedule_analytics === "object" && metrics.reschedule_analytics) || {};
+    const totalResched = Number(ra.total_events || 0);
+    const urgentCnt = Number(ra.total_urgent_inserts || 0);
+    const totalDefCount = Number(ra.total_deferred || deferred || 0);
+    const byCat = Array.isArray(ra.by_category) ? ra.by_category : [];
+    const recentEvents = Array.isArray(ra.recent_events) ? ra.recent_events : [];
+    const deferReasons = metrics && typeof metrics.defer_reasons === "object" && metrics.defer_reasons ? Object.entries(metrics.defer_reasons) : [];
+
+    // SVG radial ring (r=30, circumference=188.5)
+    const circ = 188.5;
+    const dashOffset = (circ * (1 - compRate / 100)).toFixed(1);
+    const pctOf = (n) => (total > 0 ? Math.max(n > 0 ? 4 : 0, Math.round((n / total) * 100)) : 0);
+
+    const statusBarHtml = total > 0
+      ? `
+        <div class="rev-status-stack-bar" role="img" aria-label="任务状态构成">
+          ${done > 0 ? `<span class="seg-done" style="width:${pctOf(done)}%" title="已完成 ${done} 项"></span>` : ""}
+          ${interrupted > 0 ? `<span class="seg-int" style="width:${pctOf(interrupted)}%" title="被打断 ${interrupted} 项"></span>` : ""}
+          ${deferred > 0 ? `<span class="seg-def" style="width:${pctOf(deferred)}%" title="已顺延 ${deferred} 项"></span>` : ""}
+          ${otherOpen > 0 ? `<span class="seg-open" style="width:${pctOf(otherOpen)}%" title="未完成 ${otherOpen} 项"></span>` : ""}
+        </div>
+        <div class="rev-status-legend">
+          <span><i class="dot-done"></i>已完成 <strong>${done}</strong>${defDone ? `（含延期完成 ${defDone}）` : ""}</span>
+          <span><i class="dot-int"></i>被打断 <strong>${interrupted}</strong></span>
+          <span><i class="dot-def"></i>已顺延 <strong>${deferred}</strong></span>
+          <span><i class="dot-open"></i>待推进 <strong>${otherOpen}</strong></span>
+        </div>`
+      : `<div class="rev-empty-inline">本周期暂无任务排期数据</div>`;
+
+    const reschedItemsHtml = (() => {
+      if (!totalResched && !deferReasons.length && !recentEvents.length) {
+        return `<div class="rev-empty-inline">本周期暂无动态重排与顺延记录</div>`;
+      }
+      const catPills = byCat
+        .map((c) => `<span class="rev-resched-cat-pill"><span>${escapeHtml(c.label || c.category || "常规重排")}</span><strong>${Number(c.count || 0)} 次</strong></span>`)
+        .join("");
+      const eventRows = recentEvents.slice(0, 6).map((ev) => {
+        const dt = ev.target_date || String(ev.created_at || "").slice(0, 10);
+        const cat = ev.category_label || ev.category || "动态重排";
+        const sit = ev.situation || ev.rationale || "日程时段调整";
+        const defN = Number(ev.deferred_count || 0);
+        const urgN = Number(ev.urgent_count || 0);
+        return `
+          <div class="rev-resched-row">
+            <div class="rev-resched-row-top">
+              <span class="rev-resched-date">${escapeHtml(dt)}</span>
+              <span class="badge badge-draft">${escapeHtml(cat)}</span>
+              ${urgN > 0 ? `<span class="badge badge-P0">插队 ${urgN}</span>` : ""}
+              ${defN > 0 ? `<span class="badge badge-deferred">顺延 ${defN}</span>` : ""}
+            </div>
+            <div class="rev-resched-row-desc">${escapeHtml(sit)}</div>
+          </div>`;
+      }).join("");
+      const reasonRows = !eventRows && deferReasons.length
+        ? deferReasons
+            .sort((a, b) => Number(b[1]) - Number(a[1]))
+            .slice(0, 5)
+            .map(([reason, cnt]) => `
+              <div class="rev-resched-row">
+                <div class="rev-resched-row-top">
+                  <span class="badge badge-deferred">顺延归因</span>
+                  <span class="rev-resched-row-desc" style="margin:0;flex:1">${escapeHtml(reason)}</span>
+                  <strong>${cnt} 次</strong>
+                </div>
+              </div>`)
+            .join("")
+        : "";
+      return `
+        ${catPills ? `<div class="rev-resched-cats">${catPills}</div>` : ""}
+        <div class="rev-resched-list">${eventRows || reasonRows}</div>
+      `;
+    })();
+
+    return `
+      <div class="rev-core-visual-card">
+        <div class="rev-section-head" style="margin-bottom:12px">
+          <div class="rev-section-title">核心执行数据 ${renderInfoTip("图表模式下以可视化指标替代纯文本核心数据表格；可随时切换右上角「纯文本」查看原始报告")}</div>
+          <span class="rev-kpi-chip">共 ${total} 项日程</span>
+        </div>
+        <div class="rev-core-metrics-grid">
+          <div class="rev-ring-card">
+            <svg class="rev-ring-svg" width="72" height="72" viewBox="0 0 72 72" aria-hidden="true">
+              <circle class="rev-ring-track" cx="36" cy="36" r="30" />
+              <circle class="rev-ring-fill" cx="36" cy="36" r="30" stroke-dasharray="${circ}" stroke-dashoffset="${dashOffset}" />
+            </svg>
+            <div class="rev-ring-meta">
+              <div class="rev-ring-val">${compRate}%</div>
+              <div class="rev-ring-label">总完成率 · ${done}/${total}</div>
+            </div>
+          </div>
+          <div class="rev-stat-mini">
+            <div class="rev-stat-mini-label">P0 高优达成</div>
+            <div class="rev-stat-mini-val">${p0Rate}% <small>${p0Comp}/${p0Total}</small></div>
+            <div class="rev-mini-progress"><span style="width:${p0Rate}%"></span></div>
+          </div>
+          <div class="rev-stat-mini">
+            <div class="rev-stat-mini-label">专注投入时长</div>
+            <div class="rev-stat-mini-val">${focusHours}h <small>${focusMin} 分钟</small></div>
+            <div class="rev-mini-progress"><span style="width:${Math.min(100, Math.round((focusMin / 1200) * 100))}%"></span></div>
+          </div>
+          <div class="rev-stat-mini">
+            <div class="rev-stat-mini-label">动态重排 / 插队</div>
+            <div class="rev-stat-mini-val">${totalResched} 次 <small>插队 ${urgentCnt} · 顺延 ${totalDefCount}</small></div>
+            <div class="rev-mini-progress is-amber"><span style="width:${Math.min(100, totalResched * 20)}%"></span></div>
+          </div>
+        </div>
+        ${statusBarHtml}
+      </div>
+
+      <div class="rev-resched-visual-card">
+        <div class="rev-section-head" style="margin-bottom:10px">
+          <div class="rev-section-title">动态重排记录 ${renderInfoTip("汇总本周期触发动态重排的场景分类、紧急插队与顺延影响")}</div>
+          <div class="rev-chart-kpis">
+            <span class="rev-kpi-chip">重排 ${totalResched} 次</span>
+            ${urgentCnt ? `<span class="rev-kpi-chip is-up">紧急插队 ${urgentCnt}</span>` : ""}
+          </div>
+        </div>
+        ${reschedItemsHtml}
+      </div>
+    `;
+  }
+
   function renderReviewDetailHtml(activeRev) {
     if (!activeRev) {
       return `<div class="empty-state">点左边的一份复盘就能看详情，或者点右上角让助手帮你总结一份新的</div>`;
     }
     const isChartMode = state.reviewDisplayMode !== "text";
+    const coreReschedHtml = isChartMode ? renderReviewCoreAndRescheduleVisuals(activeRev) : "";
     const okrVisual = isChartMode ? renderReviewOkrVisuals(activeRev) : { html: "", hasVisual: false };
     const brief30sHtml = renderReviewBrief30sHtml(activeRev);
-    const displayMd =
-      isChartMode && okrVisual.hasVisual
-        ? stripReviewOkrSections(activeRev.markdown_content || "")
-        : activeRev.markdown_content || "";
+    const cleanedMd = sanitizeReviewMarkdown(activeRev.markdown_content || "");
+    const displayMd = isChartMode
+      ? stripReviewChartReplacedSections(cleanedMd, { stripCore: true, stripOkr: okrVisual.hasVisual })
+      : cleanedMd;
     return `
       <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;padding-bottom:12px;margin-bottom:16px;border-bottom:1px solid var(--border)">
         <div style="min-width:0;flex:1">
@@ -929,6 +1094,7 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
         </div>
       </div>
       ${brief30sHtml}
+      ${coreReschedHtml}
       ${isChartMode ? okrVisual.html : ""}
       <div class="md-body">${renderMarkdown(displayMd)}</div>
     `;

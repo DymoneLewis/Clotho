@@ -176,6 +176,24 @@ class SOPEngine(GoalsMixin, DraftsMixin, RescheduleMixin, ReviewsMixin):
             title = str(item.get("title") or item.get("name") or item.get("task") or item.get("content") or "").strip()
             if not title:
                 continue
+            # Strip noisy "[目标标签: 标题]" or "【标签：标题】" prefixes into clean title + goal_tag
+            m_tag = re.match(r"^(?:\[|【)\s*([^\]】：:]{1,16})\s*[:：]\s*(.+?)\s*(?:\]|】)?$", title)
+            if m_tag:
+                extracted_tag = m_tag.group(1).strip()
+                clean_title = m_tag.group(2).strip()
+                if clean_title:
+                    title = clean_title
+                    if not item.get("goal_tag"):
+                        item["goal_tag"] = extracted_tag
+            else:
+                m_lead = re.match(r"^(?:\[|【)\s*([^\]】]{1,16})\s*(?:\]|】)\s*[:：\-—]?\s*(.+)$", title)
+                if m_lead:
+                    extracted_tag = m_lead.group(1).strip()
+                    clean_title = m_lead.group(2).strip()
+                    if clean_title:
+                        title = clean_title
+                        if not item.get("goal_tag"):
+                            item["goal_tag"] = extracted_tag
             item["title"] = title
             pr = str(item.get("priority") or "P1").strip().upper()
             item["priority"] = pr if pr in ("P0", "P1", "P2") else "P1"

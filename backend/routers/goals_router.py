@@ -390,6 +390,16 @@ def list_goals(level: Optional[str] = None, period_key: Optional[str] = None, st
             ).fetchall()
         ]
         enriched = _attach_krs(conn, rows)
+        if enriched:
+            agent_goal_ids = {
+                r["adopted_entity_id"]
+                for r in conn.execute(
+                    "SELECT adopted_entity_id FROM agent_sessions WHERE adopted_entity_type = 'goal' AND adopted_entity_id != ''"
+                ).fetchall()
+            }
+            for g in enriched:
+                if g["id"] in agent_goal_ids:
+                    g["source"] = "agent_chat"
     return {"goals": enriched}
 
 

@@ -11,11 +11,14 @@
         : "system";
     const sysDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
     const resolved = mode === "system" ? (sysDark ? "dark" : "light") : mode;
-    const bgEffect = localStorage.getItem("clotho_bg_effect") === "snow" ? "snow" : "stars";
+    const rawBg = localStorage.getItem("clotho_bg_effect");
+    const bgEffect = rawBg === "snow" || rawBg === "off" ? rawBg : "stars";
+    const glassEnabled = localStorage.getItem("clotho_liquid_glass_enabled") !== "0";
 
     const html = document.documentElement;
     html.setAttribute("data-theme", resolved);
     html.setAttribute("data-bg-effect", bgEffect);
+    html.setAttribute("data-liquid-glass", glassEnabled ? "on" : "off");
     html.style.colorScheme = resolved;
     html.style.backgroundColor =
       resolved === "dark" ? (bgEffect === "snow" ? "#151a24" : "#191919") : bgEffect === "snow" ? "#f6faff" : "#ffffff";

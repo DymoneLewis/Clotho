@@ -4,6 +4,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
   const {
     LEVEL_CN,
     CLOSE_ICON_BTN,
+    renderInfoTip,
     showConfirmDialog,
     copyText,
     toast,
@@ -17,6 +18,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     isCurrentUserAdmin,
     applyThemeMode,
     applyLiquidGlassOpacity,
+    applyLiquidGlassEnabled,
     applyBackgroundEffect,
     setInteractionMode,
     renderAvatarInnerHtml,
@@ -32,37 +34,201 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
   // =========================================================================
   // VIEW 5: SYSTEM SETTINGS (系统设置 — 整合模型、主题、个人信息与工作区配置)
   // =========================================================================
-  async function renderActiveSettingsTabContent() {
-    if (state.settingsTab === "trash" || (state.settingsTab === "logs" && !isCurrentUserAdmin())) {
-      state.settingsTab = "models";
+  const SETTINGS_GROUPS = [
+    {
+      id: "system",
+      label: "系统设置",
+      sections: [
+        { id: "models", label: "AI 模型管理" },
+        { id: "appearance", label: "主题与外观" },
+        { id: "notion", label: "生态联动" },
+        { id: "schedule", label: "定时规划与复盘" },
+        { id: "notifications", label: "双端推送提醒" },
+      ],
+    },
+    {
+      id: "user",
+      label: "用户信息",
+      sections: [
+        { id: "profile", label: "个人信息与账号" },
+        { id: "general", label: "作息、时区与同步" },
+      ],
+    },
+    {
+      id: "security_ops",
+      label: "安全与数据",
+      sections: [
+        { id: "security", label: "安全与加密" },
+        { id: "backup_export", label: "备份与导出" },
+        { id: "logs", label: "运行日志", adminOnly: true },
+      ],
+    },
+  ];
+
+  const LEGACY_TAB_TO_GROUP = {
+    system: { group: "system", anchor: null },
+    models: { group: "system", anchor: "models" },
+    appearance: { group: "system", anchor: "appearance" },
+    notion: { group: "system", anchor: "notion" },
+    schedule: { group: "system", anchor: "schedule" },
+    notifications: { group: "system", anchor: "notifications" },
+    user: { group: "user", anchor: null },
+    profile: { group: "user", anchor: "profile" },
+    general: { group: "user", anchor: "general" },
+    security_ops: { group: "security_ops", anchor: null },
+    security: { group: "security_ops", anchor: "security" },
+    backup_export: { group: "security_ops", anchor: "backup_export" },
+    logs: { group: "security_ops", anchor: "logs" },
+  };
+
+  let _settingsTocScrollHandler = null;
+
+  function resolveSettingsGroupAndAnchor(rawTab, isAdmin) {
+    const mapped = LEGACY_TAB_TO_GROUP[rawTab] || { group: "system", anchor: null };
+    if (mapped.anchor === "logs" && !isAdmin) {
+      return { group: "security_ops", anchor: "security" };
     }
-    if (state.settingsTab === "models") renderModelsSettingsTab();
-    else if (state.settingsTab === "appearance") renderAppearanceSettingsTab();
-    else if (state.settingsTab === "profile") await renderProfileSettingsTab();
-    else if (state.settingsTab === "notion") await renderNotionSettingsTab();
-    else if (state.settingsTab === "schedule") renderScheduleSettingsTab();
-    else if (state.settingsTab === "notifications") renderNotificationsSettingsTab();
-    else if (state.settingsTab === "security") await renderSecuritySettingsTab();
-    else if (state.settingsTab === "backup_export") await renderBackupExportSettingsTab();
-    else if (state.settingsTab === "logs") await renderLogsSettingsTab();
-    else renderGeneralSettingsTab();
+    return mapped;
+  }
+
+  function getVisibleSectionsForGroup(groupId, isAdmin) {
+    const grp = SETTINGS_GROUPS.find((g) => g.id === groupId) || SETTINGS_GROUPS[0];
+    return grp.sections.filter((s) => !s.adminOnly || isAdmin);
+  }
+
+  function bindSettingsTocNavigation(sections) {
+    const tocBtns = Array.from(document.querySelectorAll("#settings-toc-list [data-toc-sec]"));
+    if (!tocBtns.length) return;
+
+    const setActiveToc = (secId) => {
+      tocBtns.forEach((b) => {
+        const act = b.dataset.tocSec === secId;
+        b.classList.toggle("active", act);
+        b.setAttribute("aria-current", act ? "true" : "false");
+      });
+    };
+
+    tocBtns.forEach((btn) => {
+      btn.onclick = () => {
+        const secId = btn.dataset.tocSec;
+        const el = document.getElementById(`sec-${secId}`);
+        if (el) {
+          const top = el.getBoundingClientRect().top + window.scrollY - 88;
+          window.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+          setActiveToc(secId);
+        }
+      };
+    });
+
+    if (_settingsTocScrollHandler) {
+      window.removeEventListener("scroll", _settingsTocScrollHandler);
+    }
+    _settingsTocScrollHandler = () => {
+      if (state.view !== "settings") {
+        window.removeEventListener("scroll", _settingsTocScrollHandler);
+        _settingsTocScrollHandler = null;
+        return;
+      }
+      let current = sections[0] ? sections[0].id : "";
+      for (const s of sections) {
+        const el = document.getElementById(`sec-${s.id}`);
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.top <= 140) current = s.id;
+      }
+      if (current) setActiveToc(current);
+    };
+    window.addEventListener("scroll", _settingsTocScrollHandler, { passive: true });
+  }
+
+  async function renderActiveSettingsTabContent(scrollAnchor = null) {
+    const isAdmin = isCurrentUserAdmin();
+    const { group: groupId, anchor } = resolveSettingsGroupAndAnchor(state.settingsTab, isAdmin);
+    state.settingsTab = groupId;
+    const targetAnchor = scrollAnchor || anchor;
+    const sections = getVisibleSectionsForGroup(groupId, isAdmin);
+    const bodyRoot = document.getElementById("settings-body");
+    const tocList = document.getElementById("settings-toc-list");
+    if (!bodyRoot) return;
+
+    bodyRoot.innerHTML = sections
+      .map(
+        (s) => `
+        <section class="settings-section-anchor" id="sec-${s.id}">
+          <div class="settings-section-divider">
+            <h2 class="settings-section-heading">${escapeHtml(s.label)}</h2>
+          </div>
+          <div id="sec-body-${s.id}" class="settings-section-body">
+            <div class="glass-panel"><div class="empty-state" style="padding:20px">加载中…</div></div>
+          </div>
+        </section>`
+      )
+      .join("");
+
+    if (tocList) {
+      tocList.innerHTML = sections
+        .map(
+          (s, idx) => `
+          <button type="button" class="settings-toc-link ${idx === 0 ? "active" : ""}" data-toc-sec="${s.id}" aria-current="${idx === 0 ? "true" : "false"}">
+            ${escapeHtml(s.label)}
+          </button>`
+        )
+        .join("");
+      bindSettingsTocNavigation(sections);
+    }
+
+    const renderers = {
+      models: () => renderModelsSettingsTab(document.getElementById("sec-body-models")),
+      appearance: () => renderAppearanceSettingsTab(document.getElementById("sec-body-appearance")),
+      notion: () => renderNotionSettingsTab(document.getElementById("sec-body-notion")),
+      schedule: () => renderScheduleSettingsTab(document.getElementById("sec-body-schedule")),
+      notifications: () => renderNotificationsSettingsTab(document.getElementById("sec-body-notifications")),
+      profile: () => renderProfileSettingsTab(document.getElementById("sec-body-profile")),
+      general: () => renderGeneralSettingsTab(document.getElementById("sec-body-general")),
+      security: () => renderSecuritySettingsTab(document.getElementById("sec-body-security")),
+      backup_export: () => renderBackupExportSettingsTab(document.getElementById("sec-body-backup_export")),
+      logs: () => renderLogsSettingsTab(document.getElementById("sec-body-logs")),
+    };
+
+    await Promise.all(
+      sections.map(async (s) => {
+        if (renderers[s.id]) {
+          try {
+            await renderers[s.id]();
+          } catch (err) {
+            const slot = document.getElementById(`sec-body-${s.id}`);
+            if (slot) slot.innerHTML = `<div class="card"><div class="empty-state">加载失败：${escapeHtml((err && err.message) || "未知错误")}</div></div>`;
+          }
+        }
+      })
+    );
+
+    if (targetAnchor && sections.some((s) => s.id === targetAnchor)) {
+      requestAnimationFrame(() => {
+        const el = document.getElementById(`sec-${targetAnchor}`);
+        if (el) {
+          const top = el.getBoundingClientRect().top + window.scrollY - 88;
+          window.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+          document.querySelectorAll("#settings-toc-list [data-toc-sec]").forEach((b) => {
+            b.classList.toggle("active", b.dataset.tocSec === targetAnchor);
+          });
+        }
+      });
+    }
   }
 
   async function renderSettingsView(navCtx = null) {
     const seq = navCtx ? navCtx.navSeq : state._navSeq;
-    const prevTabs = document.getElementById("settings-tabs-bar");
-    const prevScrollLeft = prevTabs ? prevTabs.scrollLeft : 0;
     if (!state._globalStatusLoaded) {
       await refreshGlobalStatus({ skipMe: Boolean(state.userProfile), deferJobs: true });
       if (isNavStale({ navSeq: seq }, "settings")) return;
     } else {
-      // Render Settings instantly from loaded state, refresh quietly in background
       refreshGlobalStatus({ skipMe: Boolean(state.userProfile), deferJobs: true }).catch(() => null);
     }
     const isAdmin = isCurrentUserAdmin();
-    if (state.settingsTab === "trash" || (state.settingsTab === "logs" && !isAdmin)) {
-      state.settingsTab = "models";
-    }
+    const { group: activeGroup, anchor: initialAnchor } = resolveSettingsGroupAndAnchor(state.settingsTab, isAdmin);
+    state.settingsTab = activeGroup;
+
     const container = document.getElementById("view-container");
     container.innerHTML = `
       <div class="notion-page-header">
@@ -71,33 +237,29 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
             <div class="notion-page-title-wrap">
               <h1 class="page-title">系统设置</h1>
             </div>
-            <p class="page-sub">统一管理 AI 模型、主题外观、个人信息、生态联动（Notion / Obsidian / 苹果日历）、安全加密与备份导出${isAdmin ? "及运行日志" : ""}</p>
+            <p class="page-sub">系统偏好、个人作息与数据安全统一管理，可通过右侧目录快速直达目标模块</p>
           </div>
         </div>
       </div>
 
       <div class="notion-tabs" id="settings-tabs-bar">
-        <button type="button" class="notion-tab ${state.settingsTab === "models" ? "active" : ""}" data-stab="models">AI 模型管理</button>
-        <button type="button" class="notion-tab ${state.settingsTab === "appearance" ? "active" : ""}" data-stab="appearance">主题与外观</button>
-        <button type="button" class="notion-tab ${state.settingsTab === "profile" ? "active" : ""}" data-stab="profile">个人信息</button>
-        <button type="button" class="notion-tab ${state.settingsTab === "notion" ? "active" : ""}" data-stab="notion">生态联动</button>
-        <button type="button" class="notion-tab ${state.settingsTab === "schedule" ? "active" : ""}" data-stab="schedule">定时规划与复盘</button>
-        <button type="button" class="notion-tab ${state.settingsTab === "notifications" ? "active" : ""}" data-stab="notifications">双端推送提醒</button>
-        <button type="button" class="notion-tab ${state.settingsTab === "security" ? "active" : ""}" data-stab="security">安全与加密</button>
-        <button type="button" class="notion-tab ${state.settingsTab === "backup_export" ? "active" : ""}" data-stab="backup_export">备份与导出</button>
-        ${isAdmin ? `<button type="button" class="notion-tab ${state.settingsTab === "logs" ? "active" : ""}" data-stab="logs">运行日志</button>` : ""}
-        <button type="button" class="notion-tab ${state.settingsTab === "general" ? "active" : ""}" data-stab="general">作息与同步</button>
+        ${SETTINGS_GROUPS.map(
+          (g) => `<button type="button" class="notion-tab ${activeGroup === g.id ? "active" : ""}" data-stab="${g.id}">${escapeHtml(g.label)}</button>`
+        ).join("")}
       </div>
 
-      <div id="settings-body"></div>
+      <div class="settings-with-toc">
+        <div id="settings-body" class="settings-main-col"></div>
+        <aside class="settings-toc-rail" aria-label="设置目录导航">
+          <div class="settings-toc-card">
+            <div class="settings-toc-title">本页目录</div>
+            <nav id="settings-toc-list" class="settings-toc-list"></nav>
+          </div>
+        </aside>
+      </div>
     `;
 
-    const tabsBar = document.getElementById("settings-tabs-bar");
-    if (tabsBar && prevScrollLeft > 0) {
-      tabsBar.scrollLeft = prevScrollLeft;
-    }
-
-    document.querySelectorAll("[data-stab]").forEach((btn) => {
+    document.querySelectorAll("#settings-tabs-bar [data-stab]").forEach((btn) => {
       btn.onclick = async () => {
         const nextTab = btn.dataset.stab;
         if (!nextTab || nextTab === state.settingsTab) return;
@@ -105,14 +267,12 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
         document.querySelectorAll("#settings-tabs-bar [data-stab]").forEach((b) => {
           b.classList.toggle("active", b.dataset.stab === nextTab);
         });
-        if (btn.scrollIntoView) {
-          btn.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
-        }
-        await renderActiveSettingsTabContent();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        await renderActiveSettingsTabContent(null);
       };
     });
 
-    await renderActiveSettingsTabContent();
+    await renderActiveSettingsTabContent(initialAnchor);
   }
 
   async function openTrashDetailModal(entityType, entityId, onMutated) {
@@ -322,7 +482,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       mountEl.innerHTML = `
         <div class="card" style="margin-bottom:16px">
           <div class="card-header">
-            <h2 class="card-title">废弃保留策略（防误删回收站）</h2>
+            <h2 class="card-title">废弃保留策略 ${renderInfoTip("防误删回收站：废弃内容会在保留期内暂存，到期前随时可还原")}</h2>
             <span class="badge badge-draft">当前保留 ${retentionDays} 天</span>
           </div>
           <p class="page-sub" style="margin:0 0 12px">系统中废弃的日程任务、OKR 目标、计划草案、周期复盘与目标标签都会暂存至废弃箱；点击任意条目可查看完整详情，在保留期内随时可一键还原，超过保留期将由后台定时自动彻底清理。</p>
@@ -505,61 +665,68 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     await renderTrashWorkspaceInto(document.getElementById("settings-body"));
   }
 
-  function renderAppearanceSettingsTab() {
-    const body = document.getElementById("settings-body");
+  function renderAppearanceSettingsTab(targetEl = null) {
+    const body = targetEl || document.getElementById("sec-body-appearance") || document.getElementById("settings-body");
+    if (!body) return;
     const appCfg = (state.appSettings && state.appSettings.appearance_config) || {};
     const curMode = state.themeMode || appCfg.theme_mode || "system";
     const curBgEffect = state.bgEffect || appCfg.bg_effect || "stars";
+    const curGlassEnabled = state.liquidGlassEnabled !== undefined ? state.liquidGlassEnabled : appCfg.liquid_glass_enabled !== false;
     const curInteractionMode = state.interactionMode || appCfg.interaction_mode || "traditional";
     const curOpacity = Number.isFinite(state.glassOpacity)
       ? state.glassOpacity
       : Number(appCfg.liquid_glass_opacity ?? 0.58);
     const pct = Math.round(curOpacity * 100);
     const sysDark = _sysDarkMq && _sysDarkMq.matches;
+    const bgLabelMap = { stars: "✦ 星星主题", snow: "下雪主题", off: "已关闭" };
 
     body.innerHTML = `
       <div class="card" style="margin-bottom:18px">
         <div class="card-header">
-          <h2 class="card-title">交互模式切换</h2>
+          <h2 class="card-title" style="display:inline-flex;align-items:center;gap:6px">
+            <span>交互模式切换</span>
+            ${renderInfoTip("可随时在顶部导航或此处自由切换工作方式，两套模式共享同一份目标、计划与日程数据")}
+          </h2>
           <span class="badge badge-approved" id="interaction-mode-badge">${curInteractionMode === "agent" ? "对话模式" : "传统模式"}</span>
         </div>
-        <p class="page-sub" style="margin:0 0 14px">
-          可随时在顶部导航或此处自由切换工作方式，两套模式共享同一份目标、计划与日程数据。
-        </p>
         <div class="bg-effect-grid">
           <button type="button" class="theme-mode-card ${curInteractionMode === "traditional" ? "active" : ""}" data-settings-interaction="traditional">
             <div class="theme-mode-name">传统工作台模式</div>
-            <div class="theme-mode-desc">经典表单与面板视图 · 适合习惯自己动手微调每一条 OKR、草案和日程</div>
+            <div class="theme-mode-desc">经典表单与面板视图 · 适合手动微调每一条 OKR、草案和日程</div>
           </button>
           <button type="button" class="theme-mode-card ${curInteractionMode === "agent" ? "active" : ""}" data-settings-interaction="agent">
-            <div class="theme-mode-name">对话引导模式（Agent）</div>
-            <div class="theme-mode-desc">像跟搭档聊天一样轻松规划 · 做选择题定目标、右下角悬浮球调日程、30 秒看懂复盘</div>
+            <div class="theme-mode-name">对话引导模式</div>
+            <div class="theme-mode-desc">像跟搭档聊天一样轻松规划 · 选择题定目标、悬浮球调日程、30 秒看复盘</div>
           </button>
         </div>
       </div>
 
       <div class="card" style="margin-bottom:18px">
         <div class="card-header">
-          <h2 class="card-title">动态背景主题与交互特效</h2>
-          <span class="badge badge-approved" id="bg-effect-badge">${curBgEffect === "snow" ? "下雪主题" : "✦ 星星主题"}</span>
+          <h2 class="card-title" style="display:inline-flex;align-items:center;gap:6px">
+            <span>动态背景主题</span>
+            ${renderInfoTip("星星与雪花会在模块容器顶部浅浅堆叠一层，满载时自动滑落，打字输入时触发轻颤跃起；也可彻底关闭动态背景以获得最纯净省电体验")}
+          </h2>
+          <span class="badge badge-approved" id="bg-effect-badge">${bgLabelMap[curBgEffect] || "✦ 星星主题"}</span>
         </div>
-        <p class="page-sub" style="margin:0 0 14px">
-          星星与雪花会在模块容器顶部浅浅堆叠一层；堆叠满载时自动滑落（星星带流光拖尾、雪花慢悠悠飘落），在系统中打字输入时会触发轻颤与小幅度跃起。
-        </p>
-        <div class="bg-effect-grid">
+        <div class="bg-effect-grid is-3col">
           <button type="button" class="theme-mode-card ${curBgEffect === "stars" ? "active" : ""}" data-bg-effect="stars">
             <div class="theme-mode-name">✦ 星星主题</div>
-            <div class="theme-mode-desc">浅金星辰随今日完成率点亮 · 满载带拖尾自由滑落</div>
+            <div class="theme-mode-desc">浅金星辰随今日完成率点亮 · 满载带拖尾滑落</div>
           </button>
           <button type="button" class="theme-mode-card ${curBgEffect === "snow" ? "active" : ""}" data-bg-effect="snow">
             <div class="theme-mode-name">下雪主题</div>
             <div class="theme-mode-desc">冬日晶莹飘雪与轻霜檐雪 · 满载慢悠悠飘落</div>
           </button>
+          <button type="button" class="theme-mode-card ${curBgEffect === "off" ? "active" : ""}" data-bg-effect="off">
+            <div class="theme-mode-name">关闭动态背景</div>
+            <div class="theme-mode-desc">纯色极简画布 · 零粒子绘制，专注省电</div>
+          </button>
         </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
-          <div>
-            <div style="font-size:13px;font-weight:600;color:var(--text-strong)">粒子动态效果</div>
-            <div style="font-size:12px;color:var(--text-muted);margin-top:2px">开启后呈现飘落、堆叠与输入轻颤；切换为静态可省电并自动遵循系统「减弱动态效果」设置</div>
+        <div id="bg-motion-row" class="${curBgEffect === "off" ? "hidden" : ""}" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
+          <div style="display:inline-flex;align-items:center;gap:6px">
+            <span style="font-size:13px;font-weight:600;color:var(--text-strong)">粒子动态效果</span>
+            ${renderInfoTip("开启后呈现飘落、堆叠与输入轻颤；切换为静态可省电并遵循系统减弱动态效果设置")}
           </div>
           <div class="apple-segmented" role="group" aria-label="粒子动态效果开关">
             <button type="button" class="apple-seg-btn ${localStorage.getItem("clotho_bg_motion") !== "static" ? "active" : ""}" data-bg-motion="on">动态飘落</button>
@@ -570,56 +737,68 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
 
       <div class="card" style="margin-bottom:18px">
         <div class="card-header">
-          <h2 class="card-title">主题模式</h2>
+          <h2 class="card-title" style="display:inline-flex;align-items:center;gap:6px">
+            <span>主题模式</span>
+            ${renderInfoTip("选择浅色、深色或自动跟随操作系统外观实时切换")}
+          </h2>
           <span class="badge badge-draft">当前系统偏好：${sysDark ? "深色" : "浅色"}</span>
         </div>
-        <p class="page-sub" style="margin:0 0 14px">选择浅色、深色或自动跟随操作系统外观实时切换。</p>
         <div class="theme-mode-grid">
           <button type="button" class="theme-mode-card ${curMode === "light" ? "active" : ""}" data-theme-choice="light">
             <div class="theme-preview-swatch swatch-light">
               <span class="swatch-dot"></span><span class="swatch-bar"></span>
             </div>
             <div class="theme-mode-name">浅色模式</div>
-            <div class="theme-mode-desc">纯净白底 + 灵动粒子</div>
+            <div class="theme-mode-desc">纯净白底</div>
           </button>
           <button type="button" class="theme-mode-card ${curMode === "dark" ? "active" : ""}" data-theme-choice="dark">
             <div class="theme-preview-swatch swatch-dark">
               <span class="swatch-dot"></span><span class="swatch-bar"></span>
             </div>
             <div class="theme-mode-name">深色模式</div>
-            <div class="theme-mode-desc">深邃黑底 + 灵动粒子</div>
+            <div class="theme-mode-desc">深邃黑底</div>
           </button>
           <button type="button" class="theme-mode-card ${curMode === "system" ? "active" : ""}" data-theme-choice="system">
             <div class="theme-preview-swatch swatch-system">
               <span class="swatch-dot"></span><span class="swatch-bar"></span>
             </div>
             <div class="theme-mode-name">跟随系统</div>
-            <div class="theme-mode-desc">随 macOS / iOS 自动切换</div>
+            <div class="theme-mode-desc">随系统自动切换</div>
           </button>
         </div>
       </div>
 
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">Liquid Glass 液态玻璃透明度</h2>
-          <span class="badge badge-approved" id="glass-opacity-badge">${pct}% 不透明度</span>
-        </div>
-        <p class="page-sub" style="margin:0 0 14px">滑动滑块可实时预览全站导航栏、顶部胶囊与内容容器的通透程度（数值越低越通透，越高越偏磨砂实体）。</p>
-
-        <div class="glass-slider-row">
-          <span class="glass-slider-end">极通透 15%</span>
-          <input type="range" id="glass-opacity-range" class="glass-range-input" min="15" max="95" step="1" value="${pct}" />
-          <span class="glass-slider-end">柔和磨砂 95%</span>
-        </div>
-
-        <div class="quick-chips" style="margin-top:12px;margin-bottom:16px">
-          <span style="font-size:12px;color:var(--text-faint);align-self:center;margin-right:4px">推荐预设：</span>
-          <button type="button" class="chip-btn glass-preset-btn ${Math.abs(pct - 35) <= 2 ? "active" : ""}" data-glass-pct="35">通透轻盈 (35%)</button>
-          <button type="button" class="chip-btn glass-preset-btn ${Math.abs(pct - 58) <= 2 ? "active" : ""}" data-glass-pct="58">标准液态玻璃 (58%)</button>
-          <button type="button" class="chip-btn glass-preset-btn ${Math.abs(pct - 78) <= 2 ? "active" : ""}" data-glass-pct="78">高对比磨砂 (78%)</button>
+          <h2 class="card-title" style="display:inline-flex;align-items:center;gap:6px">
+            <span>Liquid Glass 液态玻璃</span>
+            ${renderInfoTip("开启后全站导航栏、顶部胶囊与卡片呈现半透明毛玻璃质感；关闭后切换为清晰实体卡片，更省 GPU 资源")}
+          </h2>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="badge badge-approved ${curGlassEnabled ? "" : "hidden"}" id="glass-opacity-badge">${pct}% 不透明度</span>
+            <div class="apple-segmented" role="group" aria-label="Liquid Glass 模式开关">
+              <button type="button" class="apple-seg-btn ${curGlassEnabled ? "active" : ""}" data-glass-toggle="on">开启</button>
+              <button type="button" class="apple-seg-btn ${!curGlassEnabled ? "active" : ""}" data-glass-toggle="off">关闭</button>
+            </div>
+          </div>
         </div>
 
-        <div class="form-row" style="justify-content:flex-end">
+        <div id="glass-controls-wrap" class="${curGlassEnabled ? "" : "hidden"}">
+          <div class="glass-slider-row">
+            <span class="glass-slider-end">极通透 15%</span>
+            <input type="range" id="glass-opacity-range" class="glass-range-input" min="15" max="95" step="1" value="${pct}" />
+            <span class="glass-slider-end">柔和磨砂 95%</span>
+          </div>
+
+          <div class="quick-chips" style="margin-top:12px;margin-bottom:16px">
+            <span style="font-size:12px;color:var(--text-faint);align-self:center;margin-right:4px">推荐预设：</span>
+            <button type="button" class="chip-btn glass-preset-btn ${Math.abs(pct - 35) <= 2 ? "active" : ""}" data-glass-pct="35">通透轻盈 35%</button>
+            <button type="button" class="chip-btn glass-preset-btn ${Math.abs(pct - 58) <= 2 ? "active" : ""}" data-glass-pct="58">标准玻璃 58%</button>
+            <button type="button" class="chip-btn glass-preset-btn ${Math.abs(pct - 78) <= 2 ? "active" : ""}" data-glass-pct="78">高对比磨砂 78%</button>
+          </div>
+        </div>
+
+        <div class="form-row" style="justify-content:flex-end;margin-top:12px">
           <button type="button" class="btn btn-sm" id="btn-reset-appearance">恢复默认</button>
           <button type="button" class="btn btn-primary btn-sm" id="btn-save-appearance">保存主题与外观设置</button>
         </div>
@@ -628,12 +807,35 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
 
     let draftMode = curMode;
     let draftBgEffect = curBgEffect;
+    let draftGlassEnabled = curGlassEnabled;
     let draftInteractionMode = curInteractionMode;
     let draftOpacity = curOpacity;
     const slider = document.getElementById("glass-opacity-range");
     const badge = document.getElementById("glass-opacity-badge");
     const bgBadge = document.getElementById("bg-effect-badge");
+    const bgMotionRow = document.getElementById("bg-motion-row");
+    const glassWrap = document.getElementById("glass-controls-wrap");
     const interactionBadge = document.getElementById("interaction-mode-badge");
+
+    const buildAppearancePayload = () => ({
+      theme_mode: draftMode,
+      liquid_glass_opacity: draftOpacity,
+      liquid_glass_enabled: draftGlassEnabled,
+      bg_effect: draftBgEffect,
+      interaction_mode: draftInteractionMode,
+    });
+
+    const persistAppearanceQuietly = () => {
+      const payload = buildAppearancePayload();
+      if (!state.appSettings) state.appSettings = {};
+      state.appSettings.appearance_config = Object.assign({}, state.appSettings.appearance_config || {}, payload);
+      if (state.userProfile) {
+        request("/api/settings", {
+          method: "PUT",
+          body: JSON.stringify({ appearance_config: payload }),
+        }).catch(() => null);
+      }
+    };
 
     body.querySelectorAll("[data-settings-interaction]").forEach((btn) => {
       btn.onclick = () => {
@@ -667,31 +869,26 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
 
     body.querySelectorAll("[data-bg-effect]").forEach((btn) => {
       btn.onclick = () => {
-        draftBgEffect = btn.dataset.bgEffect === "snow" ? "snow" : "stars";
+        const raw = btn.dataset.bgEffect;
+        draftBgEffect = raw === "snow" || raw === "off" ? raw : "stars";
         body.querySelectorAll("[data-bg-effect]").forEach((el) => el.classList.toggle("active", el.dataset.bgEffect === draftBgEffect));
-        if (bgBadge) bgBadge.textContent = draftBgEffect === "snow" ? "下雪主题" : "✦ 星星主题";
+        if (bgBadge) bgBadge.textContent = bgLabelMap[draftBgEffect] || "✦ 星星主题";
+        if (bgMotionRow) bgMotionRow.classList.toggle("hidden", draftBgEffect === "off");
         applyBackgroundEffect(draftBgEffect);
-        // Immediately sync local state & persist to backend so reopening Settings never reverts!
-        if (!state.appSettings) state.appSettings = {};
-        state.appSettings.appearance_config = Object.assign({}, state.appSettings.appearance_config || {}, {
-          theme_mode: draftMode,
-          liquid_glass_opacity: draftOpacity,
-          bg_effect: draftBgEffect,
-          interaction_mode: draftInteractionMode,
-        });
-        if (state.userProfile) {
-          request("/api/settings", {
-            method: "PUT",
-            body: JSON.stringify({
-              appearance_config: {
-                theme_mode: draftMode,
-                liquid_glass_opacity: draftOpacity,
-                bg_effect: draftBgEffect,
-                interaction_mode: draftInteractionMode,
-              },
-            }),
-          }).catch(() => null);
-        }
+        persistAppearanceQuietly();
+      };
+    });
+
+    body.querySelectorAll("[data-glass-toggle]").forEach((btn) => {
+      btn.onclick = () => {
+        draftGlassEnabled = btn.dataset.glassToggle !== "off";
+        body.querySelectorAll("[data-glass-toggle]").forEach((el) =>
+          el.classList.toggle("active", (el.dataset.glassToggle !== "off") === draftGlassEnabled)
+        );
+        if (glassWrap) glassWrap.classList.toggle("hidden", !draftGlassEnabled);
+        if (badge) badge.classList.toggle("hidden", !draftGlassEnabled);
+        applyLiquidGlassEnabled(draftGlassEnabled);
+        persistAppearanceQuietly();
       };
     });
 
@@ -700,26 +897,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
         draftMode = btn.dataset.themeChoice;
         body.querySelectorAll("[data-theme-choice]").forEach((el) => el.classList.toggle("active", el.dataset.themeChoice === draftMode));
         applyThemeMode(draftMode, { animate: true });
-        if (!state.appSettings) state.appSettings = {};
-        state.appSettings.appearance_config = Object.assign({}, state.appSettings.appearance_config || {}, {
-          theme_mode: draftMode,
-          liquid_glass_opacity: draftOpacity,
-          bg_effect: draftBgEffect,
-          interaction_mode: draftInteractionMode,
-        });
-        if (state.userProfile) {
-          request("/api/settings", {
-            method: "PUT",
-            body: JSON.stringify({
-              appearance_config: {
-                theme_mode: draftMode,
-                liquid_glass_opacity: draftOpacity,
-                bg_effect: draftBgEffect,
-                interaction_mode: draftInteractionMode,
-              },
-            }),
-          }).catch(() => null);
-        }
+        persistAppearanceQuietly();
       };
     });
 
@@ -745,15 +923,21 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     document.getElementById("btn-reset-appearance").onclick = () => {
       draftMode = "system";
       draftBgEffect = "stars";
+      draftGlassEnabled = true;
       draftOpacity = 0.58;
       slider.value = "58";
       badge.textContent = "58% 不透明度";
+      badge.classList.remove("hidden");
+      if (glassWrap) glassWrap.classList.remove("hidden");
+      if (bgMotionRow) bgMotionRow.classList.remove("hidden");
       if (bgBadge) bgBadge.textContent = "✦ 星星主题";
       syncPresetBtns(58);
       body.querySelectorAll("[data-theme-choice]").forEach((el) => el.classList.toggle("active", el.dataset.themeChoice === "system"));
       body.querySelectorAll("[data-bg-effect]").forEach((el) => el.classList.toggle("active", el.dataset.bgEffect === "stars"));
+      body.querySelectorAll("[data-glass-toggle]").forEach((el) => el.classList.toggle("active", el.dataset.glassToggle === "on"));
       applyThemeMode("system", { animate: true });
       applyBackgroundEffect("stars");
+      applyLiquidGlassEnabled(true);
       applyLiquidGlassOpacity(0.58);
     };
 
@@ -761,14 +945,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       try {
         await request("/api/settings", {
           method: "PUT",
-          body: JSON.stringify({
-            appearance_config: {
-              theme_mode: draftMode,
-              liquid_glass_opacity: draftOpacity,
-              bg_effect: draftBgEffect,
-              interaction_mode: draftInteractionMode,
-            },
-          }),
+          body: JSON.stringify({ appearance_config: buildAppearancePayload() }),
         });
         toast("主题背景、明暗模式与液态玻璃设置已保存", "success");
         await refreshGlobalStatus({ skipMe: true, deferJobs: true });
@@ -778,7 +955,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     };
   }
 
-  async function renderProfileSettingsTab() {
+  async function renderProfileSettingsTab(targetEl = null) {
     const meRes = await request("/api/auth/me").catch(() => null);
     const p = (meRes && meRes.profile) || state.userProfile || {
       username: "owner",
@@ -796,7 +973,8 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     const emojis = ["✦", "🚀", "🎯", "⚡", "🦊", "🐱", "🌿", "💎"];
     const hasImg = (p.avatar_url || "").startsWith("data:image/") || /^https?:\/\//i.test(p.avatar_url || "");
 
-    const body = document.getElementById("settings-body");
+    const body = targetEl || document.getElementById("sec-body-profile") || document.getElementById("settings-body");
+    if (!body) return;
     body.innerHTML = `
       <div class="grid-2 dash-mid-grid" style="margin-bottom:18px">
         <div class="card">
@@ -1063,8 +1241,9 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     `;
   }
 
-  function renderModelsSettingsTab() {
-    const body = document.getElementById("settings-body");
+  function renderModelsSettingsTab(targetEl = null) {
+    const body = targetEl || document.getElementById("sec-body-models") || document.getElementById("settings-body");
+    if (!body) return;
     const opts = [`<option value="">跟随默认主力模型</option>`]
       .concat(state.providers.map((p) => `<option value="${p.id}">${escapeHtml(p.name)} (${escapeHtml(p.model_name)})</option>`))
       .join("");
@@ -1072,7 +1251,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     body.innerHTML = `
       <div class="section-block">
         <div class="section-header">
-          <h2 class="section-title">已配置 AI 模型（支持随时热替换）</h2>
+          <h2 class="section-title">已配置 AI 模型 ${renderInfoTip("支持随时添加、切换或热替换主力模型")}</h2>
           <button class="btn btn-primary btn-sm" id="btn-add-provider">+ 添加模型</button>
         </div>
         ${
@@ -1109,7 +1288,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       </div>
 
       <div class="card">
-        <div class="card-header"><h2 class="card-title">分场景模型路由（可选）</h2></div>
+        <div class="card-header"><h2 class="card-title">分场景模型路由 ${renderInfoTip("可选：可按需为规划复盘和突发重排分别指定不同模型")}</h2></div>
         <p class="page-sub" style="margin:0 0 14px">可为「年/月/周规划与复盘」指定强推理模型，为「突发动态重排」指定低延迟快速模型。</p>
         <div class="grid-3">
           <div class="form-group">
@@ -1329,9 +1508,10 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     };
   }
 
-  async function renderNotionSettingsTab() {
+  async function renderNotionSettingsTab(targetEl = null) {
     const nc = state.notionConfig || {};
-    const body = document.getElementById("settings-body");
+    const body = targetEl || document.getElementById("sec-body-notion") || document.getElementById("settings-body");
+    if (!body) return;
     body.innerHTML = `
       <div class="card">
         <div class="card-header">
@@ -1463,7 +1643,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     };
 
     // Append Obsidian & Apple Calendar modular integration cards below Notion
-    const intHost = document.getElementById("settings-body");
+    const intHost = body;
     if (!intHost) return;
     let intRes = null;
     try {
@@ -1471,7 +1651,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     } catch {
       intRes = { obsidian: {}, apple_calendar: {} };
     }
-    if (state.view !== "settings" || state.settingsTab !== "notion") return;
+    if (state.view !== "settings" || !document.body.contains(intHost)) return;
 
     const obs = (intRes && intRes.obsidian) || {};
     const ac = (intRes && intRes.apple_calendar) || {};
@@ -1525,7 +1705,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
 
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">苹果日历（Apple Calendar）联动</h2>
+          <h2 class="card-title">苹果日历联动 ${renderInfoTip("支持 Apple Calendar（iCloud / macOS / iOS 日历）实时订阅与留痕")}</h2>
           <span class="badge ${ac.enabled ? "badge-done" : "badge-draft"}">${ac.enabled ? "已启用" : "未启用"}</span>
         </div>
         <p class="page-sub" style="margin:0 0 12px">
@@ -1693,8 +1873,8 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     };
   }
 
-  async function renderSecuritySettingsTab() {
-    const body = document.getElementById("settings-body");
+  async function renderSecuritySettingsTab(targetEl = null) {
+    const body = targetEl || document.getElementById("sec-body-security") || document.getElementById("settings-body");
     if (!body) return;
     body.innerHTML = `<div class="card"><div class="empty-state">加载安全与加密配置…</div></div>`;
     let data;
@@ -1704,7 +1884,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       body.innerHTML = `<div class="notion-callout yellow"><div class="callout-content">${escapeHtml(err.message)}</div></div>`;
       return;
     }
-    if (state.view !== "settings" || state.settingsTab !== "security") return;
+    if (state.view !== "settings" || !document.body.contains(body)) return;
 
     const sec = data.security || {};
     const guard = data.guard || {};
@@ -1714,7 +1894,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     body.innerHTML = `
       <div class="card" style="margin-bottom:16px">
         <div class="card-header">
-          <h2 class="card-title">自定义密文加密传输与加密存储（AES-256-GCM）</h2>
+          <h2 class="card-title">自定义密文加密 ${renderInfoTip("基于 AES-256-GCM 进行应用层密文传输与本地数据库静态加密存储")}</h2>
           <span class="badge ${sec.has_custom_key ? "badge-done" : "badge-draft"}">${sec.has_custom_key ? `密钥指纹 ${escapeHtml(sec.key_fingerprint)}` : "未设置自定义密文"}</span>
         </div>
         <p class="page-sub" style="margin:0 0 12px">
@@ -1822,8 +2002,8 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     };
   }
 
-  async function renderBackupExportSettingsTab() {
-    const body = document.getElementById("settings-body");
+  async function renderBackupExportSettingsTab(targetEl = null) {
+    const body = targetEl || document.getElementById("sec-body-backup_export") || document.getElementById("settings-body");
     if (!body) return;
     body.innerHTML = `<div class="card"><div class="empty-state">加载备份与导出配置…</div></div>`;
     let data;
@@ -1833,7 +2013,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       body.innerHTML = `<div class="notion-callout yellow"><div class="callout-content">${escapeHtml(err.message)}</div></div>`;
       return;
     }
-    if (state.view !== "settings" || state.settingsTab !== "backup_export") return;
+    if (state.view !== "settings" || !document.body.contains(body)) return;
 
     const cfg = data.config || {};
     const backups = data.backups || [];
@@ -1843,7 +2023,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     body.innerHTML = `
       <div class="card" style="margin-bottom:16px">
         <div class="card-header">
-          <h2 class="card-title">数据导出下载（可直接导入 Notion 与 Obsidian）</h2>
+          <h2 class="card-title">数据导出下载 ${renderInfoTip("一键打包导出，可直接导入 Notion 与 Obsidian")}</h2>
         </div>
         <p class="page-sub" style="margin:0 0 12px">
           一键打包当前账号全部数据：<strong>Notion 格式</strong>包含带 UTF-8 BOM 的 <code>Tasks.csv</code> / <code>Goals_OKR.csv</code> 及 Markdown 页面；<strong>Obsidian 格式</strong>包含 YAML Frontmatter、<code>[[双向链接]]</code>、每日笔记与 MOC 索引页。
@@ -2030,13 +2210,13 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     });
   }
 
-  async function renderLogsSettingsTab() {
-    const body = document.getElementById("settings-body");
+  async function renderLogsSettingsTab(targetEl = null) {
+    const body = targetEl || document.getElementById("sec-body-logs") || document.getElementById("settings-body");
     if (!body) return;
     body.innerHTML = `
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">系统运行日志（自动脱敏 · 便于故障排查）</h2>
+          <h2 class="card-title">系统运行日志 ${renderInfoTip("已自动脱敏密钥与敏感字段，便于定位接口与同步异常")}</h2>
           <span class="badge badge-draft" id="logs-count-badge">加载中…</span>
         </div>
         <div class="form-row" style="margin-bottom:12px">
@@ -2107,7 +2287,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     await loadLogs();
   }
 
-  function renderScheduleSettingsTab() {
+  function renderScheduleSettingsTab(targetEl = null) {
     const rules = state.appSettings.schedule_rules || {};
     const daily = rules.daily || { enabled: true, hour: 21, minute: 30 };
     const weekly = rules.weekly || { enabled: true, day_of_week: "sun", hour: 20, minute: 0 };
@@ -2122,7 +2302,8 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     const dowLabels = { sun: "每周日", sat: "每周六", fri: "每周五", mon: "每周一" };
     const fmtHM = window.NotionPickers.formatHM;
 
-    const body = document.getElementById("settings-body");
+    const body = targetEl || document.getElementById("sec-body-schedule") || document.getElementById("settings-body");
+    if (!body) return;
     body.innerHTML = `
       <div class="field-label" style="margin-bottom:8px">自动生成计划草案定时规则</div>
       <div class="grid-2" style="margin-bottom:22px">
@@ -2450,17 +2631,18 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     }
   }
 
-  function renderNotificationsSettingsTab() {
+  function renderNotificationsSettingsTab(targetEl = null) {
     const ncfg = state.appSettings.notification_config || {};
     const defRem = ncfg.default_remind_before_minutes === null ? "none" : String(ncfg.default_remind_before_minutes ?? 15);
     const lanPrefer = ncfg.lan_prefer_in_app !== false;
     const webPushEnabled = ncfg.web_push_enabled !== false;
     const barkEnabled = Boolean(ncfg.bark_enabled);
-    const body = document.getElementById("settings-body");
+    const body = targetEl || document.getElementById("sec-body-notifications") || document.getElementById("settings-body");
+    if (!body) return;
     body.innerHTML = `
       <div class="card" style="margin-bottom:16px">
         <div class="card-header">
-          <h2 class="card-title">本机系统级推送（PWA Web Push · 不开 App 也能锁屏提醒）</h2>
+          <h2 class="card-title">本机系统级推送 ${renderInfoTip("基于 PWA Web Push，无需打开 App 也能收到锁屏提醒")}</h2>
           <span class="badge badge-draft" id="webpush-status-badge">检测中…</span>
         </div>
         <p class="page-sub" style="margin:0 0 12px">
@@ -2749,28 +2931,54 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     };
   }
 
-  function renderGeneralSettingsTab() {
+  function renderGeneralSettingsTab(targetEl = null) {
     const s = state.appSettings || {};
     const syncCfg = s.sync_config || state.syncConfig || { auto_sync_enabled: true, interval_minutes: 3 };
     const autoSyncOn = syncCfg.auto_sync_enabled !== false;
     const syncMins = Math.max(1, Math.min(120, Number(syncCfg.interval_minutes) || 3));
-    const body = document.getElementById("settings-body");
+    const body = targetEl || document.getElementById("sec-body-general") || document.getElementById("settings-body");
+    if (!body) return;
+
+    const curTz = (s.timezone || "Asia/Shanghai").trim();
+    const tzCatalog = [
+      { val: "Asia/Shanghai", label: "Asia/Shanghai (UTC+8 中国标准时间)" },
+      { val: "Asia/Hong_Kong", label: "Asia/Hong_Kong (UTC+8 香港时间)" },
+      { val: "Asia/Taipei", label: "Asia/Taipei (UTC+8 台北时间)" },
+      { val: "Asia/Singapore", label: "Asia/Singapore (UTC+8 新加坡时间)" },
+      { val: "Asia/Tokyo", label: "Asia/Tokyo (UTC+9 东京时间)" },
+      { val: "Asia/Seoul", label: "Asia/Seoul (UTC+9 首尔时间)" },
+      { val: "Australia/Sydney", label: "Australia/Sydney (UTC+10/+11 悉尼)" },
+      { val: "Europe/London", label: "Europe/London (UTC+0/+1 伦敦)" },
+      { val: "Europe/Berlin", label: "Europe/Berlin (UTC+1/+2 柏林)" },
+      { val: "America/New_York", label: "America/New_York (UTC-5/-4 纽约)" },
+      { val: "America/Chicago", label: "America/Chicago (UTC-6/-5 芝加哥)" },
+      { val: "America/Los_Angeles", label: "America/Los_Angeles (UTC-8/-7 洛杉矶)" },
+      { val: "UTC", label: "UTC (协调世界时)" },
+    ];
+    if (curTz && !tzCatalog.some((t) => t.val === curTz)) {
+      tzCatalog.unshift({ val: curTz, label: `${curTz} (当前自定义)` });
+    }
+
     body.innerHTML = `
       <div class="card" style="margin-bottom:16px">
         <div class="card-header">
-          <h2 class="card-title">数据自动拉取与手动同步</h2>
+          <h2 class="card-title" style="display:inline-flex;align-items:center;gap:6px">
+            <span>数据自动拉取与手动同步</span>
+            ${renderInfoTip("多端（Mac 桌面端 / 网页端 / iPhone）同时使用时，按设定间隔静默拉取最新数据，编辑输入或弹窗打开时自动跳过不打扰")}
+          </h2>
           <span class="badge ${autoSyncOn ? "badge-done" : "badge-draft"}">${autoSyncOn ? `每 ${syncMins} 分钟自动拉取` : "已关闭自动拉取"}</span>
         </div>
-        <p class="page-sub" style="margin:0 0 12px">
-          多端（Mac 桌面端 / 网页端 / iPhone）同时使用时，系统按设定间隔静默拉取云端最新数据（正在编辑输入或打开弹窗时自动跳过不打扰）；也可随时点击顶部刷新图标或下方按钮立即同步。${state.lastDataSyncAt ? `上次同步：<code>${escapeHtml(state.lastDataSyncAt)}</code>` : ""}
-        </p>
+        ${state.lastDataSyncAt ? `<div style="font-size:12px;color:var(--text-faint);margin-bottom:10px">上次同步：<code>${escapeHtml(state.lastDataSyncAt)}</code></div>` : ""}
         <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-strong);cursor:pointer;margin-bottom:12px">
           <input type="checkbox" id="gen-auto-sync-en" ${autoSyncOn ? "checked" : ""} />
           <span>启用定时自动拉取最新云端数据</span>
         </label>
         <div class="form-row" style="align-items:center;margin-bottom:12px">
           <div class="form-group" style="max-width:170px;margin-bottom:0">
-            <label class="field-label">拉取时间间隔（分钟，1–120）</label>
+            <label class="field-label" style="display:inline-flex;align-items:center;gap:5px">
+              <span>拉取时间间隔</span>
+              ${renderInfoTip("单位为分钟，可填 1–120")}
+            </label>
             <input id="gen-sync-mins" type="number" min="1" max="120" class="input" value="${syncMins}" />
           </div>
           <div class="quick-chips" style="margin:18px 0 0">
@@ -2786,10 +2994,14 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       </div>
 
       <div class="card">
+        <div class="form-group">
+          <label class="field-label" for="gen-tz">时区</label>
+          <select id="gen-tz" class="select">
+            ${tzCatalog.map((t) => `<option value="${escapeHtml(t.val)}" ${t.val === curTz ? "selected" : ""}>${escapeHtml(t.label)}</option>`).join("")}
+          </select>
+        </div>
         <div class="grid-2">
-          <div class="form-group"><label class="field-label">时区</label><input id="gen-tz" class="input" value="${escapeHtml(s.timezone || "Asia/Shanghai")}" /></div>
           <div class="form-group"><label class="field-label">每日开工时间</label><div id="gen-ws-slot"></div></div>
-          <div class="form-group"><label class="field-label">每日收工时间</label><div id="gen-we-slot"></div></div>
           <div class="form-group"><label class="field-label">午休时段</label>
             <div class="form-row" style="flex-wrap:nowrap">
               <div id="gen-ls-slot" style="flex:1"></div>
@@ -2797,6 +3009,9 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
               <div id="gen-le-slot" style="flex:1"></div>
             </div>
           </div>
+        </div>
+        <div class="grid-2">
+          <div class="form-group"><label class="field-label">每日收工时间</label><div id="gen-we-slot"></div></div>
           <div class="form-group"><label class="field-label">晚休时段</label>
             <div class="form-row" style="flex-wrap:nowrap">
               <div id="gen-ebs-slot" style="flex:1"></div>
@@ -2807,7 +3022,10 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
         </div>
         <div class="form-group">
           <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px">
-            <label class="field-label" style="margin-bottom:0">SOP 助理人设与规划风格（System Prompt）</label>
+            <label class="field-label" style="margin-bottom:0;display:inline-flex;align-items:center;gap:5px">
+              <span>SOP 助理人设与规划风格</span>
+              ${renderInfoTip("作为系统提示词（System Prompt），决定 AI 拟定目标、三档计划、动态重排与周期复盘的表达风格与纪律")}
+            </label>
             <button type="button" class="btn btn-ghost btn-sm" id="btn-reset-persona">恢复最新推荐 SOP 人设</button>
           </div>
           <textarea id="gen-persona" class="textarea" style="min-height:190px">${escapeHtml(s.sop_persona || state.defaultSopPersona || "")}</textarea>
@@ -2881,7 +3099,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     };
     document.getElementById("btn-manual-sync-now").onclick = async () => {
       await syncLatestDataNow({ manual: true });
-      if (state.view === "settings" && state.settingsTab === "general") renderGeneralSettingsTab();
+      if (state.view === "settings" && document.getElementById("sec-body-general")) renderGeneralSettingsTab();
     };
 
     document.getElementById("btn-save-general").onclick = async () => {

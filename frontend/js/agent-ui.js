@@ -9,6 +9,8 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     getTimeGreeting,
     defaultPeriodForAgentLevel,
     renderThreeModeTabsHtml,
+    splitDraftTitleAndSubtitle,
+    splitTaskTagAndTitle,
   } = window.ClothoUI;
   const { state, isNavStale, switchView, renderDraftsView, renderGoalsView } = ctx;
 
@@ -191,12 +193,15 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     const canAdopt = isLatestDraft && session && session.status === "active";
     const modeLabel = activeVariant.label || (PACING_MODE_META[resolvedMode] || {}).label || "普通模式";
 
+    const { title: mainTitle, subtitle: subTitle } = splitDraftTitleAndSubtitle(draft.title || "计划草案", draft.subtitle || "");
+
     return `
       <div class="agent-draft-card agent-plan-draft-card" data-plan-tab-key="${escapeHtml(tabKey)}">
         <div class="agent-draft-head">
           <div>
             <div class="agent-draft-kicker">${escapeHtml(LEVEL_CN[draft.level || session.level] || "周期")}计划草案 · ${escapeHtml(draft.period_key || session.period_key || "")}</div>
-            <h3 class="agent-draft-title">${escapeHtml(draft.title || "计划草案")}</h3>
+            <h3 class="agent-draft-title">${escapeHtml(mainTitle)}</h3>
+            ${subTitle ? `<div class="agent-draft-subtitle">${escapeHtml(subTitle)}</div>` : ""}
           </div>
           <span class="badge ${session && session.status === "archived" ? "badge-approved" : "badge-draft"}">
             ${session && session.status === "archived" ? "已采纳落盘" : "三档方案可切换"}
@@ -223,11 +228,13 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                 .slice(0, 14)
                 .map((t) => {
                   const timeSlot = t.start_time && t.end_time ? `${t.start_time}-${t.end_time}` : `${t.duration_minutes || 60}m`;
+                  const parsedT = splitTaskTagAndTitle(t.title || "", t.goal_tag || "");
                   return `
                     <div class="agent-plan-task-row">
                       <span class="badge badge-${String(t.priority || "P1").toLowerCase()}">${escapeHtml(t.priority || "P1")}</span>
                       <span class="agent-plan-task-date">${escapeHtml(t.scheduled_date || "")} ${escapeHtml(timeSlot)}</span>
-                      <span class="agent-plan-task-title">${escapeHtml(t.title || "")}</span>
+                      <span class="agent-plan-task-title">${escapeHtml(parsedT.title)}</span>
+                      ${parsedT.tag ? `<span class="task-goal-tag-pill">${escapeHtml(parsedT.tag)}</span>` : ""}
                     </div>
                   `;
                 })
