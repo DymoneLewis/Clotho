@@ -196,7 +196,7 @@ class DraftsMixin:
     }}
   ]"""
             granularity_rules = f"""1. **先承接上级周计划与本周已度过日期的进展**：重点阅读 `parent_plan`（本周计划）与 `elapsed_progress`（本周已度过日期已完成/未完成任务及 `progress_note`），避免重复安排已完成事项，优先补齐本周进度滞后或未闭环的高优项。
-2. **精确到日时间块**：确保所有 `start_time` / `end_time` 精确、不重叠，并尊重作息与午休（{context['work_start']}~{context['work_end']}，午休 {context['lunch_start']}~{context['lunch_end']}）。
+2. **精确到日时间块**：确保所有 `start_time` / `end_time` 精确、不重叠，并尊重作息、午休与晚休（{context['work_start']}~{context['work_end']}，午休 {context['lunch_start']}~{context['lunch_end']}，晚休 {context['evening_break_start']}~{context['evening_break_end']}）。
 3. **紧扣 OKR 缺口与用户点选优先级**：优先推进用户点选的高优关键词与当周/当月高权重 KR。
 4. **同日 DDL 严禁重复排重（保留 DDL 进展要求）**：仔细检查 `same_day_ddl_tasks` 和 `existing_target_tasks`！若当天已有某事务的 DDL 或高度相似的日程，**绝对不要为同一件事生成两条相似日程**——应只输出一条正常带起止时间块的日程，通过 `merge_ddl_task_id` 关联原 DDL，并在 `description` 中完整保留原 DDL 要求的交付标准与既有进展。
 5. **参考近 1 周动态重排数据自校准排期**：重点分析 `recent_7d_reschedule_dataset`，自适应控制缓冲。"""

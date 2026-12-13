@@ -188,6 +188,8 @@ def validate_and_fix_schedule(
     window_end: str,
     lunch_start: str = "12:00",
     lunch_end: str = "13:30",
+    evening_break_start: str = "",
+    evening_break_end: str = "",
     target_date: str = "",
     pinned_tasks: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[str]]:
@@ -202,6 +204,8 @@ def validate_and_fix_schedule(
     end_min = parse_hhmm(window_end) or 22 * 60
     lunch_s = parse_hhmm(lunch_start)
     lunch_e = parse_hhmm(lunch_end)
+    eb_s = parse_hhmm(evening_break_start) if evening_break_start else None
+    eb_e = parse_hhmm(evening_break_end) if evening_break_end else None
 
     occupied: List[Tuple[int, int]] = []
     final_items: List[Dict[str, Any]] = []
@@ -231,10 +235,12 @@ def validate_and_fix_schedule(
             item["scheduled_date"] = target_date
         final_items.append(item)
 
-    # Reserve lunch break only if no locked event covers it and window spans across it
+    # Reserve lunch & evening break only if window spans across them
     blocked = list(occupied)
     if lunch_s is not None and lunch_e is not None and lunch_e > lunch_s and start_min < lunch_s < end_min:
         blocked.append((lunch_s, lunch_e))
+    if eb_s is not None and eb_e is not None and eb_e > eb_s and start_min < eb_s < end_min:
+        blocked.append((eb_s, eb_e))
     blocked.sort()
 
     def is_free(s: int, e: int, intervals: List[Tuple[int, int]]) -> bool:
@@ -287,7 +293,7 @@ def validate_and_fix_schedule(
             if chosen_slot is None and task.get("priority") == "P0":
                 chosen_slot = find_earliest_slot(duration, start_min, occupied)
                 if chosen_slot:
-                    warnings.append(f"为保障 P0 任务「{task['title']}」，已压缩午休缓冲时段。")
+                    warnings.append(f"为保障 P0 任务「{task['title']}」，已压缩午休/晚休缓冲时段。")
 
         if chosen_slot is None:
             deferred_copy = dict(task)

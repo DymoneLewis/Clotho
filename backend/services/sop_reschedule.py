@@ -41,6 +41,8 @@ class RescheduleMixin:
         win_end = work_end_time or self.db.get_setting("work_end", "22:00")
         lunch_start = self.db.get_setting("lunch_start", "12:00")
         lunch_end = self.db.get_setting("lunch_end", "13:30")
+        evening_break_start = self.db.get_setting("evening_break_start", "18:00")
+        evening_break_end = self.db.get_setting("evening_break_end", "19:30")
 
         with self.db.session() as conn:
             day_tasks = [
@@ -81,7 +83,7 @@ class RescheduleMixin:
 当前日期暂无可重排的待办或进行中日程，请根据用户输入的安排描述（`situation`），结合其活跃目标（`active_goals`）与已锁定事件（`locked_events`），直接规划一份可执行、时间块不重叠的今日日程清单：
 1. 必须优先落实用户在 `situation` 中明确提到的所有事项、时间节点与约束；若用户描述较宽泛，可结合 `active_goals` 合理拆解 3–6 项具体可执行的时间块任务。
 2. 所有新建任务写入 `new_tasks`（`kind: "planned"`，明确标注 `priority` 为 `P0`/`P1`/`P2`、具体 `start_time`/`end_time`、`duration_minutes` 与简洁可执行的 `description`）。
-3. 严禁与 `locked_events` 时间重叠；尽量尊重午休 `{lunch_start}~{lunch_end}`，把高价值 P0 任务排在精力最佳时段。
+3. 严禁与 `locked_events` 时间重叠；尽量尊重午休 `{lunch_start}~{lunch_end}` 与晚休 `{evening_break_start}~{evening_break_end}`，把高价值 P0 任务排在精力最佳时段。
 4. 仅当用户明确说明某事项有固定不可移动时间（如会议/外出/预约）时才将 `is_locked` 设为 `true`，普通任务设 `false`。
 
 请严格输出一个合法 JSON 对象：
@@ -112,6 +114,7 @@ class RescheduleMixin:
                     "current_reference_time": win_start,
                     "available_window": {"start": win_start, "end": win_end},
                     "lunch_break": {"start": lunch_start, "end": lunch_end},
+                    "evening_break": {"start": evening_break_start, "end": evening_break_end},
                     "locked_events": locked_tasks,
                     "completed_or_interrupted_tasks": [
                         {"id": t["id"], "title": t["title"], "status": t["status"], "start_time": t["start_time"], "end_time": t["end_time"]}
@@ -144,7 +147,7 @@ class RescheduleMixin:
      d) 仅顺延或微调因此发生时间冲突的后续未来任务。
 5. **通用约束**：
    - 绝对不能移动 `locked_events`（已锁定事件）。
-   - 优先保障 P0 任务在可用时间窗 `[{win_start}, {win_end}]` 内完成；尽量尊重午休 `{lunch_start}~{lunch_end}`；时间不够时果断将低优任务放入 `deferred_tasks`。
+   - 优先保障 P0 任务在可用时间窗 `[{win_start}, {win_end}]` 内完成；尽量尊重午休 `{lunch_start}~{lunch_end}` 与晚休 `{evening_break_start}~{evening_break_end}`；时间不够时果断将低优任务放入 `deferred_tasks`。
 
 请严格输出一个合法 JSON 对象：
 {{
@@ -203,6 +206,7 @@ class RescheduleMixin:
                     "current_reference_time": win_start,
                     "available_window": {"start": win_start, "end": win_end},
                     "lunch_break": {"start": lunch_start, "end": lunch_end},
+                    "evening_break": {"start": evening_break_start, "end": evening_break_end},
                     "in_progress_tasks": in_progress_tasks,
                     "locked_events": locked_tasks,
                     "upcoming_tasks": movable_tasks,
@@ -381,6 +385,8 @@ class RescheduleMixin:
             window_end=win_end,
             lunch_start=lunch_start,
             lunch_end=lunch_end,
+            evening_break_start=evening_break_start,
+            evening_break_end=evening_break_end,
             target_date=day_str,
             pinned_tasks=pinned_in_progress,
         )

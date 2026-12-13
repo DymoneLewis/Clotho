@@ -3713,3 +3713,39 @@ def test_agent_chat_retry_last_message_without_duplicating_user(client: TestClie
     assert len(msgs_after_retry) == 2
     assert [m["role"] for m in msgs_after_retry] == ["user", "assistant"]
     assert msgs_after_retry[1]["payload"]["questions"][0]["id"] == "q1"
+
+
+def test_evening_break_setting_and_schedule_protection(client: TestClient):
+    # Verify default evening_break_start / evening_break_end exist and can be updated
+    get_res = client.get("/api/settings")
+    assert get_res.status_code == 200
+    assert get_res.json()["settings"]["evening_break_start"] == "18:00"
+    assert get_res.json()["settings"]["evening_break_end"] == "19:30"
+
+    put_res = client.put(
+        "/api/settings",
+        json={"evening_break_start": "18:30", "evening_break_end": "20:00"},
+    )
+    assert put_res.status_code == 200
+    after = client.get("/api/settings").json()["settings"]
+    assert after["evening_break_start"] == "18:30"
+    assert after["evening_break_end"] == "20:00"
+
+    # Verify validate_and_fix_schedule avoids evening break window when placing movable task
+    kept, overflow, _ = validate_and_fix_schedule(
+        kept_tasks=[
+            {"id": "e1", "title": "晚间复盘总结", "priority": "P1", "start_time": "18:30", "end_time": "19:30", "duration_minutes": 60}
+        ],
+        locked_tasks=[],
+        window_start="17:30",
+        window_end="21:30",
+        lunch_start="12:00",
+        lunch_end="13:30",
+        evening_break_start="18:30",
+        evening_break_end="20:00",
+        target_date="2026-12-13",
+    )
+    assert len(kept) == 1
+    assert not overflow
+    # Must not overlap [18:30, 20:00)
+    assert kept[0]["start_time"] == "20:00" and kept[0]["end_time"] == "21:00"

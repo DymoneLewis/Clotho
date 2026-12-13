@@ -2432,9 +2432,13 @@
                   : "今天还没排任务呢，点右下角小圆球，挑几个标签就能帮你排好"
               }</div>
             </div>
-            <div class="agent-now-focus-actions">
-              <button type="button" class="btn btn-primary btn-sm" id="agent-focus-open-orb">${state.tasks.length ? "排一下明天" : "叫出日程助手"}</button>
-            </div>
+            ${
+              state.tasks.length
+                ? `<div class="agent-now-focus-actions">
+                     <button type="button" class="btn btn-primary btn-sm" id="agent-focus-open-orb">排一下明天</button>
+                   </div>`
+                : ""
+            }
           </div>`
       : "";
 
@@ -2518,8 +2522,8 @@
                 <strong style="font-size:13.5px;color:var(--text-strong)">日程助手</strong>
                 <span class="badge badge-draft">新建 / 重排</span>
               </div>
-              <button type="button" class="modal-close-icon-btn" id="agent-sched-popover-close" aria-label="收起日程助手" title="收起">
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+              <button type="button" class="modal-close-btn agent-sched-close-btn" id="agent-sched-popover-close" aria-label="收起日程助手" title="收起">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
               </button>
             </div>
             <div class="agent-sched-popover-body">
@@ -3114,6 +3118,8 @@
     const nowLabel = `${String(nowDt.getHours()).padStart(2, "0")}:${String(nowDt.getMinutes()).padStart(2, "0")}`;
     const lunchStartM = toMins((state.appSettings && state.appSettings.lunch_start) || "12:00") ?? 720;
     const lunchEndM = toMins((state.appSettings && state.appSettings.lunch_end) || "13:30") ?? 810;
+    const eveStartM = toMins((state.appSettings && state.appSettings.evening_break_start) || "18:00") ?? 1080;
+    const eveEndM = toMins((state.appSettings && state.appSettings.evening_break_end) || "19:30") ?? 1170;
 
     const nowFloatingHtml = isToday
       ? `
@@ -3155,6 +3161,7 @@
         const gap = sMin - prevE;
         if (gap >= 30) {
           const isLunch = prevE <= lunchEndM && sMin >= lunchStartM && Math.min(sMin, lunchEndM) - Math.max(prevE, lunchStartM) >= 30;
+          const isEveningBreak = !isLunch && prevE <= eveEndM && sMin >= eveStartM && Math.min(sMin, eveEndM) - Math.max(prevE, eveStartM) >= 30;
           const prevEndStr = prev.end_time || window.NotionPickers.addMinutesHM(prev.start_time, Math.max(5, Number(prev.duration_minutes || 45)));
           const durText = gap >= 60 ? `${(gap / 60).toFixed(gap % 60 === 0 ? 0 : 1)}h` : `${gap}m`;
           const suggestDur = Math.min(60, gap);
@@ -3164,7 +3171,7 @@
               <div class="tl-time-col tl-gap-time">${escapeHtml(prevEndStr)}–${escapeHtml(t.start_time)}</div>
               <div class="tl-axis-col"><span class="tl-gap-dot">${FOUR_POINT_STAR_SVG(10)}</span></div>
               <div class="tl-gap-card">
-                <span>${isLunch ? "午休 / 空闲时段" : "空闲时段"} · ${durText}</span>
+                <span>${isLunch ? "午休 / 空闲时段" : isEveningBreak ? "晚休 / 空闲时段" : "空闲时段"} · ${durText}</span>
                 <button type="button" class="tl-gap-btn" data-start="${escapeHtml(prevEndStr)}" data-end="${escapeHtml(suggestEnd)}" data-dur="${suggestDur}">+ 在此安排</button>
               </div>
             </div>
@@ -4095,7 +4102,10 @@
     const placeTaskWithoutDisturbingExisting = (targetItem) => {
       const lunchS = parseMin((state.appSettings && state.appSettings.lunch_start) || "12:00") ?? 720;
       const lunchE = parseMin((state.appSettings && state.appSettings.lunch_end) || "13:30") ?? 810;
+      const eveS = parseMin((state.appSettings && state.appSettings.evening_break_start) || "18:00");
+      const eveE = parseMin((state.appSettings && state.appSettings.evening_break_end) || "19:30");
       const occupied = [[lunchS, lunchE]];
+      if (eveS !== null && eveE !== null && eveE > eveS) occupied.push([eveS, eveE]);
       editableSchedule.forEach((item) => {
         if (item === targetItem) return;
         const s = parseMin(item.start_time);
@@ -4129,7 +4139,10 @@
     const reflowScheduleTimes = (movedItem = null) => {
       const lunchS = parseMin((state.appSettings && state.appSettings.lunch_start) || "12:00") ?? 720;
       const lunchE = parseMin((state.appSettings && state.appSettings.lunch_end) || "13:30") ?? 810;
+      const eveS = parseMin((state.appSettings && state.appSettings.evening_break_start) || "18:00");
+      const eveE = parseMin((state.appSettings && state.appSettings.evening_break_end) || "19:30");
       const fixedBlocks = [[lunchS, lunchE]];
+      if (eveS !== null && eveE !== null && eveE > eveS) fixedBlocks.push([eveS, eveE]);
 
       editableSchedule.forEach((item) => {
         if (item !== movedItem && isItemAnchored(item)) {
@@ -4702,7 +4715,7 @@
                 : "参考上级高维度计划、已度过日期进展与 OKR 进度生成草案；每次同步输出硬核 / 普通 / 休闲三档推进方案"
             }</p>
           </div>
-          <div class="form-row">
+          <div class="form-row drafts-header-actions">
             ${
               isAgentMode
                 ? `

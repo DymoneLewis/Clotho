@@ -661,13 +661,19 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     const levelOptions = isGoals ? ["year", "month", "week"] : ["day", "week", "month", "year"];
 
     mountEl.innerHTML = `
-      <div class="agent-workspace ${isDrawer ? "is-drawer" : ""}" data-agent-module="${moduleName}">
-        <aside class="agent-sessions-rail" id="agent-sessions-rail">
+      <div class="agent-workspace ${isDrawer ? "is-drawer" : ""}" data-agent-module="${moduleName}" data-agent-workspace>
+        <div class="agent-rail-backdrop" data-agent-rail-backdrop></div>
+        <aside class="agent-sessions-rail" id="agent-sessions-rail" data-agent-sessions-rail>
           <div class="agent-rail-head">
             <span class="agent-rail-title">${isGoals ? "目标对话" : "计划对话"}</span>
-            <button type="button" class="btn btn-sm agent-new-chat-btn" data-agent-new-btn>
-              + 新对话
-            </button>
+            <div class="agent-rail-head-actions">
+              <button type="button" class="btn btn-sm agent-new-chat-btn" data-agent-new-btn>
+                + 新对话
+              </button>
+              <button type="button" class="modal-close-btn agent-rail-mobile-close" data-agent-rail-close aria-label="收起历史对话" title="收起">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+              </button>
+            </div>
           </div>
 
           <div class="agent-rail-scroll">
@@ -704,6 +710,10 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
               ? `
             <div class="agent-stage-topbar">
               <div class="agent-stage-title-wrap">
+                <button type="button" class="btn btn-sm agent-mobile-rail-trigger" data-agent-rail-open aria-label="展开历史对话">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 4h11M2.5 8h11M2.5 12h7.5"/></svg>
+                  <span>历史 (${sessions.length})</span>
+                </button>
                 <span class="agent-stage-title">${escapeHtml(activeSession.title || "对话共创")}</span>
                 <span class="badge ${isArchived ? "badge-approved" : "badge-draft"}">${isArchived ? "已采纳归档" : inFlight ? "思考中…" : "讨论中"}</span>
                 <span class="agent-stage-scope">${escapeHtml(LEVEL_CN[activeSession.level] || "")} · ${escapeHtml(activeSession.period_key || "")}</span>
@@ -712,7 +722,13 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                 <button type="button" class="btn btn-sm" data-agent-new-btn>+ 新对话</button>
               </div>
             </div>`
-              : ""
+              : `
+            <div class="agent-mobile-history-bar">
+              <button type="button" class="btn btn-sm agent-mobile-rail-trigger" data-agent-rail-open aria-label="展开历史对话">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 4h11M2.5 8h11M2.5 12h7.5"/></svg>
+                <span>历史对话 (${sessions.length})</span>
+              </button>
+            </div>`
           }
 
           <div class="agent-chat-scroll ${showWelcome ? "is-welcome" : ""}" data-agent-chat-scroll>
@@ -988,8 +1004,21 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       retryLastBtn.onclick = () => retryAgentMessage(activeSession.id);
     }
 
+    // Bind mobile collapsible history rail drawer toggle
+    const workspaceEl = mountEl.querySelector("[data-agent-workspace]");
+    const setMobileRailOpen = (open) => {
+      if (workspaceEl) workspaceEl.classList.toggle("is-rail-open", Boolean(open));
+    };
+    mountEl.querySelectorAll("[data-agent-rail-open]").forEach((b) => {
+      b.onclick = () => setMobileRailOpen(true);
+    });
+    mountEl.querySelectorAll("[data-agent-rail-close], [data-agent-rail-backdrop]").forEach((el) => {
+      el.onclick = () => setMobileRailOpen(false);
+    });
+
     // Bind new session buttons
     const startNewSession = () => {
+      setMobileRailOpen(false);
       setActiveAgentSession(moduleName, null);
       rerenderSelf();
     };

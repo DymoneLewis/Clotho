@@ -33,7 +33,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
   // VIEW 5: SYSTEM SETTINGS (系统设置 — 整合模型、主题、个人信息与工作区配置)
   // =========================================================================
   async function renderActiveSettingsTabContent() {
-    if (state.settingsTab === "logs" && !isCurrentUserAdmin()) {
+    if (state.settingsTab === "trash" || (state.settingsTab === "logs" && !isCurrentUserAdmin())) {
       state.settingsTab = "models";
     }
     if (state.settingsTab === "models") renderModelsSettingsTab();
@@ -44,7 +44,6 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     else if (state.settingsTab === "notifications") renderNotificationsSettingsTab();
     else if (state.settingsTab === "security") await renderSecuritySettingsTab();
     else if (state.settingsTab === "backup_export") await renderBackupExportSettingsTab();
-    else if (state.settingsTab === "trash") await renderTrashSettingsTab();
     else if (state.settingsTab === "logs") await renderLogsSettingsTab();
     else renderGeneralSettingsTab();
   }
@@ -61,7 +60,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       refreshGlobalStatus({ skipMe: Boolean(state.userProfile), deferJobs: true }).catch(() => null);
     }
     const isAdmin = isCurrentUserAdmin();
-    if (state.settingsTab === "logs" && !isAdmin) {
+    if (state.settingsTab === "trash" || (state.settingsTab === "logs" && !isAdmin)) {
       state.settingsTab = "models";
     }
     const container = document.getElementById("view-container");
@@ -86,7 +85,6 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
         <button type="button" class="notion-tab ${state.settingsTab === "notifications" ? "active" : ""}" data-stab="notifications">双端推送提醒</button>
         <button type="button" class="notion-tab ${state.settingsTab === "security" ? "active" : ""}" data-stab="security">安全与加密</button>
         <button type="button" class="notion-tab ${state.settingsTab === "backup_export" ? "active" : ""}" data-stab="backup_export">备份与导出</button>
-        <button type="button" class="notion-tab ${state.settingsTab === "trash" ? "active" : ""}" data-stab="trash">废弃箱</button>
         ${isAdmin ? `<button type="button" class="notion-tab ${state.settingsTab === "logs" ? "active" : ""}" data-stab="logs">运行日志</button>` : ""}
         <button type="button" class="notion-tab ${state.settingsTab === "general" ? "active" : ""}" data-stab="general">作息与同步</button>
       </div>
@@ -2799,6 +2797,13 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
               <div id="gen-le-slot" style="flex:1"></div>
             </div>
           </div>
+          <div class="form-group"><label class="field-label">晚休时段</label>
+            <div class="form-row" style="flex-wrap:nowrap">
+              <div id="gen-ebs-slot" style="flex:1"></div>
+              <span style="color:var(--text-faint)">–</span>
+              <div id="gen-ebe-slot" style="flex:1"></div>
+            </div>
+          </div>
         </div>
         <div class="form-group">
           <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px">
@@ -2830,6 +2835,16 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       id: "gen-le",
       value: s.lunch_end || "13:30",
       quickTimes: ["13:00", "13:30", "14:00"],
+    });
+    window.NotionPickers.mountTimePicker("gen-ebs-slot", {
+      id: "gen-ebs",
+      value: s.evening_break_start || "18:00",
+      quickTimes: ["17:30", "18:00", "18:30", "19:00"],
+    });
+    window.NotionPickers.mountTimePicker("gen-ebe-slot", {
+      id: "gen-ebe",
+      value: s.evening_break_end || "19:30",
+      quickTimes: ["19:00", "19:30", "20:00", "20:30"],
     });
 
     const resetPersonaBtn = document.getElementById("btn-reset-persona");
@@ -2879,6 +2894,8 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
             work_end: document.getElementById("gen-we").value,
             lunch_start: document.getElementById("gen-ls").value,
             lunch_end: document.getElementById("gen-le").value,
+            evening_break_start: document.getElementById("gen-ebs").value,
+            evening_break_end: document.getElementById("gen-ebe").value,
             sop_persona: document.getElementById("gen-persona").value.trim(),
           }),
         });

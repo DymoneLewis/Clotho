@@ -152,6 +152,8 @@ class SettingsUpdate(BaseModel):
     work_end: Optional[str] = None
     lunch_start: Optional[str] = None
     lunch_end: Optional[str] = None
+    evening_break_start: Optional[str] = None
+    evening_break_end: Optional[str] = None
     schedule_rules: Optional[Dict[str, Any]] = None
     review_schedule_rules: Optional[Dict[str, Any]] = None
     notification_config: Optional[Dict[str, Any]] = None
@@ -187,6 +189,8 @@ def update_settings(payload: SettingsUpdate):
         "work_end",
         "lunch_start",
         "lunch_end",
+        "evening_break_start",
+        "evening_break_end",
         "schedule_rules",
         "review_schedule_rules",
         "notification_config",

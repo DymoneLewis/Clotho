@@ -410,6 +410,8 @@ class SOPEngine(GoalsMixin, DraftsMixin, RescheduleMixin, ReviewsMixin):
             "work_end": self.db.get_setting("work_end", "22:00"),
             "lunch_start": self.db.get_setting("lunch_start", "12:00"),
             "lunch_end": self.db.get_setting("lunch_end", "13:30"),
+            "evening_break_start": self.db.get_setting("evening_break_start", "18:00"),
+            "evening_break_end": self.db.get_setting("evening_break_end", "19:30"),
             "target_level": level,
             "target_period": period_key,
             "target_date_range": {"start": target_start, "end": target_end},

@@ -860,13 +860,13 @@
   }
   .toast { max-width: none; }
 
-  /* iOS 26 Floating Liquid Glass Bottom Tab Dock */
+  /* iOS 26 Floating Liquid Glass Bottom Tab Dock (7 tabs including Trash) */
   .mobile-tabbar {
     display: grid;
-    grid-template-columns: repeat(6, 1fr);
+    grid-template-columns: repeat(7, 1fr);
     position: fixed;
-    left: 12px;
-    right: 12px;
+    left: 10px;
+    right: 10px;
     bottom: calc(10px + env(safe-area-inset-bottom));
     background: var(--glass-bg-strong);
     backdrop-filter: saturate(155%) blur(var(--glass-blur-strong-px));
@@ -874,7 +874,7 @@
     border: 1px solid var(--glass-border);
     border-radius: 24px;
     box-shadow: var(--glass-shadow-float);
-    padding: 5px 6px;
+    padding: 5px 4px;
     z-index: 100;
   }
   .tab-item {
@@ -886,14 +886,14 @@
     align-items: center;
     gap: 2px;
     cursor: pointer;
-    padding: 5px 2px;
-    border-radius: 17px;
+    padding: 5px 1px;
+    border-radius: 16px;
     min-width: 0;
     transition: background-color 0.5s ease, color 0.5s ease, box-shadow 0.5s ease;
   }
-  .tab-item svg { width: 19px; height: 19px; }
+  .tab-item svg { width: 18px; height: 18px; }
   .tab-item small {
-    font-size: 10.5px;
+    font-size: 10px;
     font-weight: 500;
     white-space: nowrap;
   }

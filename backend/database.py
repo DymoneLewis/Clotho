@@ -377,6 +377,8 @@ DEFAULT_APP_SETTINGS: Dict[str, Any] = {
     "work_end": "22:00",
     "lunch_start": "12:00",
     "lunch_end": "13:30",
+    "evening_break_start": "18:00",
+    "evening_break_end": "19:30",
     "schedule_rules": {
         "daily": {"enabled": True, "hour": 21, "minute": 30},
         "weekly": {"enabled": True, "day_of_week": "sun", "hour": 20, "minute": 0},
