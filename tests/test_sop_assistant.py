@@ -3825,3 +3825,68 @@ def test_appearance_off_modes_and_agent_real_model_attribution(client: TestClien
     # Task title has "[画画: ...]" cleanly stripped
     tasks = client.get("/api/tasks?scheduled_date=2026-12-15").json()["tasks"]
     assert any(t["title"] == "完成色彩课第一章练习" for t in tasks)
+
+
+def test_task_multi_target_sync_and_multilang_settings(client: TestClient):
+    # 1. Language persistence for zh-CN / zh-TW / en / ja + fallback on invalid locale
+    for lang in ("zh-TW", "en", "ja", "zh-CN"):
+        res = client.put("/api/settings", json={"appearance_config": {"language": lang}})
+        assert res.status_code == 200
+        assert res.json()["settings"]["appearance_config"]["language"] == lang
+
+    res_bad = client.put("/api/settings", json={"appearance_config": {"language": "fr-FR"}})
+    assert res_bad.status_code == 200
+    assert res_bad.json()["settings"]["appearance_config"]["language"] == "zh-CN"
+
+    # Normalized obsidian_config and apple_calendar_config exposed in GET /api/settings
+    settings_body = client.get("/api/settings").json()["settings"]
+    assert "obsidian_config" in settings_body
+    assert "apple_calendar_config" in settings_body
+
+    # 2. Task PATCH with sync_targets: empty list saves without triggering third-party sync
+    t_res = client.post(
+        "/api/tasks",
+        json={
+            "title": "验证第三方多选同步",
+            "priority": "P1",
+            "scheduled_date": "2026-12-16",
+            "start_time": "10:00",
+            "end_time": "11:00",
+        },
+    )
+    assert t_res.status_code == 200
+    tid = t_res.json()["task"]["id"]
+
+    p_empty = client.patch(f"/api/tasks/{tid}", json={"title": "仅保存本地标题", "sync_targets": []})
+    assert p_empty.status_code == 200
+    assert p_empty.json()["task"]["title"] == "仅保存本地标题"
+    assert p_empty.json()["sync_results"] == {}
+
+    # 3. Unconfigured third-party targets return structured warnings instead of crashing
+    p_unconf = client.patch(
+        f"/api/tasks/{tid}",
+        json={"sync_targets": ["notion", "obsidian", "apple_calendar"]},
+    )
+    assert p_unconf.status_code == 200
+    sr_unconf = p_unconf.json()["sync_results"]
+    assert sr_unconf["notion"]["synced"] is False
+    assert sr_unconf["obsidian"]["synced"] is False
+    assert sr_unconf["apple_calendar"]["synced"] is False
+
+    # 4. Enable Obsidian (URI mode via vault_name) and Apple Calendar (ics_feed) -> sync succeeds
+    r_obs = client.put("/api/integrations/obsidian", json={"enabled": True, "vault_name": "ClothoVault"})
+    assert r_obs.status_code == 200
+    r_ac = client.put("/api/integrations/apple-calendar", json={"enabled": True, "mode": "ics_feed"})
+    assert r_ac.status_code == 200
+
+    p_synced = client.patch(
+        f"/api/tasks/{tid}",
+        json={"title": "同步到多端测试", "sync_targets": ["obsidian", "apple_calendar"]},
+    )
+    assert p_synced.status_code == 200
+    sr = p_synced.json()["sync_results"]
+    assert sr["obsidian"]["synced"] is True
+    assert sr["obsidian"]["mode"] == "uri"
+    assert sr["obsidian"]["uri"].startswith("obsidian://new?")
+    assert sr["apple_calendar"]["synced"] is True
+

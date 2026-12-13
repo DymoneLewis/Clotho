@@ -56,6 +56,7 @@ class TaskPatch(BaseModel):
     completed_at: Optional[str] = None
     goal_id: Optional[str] = None
     sync_notion: bool = False
+    sync_targets: Optional[List[str]] = None
 
 
 def normalize_completed_at(val: str) -> str:
@@ -278,17 +279,76 @@ async def update_task(task_id: str, payload: TaskPatch):
 
     notion_synced = False
     warning: Optional[str] = None
+    sync_results: Dict[str, Any] = {}
     cfg = notion_sync.get_config(include_token=False)
-    if cfg["enabled"] and (cfg["auto_sync"] or payload.sync_notion):
+
+    if payload.sync_targets is not None:
+        from backend.services.integrations_service import integrations_service
+
+        targets = [str(t).strip().lower() for t in payload.sync_targets if str(t).strip()]
+        if "notion" in targets:
+            if cfg["enabled"] and cfg["has_token"]:
+                try:
+                    page_id = await notion_sync.sync_task(task_id)
+                    notion_synced = bool(page_id)
+                    sync_results["notion"] = {"synced": notion_synced}
+                except Exception as exc:
+                    warning = str(exc)
+                    sync_results["notion"] = {"synced": False, "warning": warning}
+            else:
+                sync_results["notion"] = {"synced": False, "warning": "Notion 尚未完成配置"}
+
+        if "obsidian" in targets:
+            obs_cfg = integrations_service.get_obsidian_config()
+            if obs_cfg["enabled"] and obs_cfg["vault_path"]:
+                try:
+                    obs_res = integrations_service.sync_to_obsidian_vault()
+                    sync_results["obsidian"] = {"synced": True, "mode": "vault_dir", "written_files": obs_res.get("written_files", 0)}
+                except Exception as exc:
+                    sync_results["obsidian"] = {"synced": False, "warning": str(exc)}
+            elif obs_cfg["enabled"] and obs_cfg["vault_name"]:
+                try:
+                    target_day = eff_date or get_local_now(_db_mod.db.get_setting("timezone", "Asia/Shanghai")).strftime("%Y-%m-%d")
+                    uri_res = integrations_service.build_obsidian_daily_uri(target_day)
+                    sync_results["obsidian"] = {"synced": True, "mode": "uri", "uri": uri_res.get("uri", "")}
+                except Exception as exc:
+                    sync_results["obsidian"] = {"synced": False, "warning": str(exc)}
+            else:
+                sync_results["obsidian"] = {"synced": False, "warning": "Obsidian 尚未完成配置"}
+
+        if "apple_calendar" in targets:
+            ac_cfg = integrations_service.get_apple_calendar_config(include_secret=False)
+            ac_ready = bool(
+                ac_cfg["enabled"]
+                and (
+                    ac_cfg["mode"] in ("ics_feed", "both")
+                    or (ac_cfg["caldav_username"] and ac_cfg["has_caldav_password"])
+                )
+            )
+            if ac_ready:
+                raw_ac = dict(_db_mod.db.get_setting("apple_calendar_config", {}) or {})
+                raw_ac["last_synced_at"] = utc_now_iso()
+                _db_mod.db.set_setting("apple_calendar_config", raw_ac)
+                sync_results["apple_calendar"] = {"synced": True, "mode": ac_cfg["mode"]}
+            else:
+                sync_results["apple_calendar"] = {"synced": False, "warning": "苹果日历尚未完成配置"}
+    elif cfg["enabled"] and (cfg["auto_sync"] or payload.sync_notion):
         try:
             page_id = await notion_sync.sync_task(task_id)
             notion_synced = bool(page_id)
+            sync_results["notion"] = {"synced": notion_synced}
         except Exception as exc:
             warning = str(exc)
+            sync_results["notion"] = {"synced": False, "warning": warning}
 
     with _db_mod.db.session() as conn:
         updated = dict(conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone())
-    return {"task": updated, "notion_synced": notion_synced, "notion_warning": warning}
+    return {
+        "task": updated,
+        "notion_synced": notion_synced,
+        "notion_warning": warning,
+        "sync_results": sync_results,
+    }
 
 
 class BatchReminderRequest(BaseModel):

@@ -1340,6 +1340,10 @@
         if (appCfg.liquid_glass_opacity !== undefined) applyLiquidGlassOpacity(appCfg.liquid_glass_opacity);
         if (appCfg.bg_effect) applyBackgroundEffect(appCfg.bg_effect);
         if (appCfg.interaction_mode) applyInteractionMode(appCfg.interaction_mode);
+        if (appCfg.language && window.ClothoI18n && !state._langSyncedOnce) {
+          state._langSyncedOnce = true;
+          window.ClothoI18n.setLang(appCfg.language);
+        }
       }
       const scfg = state.appSettings.sync_config;
       if (scfg && typeof scfg === "object") {
@@ -3646,11 +3650,110 @@
     const initStart = task.start_time || "09:30";
     const initEnd = task.end_time || window.NotionPickers.addMinutesHM(initStart, initDur);
 
+    const buildThirdPartySyncItems = () => {
+      const s = state.appSettings || {};
+      const nc = s.notion_config || state.notionConfig || {};
+      const oc = s.obsidian_config || {};
+      const ac = s.apple_calendar_config || {};
+
+      const notionReady = Boolean(nc.enabled && nc.has_token && (nc.tasks_db_id || nc.parent_page_id));
+      const obsidianReady = Boolean(oc.enabled && (oc.vault_path || oc.vault_name));
+      const appleReady = Boolean(
+        ac.enabled &&
+          (ac.mode === "ics_feed" || ac.mode === "both" || (ac.caldav_username && ac.has_caldav_password))
+      );
+
+      const needTip =
+        (window.ClothoI18n && window.ClothoI18n.t("task.syncNeedConfig")) ||
+        "未配置：请先前往「系统设置 → 生态联动」完成连接配置";
+      const okBadge = (window.ClothoI18n && window.ClothoI18n.t("common.configured")) || "已配置";
+      const offBadge = (window.ClothoI18n && window.ClothoI18n.t("common.unconfigured")) || "未配置";
+
+      return [
+        {
+          value: "notion",
+          label: "Notion",
+          checked: notionReady && (nc.auto_sync !== false || Boolean(task.notion_page_id)),
+          disabled: !notionReady,
+          badge: notionReady ? okBadge : offBadge,
+          hint: notionReady ? "保存后同步更新至 Notion 日程库" : needTip,
+        },
+        {
+          value: "obsidian",
+          label: "Obsidian",
+          checked: obsidianReady && Boolean(oc.auto_sync),
+          disabled: !obsidianReady,
+          badge: obsidianReady ? okBadge : offBadge,
+          hint: obsidianReady ? "保存后同步写入 Obsidian 每日笔记" : needTip,
+        },
+        {
+          value: "apple_calendar",
+          label: "苹果日历",
+          checked: appleReady,
+          disabled: !appleReady,
+          badge: appleReady ? okBadge : offBadge,
+          hint: appleReady ? "保存后立即同步更新苹果日历订阅源" : needTip,
+        },
+      ];
+    };
+
+    const syncItems = buildThirdPartySyncItems();
+    const statusSelectHtml = window.ClothoComponents
+      ? window.ClothoComponents.renderSelect({
+          id: "et-status",
+          value: task.status,
+          options: ["todo", "in_progress", "interrupted", "deferred", "deferred_done", "done"].map((s) => ({
+            value: s,
+            label: TASK_STATUS_CN[s],
+          })),
+        })
+      : `<select id="et-status" class="select">${["todo", "in_progress", "interrupted", "deferred", "deferred_done", "done"].map((s) => `<option value="${s}" ${task.status === s ? "selected" : ""}>${TASK_STATUS_CN[s]}</option>`).join("")}</select>`;
+
+    const prioSelectHtml = window.ClothoComponents
+      ? window.ClothoComponents.renderSelect({
+          id: "et-prio",
+          value: task.priority,
+          options: [
+            { value: "P0", label: "P0（最高优，重排保护）" },
+            { value: "P1", label: "P1（常规重要）" },
+            { value: "P2", label: "P2（可顺延）" },
+          ],
+        })
+      : `<select id="et-prio" class="select"><option value="P0">P0</option><option value="P1">P1</option><option value="P2">P2</option></select>`;
+
+    const alldaySelectHtml = window.ClothoComponents
+      ? window.ClothoComponents.renderSelect({
+          id: "et-allday",
+          value: hasSpecificTime ? "timed" : "allday",
+          options: [
+            { value: "timed", label: "指定起止时段（同步第三方日历时间块）" },
+            { value: "allday", label: "全天待办（不占具体时间块）" },
+          ],
+        })
+      : `<select id="et-allday" class="select"><option value="timed">指定起止时段</option><option value="allday">全天待办</option></select>`;
+
+    const goalSelectHtml = window.ClothoComponents
+      ? window.ClothoComponents.renderSelect({
+          id: "et-goal",
+          value: task.goal_id || "",
+          options: [{ value: "", label: "不关联目标" }].concat(
+            state.goals.map((g) => ({ value: g.id, label: `[${LEVEL_CN[g.level]}] ${g.title}` }))
+          ),
+        })
+      : `<select id="et-goal" class="select">${goalOptions}</select>`;
+
+    const thirdPartySyncFieldHtml = window.ClothoComponents
+      ? window.ClothoComponents.renderChipMultiSelect({
+          id: "et-sync-targets",
+          items: syncItems,
+        })
+      : "";
+
     openModal(`
       <div class="card-header">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <h2 class="card-title">编辑日程 ${renderInfoTip("可调整标题、优先级、任务描述与起止时间")}</h2>
-          ${task.notion_page_id ? `<span class="badge badge-done">已关联 Notion</span>` : `<span class="badge badge-draft">待同步 Notion</span>`}
+          ${task.notion_page_id ? `<span class="badge badge-done">已关联 Notion</span>` : ""}
         </div>
         ${CLOSE_ICON_BTN}
       </div>
@@ -3662,29 +3765,21 @@
         </div>
         <div class="form-group" style="flex:1;min-width:120px">
           <label class="field-label">当前状态</label>
-          <select id="et-status" class="select">
-            ${["todo", "in_progress", "interrupted", "deferred", "deferred_done", "done"]
-              .map((s) => `<option value="${s}" ${task.status === s ? "selected" : ""}>${TASK_STATUS_CN[s]}</option>`)
-              .join("")}
-          </select>
+          ${statusSelectHtml}
         </div>
         <div class="form-group" style="flex:1;min-width:130px">
           <label class="field-label">优先级</label>
-          <select id="et-prio" class="select">
-            <option value="P0" ${task.priority === "P0" ? "selected" : ""}>P0（最高优，重排保护）</option>
-            <option value="P1" ${task.priority === "P1" ? "selected" : ""}>P1（常规重要）</option>
-            <option value="P2" ${task.priority === "P2" ? "selected" : ""}>P2（可顺延）</option>
-          </select>
+          ${prioSelectHtml}
         </div>
       </div>
 
       <div class="form-group">
-        <label class="field-label">日程描述（同步为 Notion 页面 Description 文本属性，可在 Notion Calendar 直接展示）</label>
+        <label class="field-label">日程描述 ${renderInfoTip("同步为第三方日历/笔记的日程正文或 Description 属性")}</label>
         <textarea id="et-desc" class="textarea" rows="2" placeholder="填写执行要点、会议议程或交付标准…">${escapeHtml(task.description || "")}</textarea>
       </div>
 
       <div class="form-group">
-        <label class="field-label" id="et-progress-label">进展记录（完成 / 被打断 / 延期时必填，将作为复盘输入与 OKR 进度评估依据）<span id="et-progress-req" style="color:var(--accent-red, #e11d48);${PROGRESS_REQUIRED_STATUSES.has(task.status) ? "" : "display:none"}"> *</span></label>
+        <label class="field-label" id="et-progress-label">进展记录 ${renderInfoTip("完成 / 被打断 / 延期时必填，将作为复盘输入与 OKR 进度评估依据")}<span id="et-progress-req" style="color:var(--accent-red, #e11d48);${PROGRESS_REQUIRED_STATUSES.has(task.status) ? "" : "display:none"}"> *</span></label>
         <textarea id="et-progress-note" class="textarea" rows="2" placeholder="记录实际产出、阶段进度、中断或延期情况…">${escapeHtml(task.progress_note || "")}</textarea>
       </div>
 
@@ -3708,10 +3803,7 @@
         </div>
         <div class="form-group">
           <label class="field-label">时段模式</label>
-          <select id="et-allday" class="select">
-            <option value="timed" ${hasSpecificTime ? "selected" : ""}>指定起止时段（同步 Notion Calendar 时间块）</option>
-            <option value="allday" ${!hasSpecificTime ? "selected" : ""}>全天待办（不占具体时间块）</option>
-          </select>
+          ${alldaySelectHtml}
         </div>
       </div>
 
@@ -3733,102 +3825,80 @@
         <div class="quick-chips" style="margin-top:-4px;margin-bottom:14px">
           <span style="font-size:11.5px;color:var(--text-faint);align-self:center;margin-right:2px">快捷时长：</span>
           ${[30, 45, 60, 90, 120]
-            .map((m) => `<button type="button" class="chip-btn et-dur-chip ${initDur === m ? "active" : ""}" data-dur="${m}">${m >= 60 ? (m % 60 === 0 ? `${m / 60}h` : `${m / 60}h`) : `${m}m`}</button>`)
+            .map((m) => `<button type="button" class="chip-btn et-dur-chip ${initDur === m ? "active" : ""}" data-dur="${m}">${m >= 60 ? `${m / 60}h` : `${m}m`}</button>`)
             .join("")}
         </div>
       </div>
 
       <div class="form-group">
         <label class="field-label">关联目标</label>
-        <select id="et-goal" class="select">${goalOptions}</select>
+        ${goalSelectHtml}
       </div>
 
       <div id="et-reminder-slot"></div>
 
-      <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-muted);margin-bottom:8px;cursor:pointer">
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-muted);margin-bottom:12px;cursor:pointer">
         <input type="checkbox" id="et-locked" ${task.is_locked ? "checked" : ""} /> 锁定该时间块（AI 动态重排时不移动）
       </label>
-      <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-strong);margin-bottom:16px;cursor:pointer">
-        <input type="checkbox" id="et-sync-notion" checked /> 保存后立即同步至 Notion
-      </label>
+
+      <div class="form-group" style="margin-bottom:16px">
+        <label class="field-label" style="display:inline-flex;align-items:center;gap:5px">
+          <span>保存后同步到第三方应用</span>
+          ${renderInfoTip("可点选已配置的第三方应用；灰色选项表示尚未在「系统设置 → 生态联动」中完成配置")}
+        </label>
+        ${thirdPartySyncFieldHtml}
+      </div>
 
       <div class="form-row" style="justify-content:flex-end">
-        <button class="btn btn-primary" id="et-save">保存并同步 Notion</button>
+        <button class="btn btn-primary" id="et-save">保存</button>
       </div>
     `, { closeOnBackdrop: false });
 
     const durInput = document.getElementById("et-dur");
     const modeSel = document.getElementById("et-allday");
     const timeBlock = document.getElementById("et-time-block");
-    const syncNotionChk = document.getElementById("et-sync-notion");
     const saveBtn = document.getElementById("et-save");
-
-    const syncDurChips = (mins) => {
-      document.querySelectorAll(".et-dur-chip").forEach((c) => {
-        c.classList.toggle("active", Number(c.dataset.dur) === Number(mins));
-      });
-    };
+    const syncTargetsWidget = window.ClothoComponents
+      ? window.ClothoComponents.bindChipMultiSelect("et-sync-targets")
+      : null;
 
     let remWidget = null;
-    window.NotionPickers.mountDatePicker("et-date-slot", {
+    (window.ClothoComponents || window.NotionPickers).mountDatePicker("et-date-slot", {
       id: "et-date",
       value: task.scheduled_date || state.selectedDate,
       onChange: () => remWidget && remWidget.refreshPreview(),
     });
 
-    let endPicker = null;
-    const startPicker = window.NotionPickers.mountTimePicker("et-start-slot", {
-      id: "et-start",
-      value: initStart,
-      quickTimes: ["09:00", "09:30", "10:30", "14:00", "16:00", "20:00"],
-      onChange: (newStart) => {
-        const mins = Math.max(5, Number(durInput.value || 60));
-        if (endPicker) endPicker.setValue(window.NotionPickers.addMinutesHM(newStart, mins), true);
-        if (remWidget) remWidget.refreshPreview();
-      },
-    });
-    endPicker = window.NotionPickers.mountTimePicker("et-end-slot", {
-      id: "et-end",
-      value: initEnd,
-      quickTimes: ["10:00", "11:00", "12:00", "15:00", "17:30", "21:30"],
-      onChange: (newEnd) => {
-        const diff = window.NotionPickers.diffMinutesHM(startPicker.getValue(), newEnd);
-        if (diff > 0) {
-          durInput.value = String(diff);
-          syncDurChips(diff);
-        }
-      },
-    });
+    const timeRange = window.ClothoComponents
+      ? window.ClothoComponents.mountTimeRangePicker({
+          startSlot: "et-start-slot",
+          endSlot: "et-end-slot",
+          startId: "et-start",
+          endId: "et-end",
+          startValue: initStart,
+          endValue: initEnd,
+          durationInput: durInput,
+          durationChipsSelector: ".et-dur-chip",
+          onChange: () => {
+            if (remWidget) remWidget.refreshPreview();
+          },
+        })
+      : null;
+    const startPicker = timeRange ? timeRange.startPicker : null;
+    const endPicker = timeRange ? timeRange.endPicker : null;
 
     remWidget = mountReminderWidget("et-reminder-slot", {
       prefix: "etrem",
       initialRemindBefore: task.remind_before_minutes,
       initialRemindAt: task.remind_at || "",
       getDate: () => document.getElementById("et-date")?.value || "",
-      getStartTime: () => (modeSel.value === "timed" ? startPicker.getValue() : ""),
+      getStartTime: () => (modeSel.value === "timed" && startPicker ? startPicker.getValue() : ""),
     });
 
     modeSel.onchange = () => {
       timeBlock.style.display = modeSel.value === "timed" ? "" : "none";
       if (remWidget) remWidget.refreshPreview();
     };
-    syncNotionChk.onchange = () => {
-      saveBtn.textContent = syncNotionChk.checked ? "保存并同步 Notion" : "仅保存本地";
-    };
-
-    durInput.oninput = () => {
-      const mins = Math.max(5, Number(durInput.value || 60));
-      endPicker.setValue(window.NotionPickers.addMinutesHM(startPicker.getValue(), mins), true);
-      syncDurChips(mins);
-    };
-    document.querySelectorAll(".et-dur-chip").forEach((chip) => {
-      chip.onclick = () => {
-        const mins = Number(chip.dataset.dur);
-        durInput.value = String(mins);
-        endPicker.setValue(window.NotionPickers.addMinutesHM(startPicker.getValue(), mins), true);
-        syncDurChips(mins);
-      };
-    });
 
     const existingEtComp = (task.completed_at || "").trim().replace("T", " ");
     const etDoneDatePicker = window.NotionPickers.mountDatePicker("et-done-date-slot", {
@@ -3885,8 +3955,9 @@
         newDur = diff;
       }
 
+      const selectedSyncTargets = syncTargetsWidget ? syncTargetsWidget.getValues() : [];
       saveBtn.disabled = true;
-      saveBtn.textContent = syncNotionChk.checked ? "保存并同步中…" : "保存中…";
+      saveBtn.textContent = (window.ClothoI18n && window.ClothoI18n.t("common.saving")) || "保存中…";
       try {
         const remPayload = remWidget ? remWidget.getPayload() : {};
         const patchBody = {
@@ -3901,7 +3972,8 @@
           duration_minutes: newDur,
           is_locked: document.getElementById("et-locked").checked,
           goal_id: document.getElementById("et-goal").value || null,
-          sync_notion: syncNotionChk.checked,
+          sync_notion: selectedSyncTargets.includes("notion"),
+          sync_targets: selectedSyncTargets,
           ...remPayload,
         };
         if (completedAtVal !== undefined) patchBody.completed_at = completedAtVal;
@@ -3911,19 +3983,38 @@
         });
         closeModal();
         const movedNote = newDate !== state.selectedDate ? `（已移至 ${newDate}）` : "";
-        if (res.notion_warning) {
-          toast(`日程时间已保存${movedNote}，但 Notion 同步失败：${res.notion_warning}`, "error");
-        } else if (res.notion_synced) {
-          toast(`日程时间已更新${movedNote}，并同步至 Notion`, "success");
+        const sr = (res && res.sync_results) || {};
+        const appNames = { notion: "Notion", obsidian: "Obsidian", apple_calendar: "苹果日历" };
+        const syncedLabels = [];
+        const warnLabels = [];
+        Object.entries(sr).forEach(([k, info]) => {
+          const nm = appNames[k] || k;
+          if (info && info.synced) {
+            syncedLabels.push(nm);
+            if (k === "obsidian" && info.mode === "uri" && info.uri && /^obsidian:\/\//i.test(info.uri)) {
+              try {
+                window.location.href = info.uri;
+              } catch {
+                // ignore
+              }
+            }
+          } else if (info && info.warning) {
+            warnLabels.push(`${nm}：${info.warning}`);
+          }
+        });
+        if (warnLabels.length) {
+          toast(`日程已保存${movedNote}，部分同步提示：${warnLabels.join("；")}`, "error");
+        } else if (syncedLabels.length) {
+          toast(`日程已保存${movedNote}，并同步至 ${syncedLabels.join("、")}`, "success");
         } else {
-          toast(`日程时间已更新${movedNote}${syncNotionChk.checked ? "（尚未开启 Notion 同步）" : ""}`, "success");
+          toast(`日程已保存${movedNote}`, "success");
         }
         renderTodayView();
       } catch (err) {
         toast(err.message, "error");
       } finally {
         saveBtn.disabled = false;
-        saveBtn.textContent = syncNotionChk.checked ? "保存并同步 Notion" : "仅保存本地";
+        saveBtn.textContent = (window.ClothoI18n && window.ClothoI18n.t("common.save")) || "保存";
       }
     };
   }
@@ -4845,8 +4936,11 @@
           }
         </div>
 
-        <div id="draft-detail-pane">
-          ${state.activeDraft ? renderDraftDetailHtml(state.activeDraft) : `<div class="glass-panel"><div class="empty-state">点击草案列表查看进度与审阅正文，或新建一份计划草案。</div></div>`}
+        <div class="doc-with-toc">
+          <div id="draft-detail-pane" class="doc-main-col">
+            ${state.activeDraft ? renderDraftDetailHtml(state.activeDraft) : `<div class="glass-panel"><div class="empty-state">点击草案列表查看进度与审阅正文，或新建一份计划草案。</div></div>`}
+          </div>
+          <div id="draft-toc-mount" class="cc-toc-mount"></div>
         </div>
       </div>
 
@@ -5200,11 +5294,11 @@
         : `
           ${
             goals.length
-              ? `<div class="field-label">拟写入目标 (${goals.length})</div>
+              ? `<div id="draft-sec-goals" class="field-label">拟写入目标 (${goals.length})</div>
                  ${goals.map((g) => `<div class="comment-item"><span class="badge badge-draft">${escapeHtml(g.level || d.level)}</span> <strong>${escapeHtml(g.title)}</strong><div style="color:var(--text-muted);margin-top:3px">${escapeHtml(g.description || "")}</div></div>`).join("")}`
               : ""
           }
-          <div class="field-label" ${goals.length ? `style="margin-top:16px"` : ""}>拟写入任务 (${tasks.length})</div>
+          <div id="draft-sec-tasks" class="field-label" ${goals.length ? `style="margin-top:16px"` : ""}>拟写入任务 (${tasks.length})</div>
           ${
             tasks.length
               ? tasks
@@ -5242,7 +5336,7 @@
 
     return `
       <div class="glass-panel draft-doc-panel">
-        <div class="draft-header-stack">
+        <div class="draft-header-stack" id="draft-sec-header">
           <div class="draft-title-group">
             <h2 class="draft-detail-title">${escapeHtml(mainDraftTitle)}</h2>
             ${draftSubtitle ? `<p class="draft-detail-subtitle">${escapeHtml(draftSubtitle)}</p>` : ""}
@@ -5275,10 +5369,10 @@
         </div>
 
         ${progressBanner}
-        ${modeSwitcherHtml}
-        ${renderStructuredDiffNotes(curVer)}
+        ${modeSwitcherHtml ? `<div id="draft-sec-modes">${modeSwitcherHtml}</div>` : ""}
+        ${renderStructuredDiffNotes(curVer) ? `<div id="draft-sec-notes">${renderStructuredDiffNotes(curVer)}</div>` : ""}
 
-        <div class="draft-content-section">
+        <div class="draft-content-section" id="draft-sec-body">
           <div class="draft-content-head">
             <span class="draft-content-label">${state.draftSubView === "markdown" ? "计划文档" : `结构化任务清单 (${tasks.length} 项)`}</span>
             <button type="button" class="draft-view-switch-btn info-tip-trigger is-align-right" id="btn-toggle-draft-subview" aria-label="${nextSubViewLabel}">
@@ -5290,7 +5384,7 @@
         </div>
       </div>
 
-      <div class="card" style="margin-top:24px">
+      <div class="card" id="draft-sec-comments" style="margin-top:24px">
         <div class="card-header">
           <h3 class="card-title">审阅评论与迭代调整</h3>
           ${d.status === "approved" ? `<span class="badge badge-approved">已采纳 · 已锁定</span>` : ""}
@@ -5314,7 +5408,46 @@
     `;
   }
 
+  function mountDraftToc(d) {
+    const tocMount = document.getElementById("draft-toc-mount");
+    const detailPane = document.getElementById("draft-detail-pane");
+    if (!tocMount || !detailPane || !window.ClothoComponents) return;
+    if (!d) {
+      window.ClothoComponents.destroyToc("draft-toc");
+      tocMount.innerHTML = "";
+      return;
+    }
+    const items = [];
+    if (document.getElementById("draft-sec-header")) items.push({ id: "draft-sec-header", label: "草案概览", level: 1 });
+    if (document.getElementById("draft-sec-modes")) items.push({ id: "draft-sec-modes", label: "三档推进方案", level: 1 });
+    if (document.getElementById("draft-sec-notes")) items.push({ id: "draft-sec-notes", label: "版本说明", level: 1 });
+    if (document.getElementById("draft-sec-body")) {
+      const isMd = state.draftSubView === "markdown";
+      items.push({ id: "draft-sec-body", label: isMd ? "计划文档" : "结构化任务清单", level: 1 });
+      if (isMd) {
+        const mdEl = detailPane.querySelector(".md-body");
+        const mdHeadings = window.ClothoComponents.collectHeadingsFromContainer(mdEl, {
+          prefix: "draft-md-h",
+          selector: "h1, h2, h3",
+        });
+        mdHeadings.forEach((h) => items.push({ id: h.id, label: h.label, level: 2 }));
+      } else {
+        if (document.getElementById("draft-sec-goals")) items.push({ id: "draft-sec-goals", label: "拟写入目标", level: 2 });
+        if (document.getElementById("draft-sec-tasks")) items.push({ id: "draft-sec-tasks", label: "拟写入任务", level: 2 });
+      }
+    }
+    if (document.getElementById("draft-sec-comments")) items.push({ id: "draft-sec-comments", label: "审阅评论与迭代", level: 1 });
+    window.ClothoComponents.mountTocRail(tocMount, {
+      key: "draft-toc",
+      title: (window.ClothoI18n && window.ClothoI18n.t("toc.drafts")) || "草案目录",
+      offsetTop: 88,
+      isActiveView: () => state.view === "drafts",
+      items,
+    });
+  }
+
   function bindDraftDetailEvents(d) {
+    mountDraftToc(d);
     const delBtn = document.getElementById("btn-del-draft");
     if (delBtn) {
       delBtn.onclick = async () => {
@@ -5624,7 +5757,7 @@
       const monthKeys = Object.keys(monthBuckets).sort().reverse();
       const yearsSection = yearList.length
         ? `
-          <div class="period-group">
+          <div class="period-group" id="goal-sec-year">
             <div class="period-group-header">
               <span class="period-group-title">年度 OKR 总览 <span style="font-weight:400;color:var(--text-faint);font-size:12.5px">${yearList.length}</span></span>
             </div>
@@ -5651,7 +5784,7 @@
                   </div>`
                 : "";
               return `
-              <div class="period-group">
+              <div class="period-group" id="goal-sec-month-${escapeHtml(mk)}">
                 <div class="period-group-header">
                   <span class="period-group-title">${escapeHtml(formatMonthTitle(mk))} <span style="font-weight:400;color:var(--text-faint);font-size:12.5px">${b.months.length} 月度${wKeys.length ? ` · ${wKeys.length} 周` : ""}</span></span>
                   <button class="btn btn-ghost btn-sm" data-new-okr-month="${escapeHtml(mk)}">+ 新建本月 OKR</button>
@@ -5710,26 +5843,31 @@
 
       <div id="goals-latest-job-slot" class="latest-job-slot"></div>
 
-      ${
-        draftGoals.length
-          ? `
-        <div class="section-block">
-          <div class="section-header">
-            <h2 class="section-title">待审阅草稿与后台提炼 <span style="font-weight:400;color:var(--text-faint);font-size:13px">${draftGoals.length}</span></h2>
+      <div class="doc-with-toc">
+        <div id="goals-main-col" class="doc-main-col">
+          ${
+            draftGoals.length
+              ? `
+            <div class="section-block" id="goal-sec-drafts">
+              <div class="section-header">
+                <h2 class="section-title">待审阅草稿与后台提炼 <span style="font-weight:400;color:var(--text-faint);font-size:13px">${draftGoals.length}</span></h2>
+              </div>
+              ${draftGoals.map((g) => renderOkrCard(g, goalById)).join("")}
+            </div>`
+              : ""
+          }
+
+          <div class="notion-tabs">
+            <button class="notion-tab ${state.goalsFilter === "all" ? "active" : ""}" data-gfilter="all">按月全景 (${counts.all})</button>
+            <button class="notion-tab ${state.goalsFilter === "month" ? "active" : ""}" data-gfilter="month">月度 (${counts.month})</button>
+            <button class="notion-tab ${state.goalsFilter === "week" ? "active" : ""}" data-gfilter="week">周度 (${counts.week})</button>
+            <button class="notion-tab ${state.goalsFilter === "year" ? "active" : ""}" data-gfilter="year">年度 (${counts.year})</button>
           </div>
-          ${draftGoals.map((g) => renderOkrCard(g, goalById)).join("")}
-        </div>`
-          : ""
-      }
 
-      <div class="notion-tabs">
-        <button class="notion-tab ${state.goalsFilter === "all" ? "active" : ""}" data-gfilter="all">按月全景 (${counts.all})</button>
-        <button class="notion-tab ${state.goalsFilter === "month" ? "active" : ""}" data-gfilter="month">月度 (${counts.month})</button>
-        <button class="notion-tab ${state.goalsFilter === "week" ? "active" : ""}" data-gfilter="week">周度 (${counts.week})</button>
-        <button class="notion-tab ${state.goalsFilter === "year" ? "active" : ""}" data-gfilter="year">年度 (${counts.year})</button>
+          ${groupedHtml}
+        </div>
+        <div id="goals-toc-mount" class="cc-toc-mount"></div>
       </div>
-
-      ${groupedHtml}
     `;
 
     document.getElementById("btn-new-goal").onclick = () =>
@@ -5764,6 +5902,57 @@
       }
     }
     renderLatestAiJobBanner("goals");
+
+    // Mount OKR Goals sticky TOC rail
+    const goalsTocMount = document.getElementById("goals-toc-mount");
+    const goalsMainCol = document.getElementById("goals-main-col");
+    if (goalsTocMount && goalsMainCol && window.ClothoComponents) {
+      const tocItems = [];
+      if (document.getElementById("goal-sec-drafts")) {
+        tocItems.push({ id: "goal-sec-drafts", label: "待审阅草稿", level: 1, meta: String(draftGoals.length) });
+      }
+      const periodGroups = goalsMainCol.querySelectorAll(".period-group");
+      if (periodGroups.length) {
+        periodGroups.forEach((grp, idx) => {
+          if (!grp.id) grp.id = `goal-grp-${idx + 1}`;
+          const grpTitleEl = grp.querySelector(".period-group-title");
+          const rawGrp = grpTitleEl ? (grpTitleEl.childNodes[0]?.textContent || grpTitleEl.textContent || "").trim() : `分组 ${idx + 1}`;
+          tocItems.push({ id: grp.id, label: rawGrp, level: 1 });
+          grp.querySelectorAll(".okr-card[id]").forEach((card) => {
+            const tEl = card.querySelector(".okr-title");
+            const pctEl = card.querySelector(".okr-pct-btn > span:last-child");
+            if (tEl) {
+              tocItems.push({
+                id: card.id,
+                label: (tEl.textContent || "").trim(),
+                level: 2,
+                meta: pctEl ? (pctEl.textContent || "").trim() : "",
+              });
+            }
+          });
+        });
+      } else {
+        goalsMainCol.querySelectorAll(".okr-card[id]").forEach((card) => {
+          const tEl = card.querySelector(".okr-title");
+          const pctEl = card.querySelector(".okr-pct-btn > span:last-child");
+          if (tEl) {
+            tocItems.push({
+              id: card.id,
+              label: (tEl.textContent || "").trim(),
+              level: 1,
+              meta: pctEl ? (pctEl.textContent || "").trim() : "",
+            });
+          }
+        });
+      }
+      window.ClothoComponents.mountTocRail(goalsTocMount, {
+        key: "goals-toc",
+        title: (window.ClothoI18n && window.ClothoI18n.t("toc.goals")) || "OKR 目录",
+        offsetTop: 88,
+        isActiveView: () => state.view === "goals",
+        items: tocItems,
+      });
+    }
 
     document.querySelectorAll("[data-gfilter]").forEach((btn) => {
       btn.onclick = () => {
@@ -5938,7 +6127,7 @@
       : `<div style="font-size:12px;color:var(--text-faint);margin-top:10px">尚未拆解关键结果 · 点击编辑图标可由 AI 自动提炼 KR</div>`;
 
     return `
-      <div class="okr-card ${g.is_draft ? "is-draft" : ""}">
+      <div class="okr-card ${g.is_draft ? "is-draft" : ""}" id="goal-card-${escapeHtml(g.id)}">
         <div class="okr-header">
           <div style="flex:1;min-width:220px">
             <div class="okr-title-row">
@@ -7234,6 +7423,17 @@
         btn.disabled = false;
       }
     };
+
+    const loginLangSel = document.getElementById("login-lang-select");
+    if (loginLangSel && window.ClothoI18n) {
+      loginLangSel.value = window.ClothoI18n.getLang();
+      loginLangSel.onchange = () => {
+        window.ClothoI18n.setLang(loginLangSel.value);
+      };
+      window.ClothoI18n.onChange((lang) => {
+        if (loginLangSel.value !== lang) loginLangSel.value = lang;
+      });
+    }
 
     window.addEventListener("clotho:unauthorized", () => showLogin("会话已过期，请重新登录。"));
   }

@@ -81,8 +81,6 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     logs: { group: "security_ops", anchor: "logs" },
   };
 
-  let _settingsTocScrollHandler = null;
-
   function resolveSettingsGroupAndAnchor(rawTab, isAdmin) {
     const mapped = LEGACY_TAB_TO_GROUP[rawTab] || { group: "system", anchor: null };
     if (mapped.anchor === "logs" && !isAdmin) {
@@ -96,51 +94,6 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     return grp.sections.filter((s) => !s.adminOnly || isAdmin);
   }
 
-  function bindSettingsTocNavigation(sections) {
-    const tocBtns = Array.from(document.querySelectorAll("#settings-toc-list [data-toc-sec]"));
-    if (!tocBtns.length) return;
-
-    const setActiveToc = (secId) => {
-      tocBtns.forEach((b) => {
-        const act = b.dataset.tocSec === secId;
-        b.classList.toggle("active", act);
-        b.setAttribute("aria-current", act ? "true" : "false");
-      });
-    };
-
-    tocBtns.forEach((btn) => {
-      btn.onclick = () => {
-        const secId = btn.dataset.tocSec;
-        const el = document.getElementById(`sec-${secId}`);
-        if (el) {
-          const top = el.getBoundingClientRect().top + window.scrollY - 88;
-          window.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
-          setActiveToc(secId);
-        }
-      };
-    });
-
-    if (_settingsTocScrollHandler) {
-      window.removeEventListener("scroll", _settingsTocScrollHandler);
-    }
-    _settingsTocScrollHandler = () => {
-      if (state.view !== "settings") {
-        window.removeEventListener("scroll", _settingsTocScrollHandler);
-        _settingsTocScrollHandler = null;
-        return;
-      }
-      let current = sections[0] ? sections[0].id : "";
-      for (const s of sections) {
-        const el = document.getElementById(`sec-${s.id}`);
-        if (!el) continue;
-        const rect = el.getBoundingClientRect();
-        if (rect.top <= 140) current = s.id;
-      }
-      if (current) setActiveToc(current);
-    };
-    window.addEventListener("scroll", _settingsTocScrollHandler, { passive: true });
-  }
-
   async function renderActiveSettingsTabContent(scrollAnchor = null) {
     const isAdmin = isCurrentUserAdmin();
     const { group: groupId, anchor } = resolveSettingsGroupAndAnchor(state.settingsTab, isAdmin);
@@ -148,7 +101,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     const targetAnchor = scrollAnchor || anchor;
     const sections = getVisibleSectionsForGroup(groupId, isAdmin);
     const bodyRoot = document.getElementById("settings-body");
-    const tocList = document.getElementById("settings-toc-list");
+    const tocMount = document.getElementById("settings-toc-mount");
     if (!bodyRoot) return;
 
     bodyRoot.innerHTML = sections
@@ -165,16 +118,15 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       )
       .join("");
 
-    if (tocList) {
-      tocList.innerHTML = sections
-        .map(
-          (s, idx) => `
-          <button type="button" class="settings-toc-link ${idx === 0 ? "active" : ""}" data-toc-sec="${s.id}" aria-current="${idx === 0 ? "true" : "false"}">
-            ${escapeHtml(s.label)}
-          </button>`
-        )
-        .join("");
-      bindSettingsTocNavigation(sections);
+    let tocHandle = null;
+    if (tocMount && window.ClothoComponents) {
+      tocHandle = window.ClothoComponents.mountTocRail(tocMount, {
+        key: "settings-toc",
+        title: "本页目录",
+        offsetTop: 88,
+        isActiveView: () => state.view === "settings",
+        items: sections.map((s) => ({ id: `sec-${s.id}`, label: s.label, level: 1 })),
+      });
     }
 
     const renderers = {
@@ -209,9 +161,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
         if (el) {
           const top = el.getBoundingClientRect().top + window.scrollY - 88;
           window.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
-          document.querySelectorAll("#settings-toc-list [data-toc-sec]").forEach((b) => {
-            b.classList.toggle("active", b.dataset.tocSec === targetAnchor);
-          });
+          if (tocHandle) tocHandle.setActive(`sec-${targetAnchor}`);
         }
       });
     }
@@ -250,12 +200,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
 
       <div class="settings-with-toc">
         <div id="settings-body" class="settings-main-col"></div>
-        <aside class="settings-toc-rail" aria-label="设置目录导航">
-          <div class="settings-toc-card">
-            <div class="settings-toc-title">本页目录</div>
-            <nav id="settings-toc-list" class="settings-toc-list"></nav>
-          </div>
-        </aside>
+        <div id="settings-toc-mount" class="cc-toc-mount"></div>
       </div>
     `;
 
@@ -673,6 +618,14 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     const curBgEffect = state.bgEffect || appCfg.bg_effect || "stars";
     const curGlassEnabled = state.liquidGlassEnabled !== undefined ? state.liquidGlassEnabled : appCfg.liquid_glass_enabled !== false;
     const curInteractionMode = state.interactionMode || appCfg.interaction_mode || "traditional";
+    const curLang = (window.ClothoI18n && window.ClothoI18n.getLang()) || appCfg.language || "zh-CN";
+    const langOptions = (window.ClothoI18n && window.ClothoI18n.getSupportedLangs()) || [
+      { code: "zh-CN", label: "简体中文" },
+      { code: "zh-TW", label: "繁體中文" },
+      { code: "en", label: "English" },
+      { code: "ja", label: "日本語" },
+    ];
+    const curLangLabel = (langOptions.find((l) => l.code === curLang) || langOptions[0]).label;
     const curOpacity = Number.isFinite(state.glassOpacity)
       ? state.glassOpacity
       : Number(appCfg.liquid_glass_opacity ?? 0.58);
@@ -681,6 +634,28 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     const bgLabelMap = { stars: "✦ 星星主题", snow: "下雪主题", off: "已关闭" };
 
     body.innerHTML = `
+      <div class="card" style="margin-bottom:18px">
+        <div class="card-header">
+          <h2 class="card-title" style="display:inline-flex;align-items:center;gap:6px">
+            <span>界面语言</span>
+            ${renderInfoTip("支持简体中文、繁体中文、English 与日本語，切换后立即生效并同步至账号配置")}
+          </h2>
+          <span class="badge badge-approved" id="settings-lang-badge" data-no-i18n>${escapeHtml(curLangLabel)}</span>
+        </div>
+        <div id="settings-lang-seg-slot" data-no-i18n>
+          ${
+            window.ClothoComponents
+              ? window.ClothoComponents.renderSegmented({
+                  id: "settings-lang-seg",
+                  ariaLabel: "Interface Language",
+                  value: curLang,
+                  options: langOptions.map((l) => ({ value: l.code, label: l.label })),
+                })
+              : ""
+          }
+        </div>
+      </div>
+
       <div class="card" style="margin-bottom:18px">
         <div class="card-header">
           <h2 class="card-title" style="display:inline-flex;align-items:center;gap:6px">
@@ -809,6 +784,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     let draftBgEffect = curBgEffect;
     let draftGlassEnabled = curGlassEnabled;
     let draftInteractionMode = curInteractionMode;
+    let draftLang = curLang;
     let draftOpacity = curOpacity;
     const slider = document.getElementById("glass-opacity-range");
     const badge = document.getElementById("glass-opacity-badge");
@@ -816,6 +792,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     const bgMotionRow = document.getElementById("bg-motion-row");
     const glassWrap = document.getElementById("glass-controls-wrap");
     const interactionBadge = document.getElementById("interaction-mode-badge");
+    const langBadge = document.getElementById("settings-lang-badge");
 
     const buildAppearancePayload = () => ({
       theme_mode: draftMode,
@@ -823,6 +800,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       liquid_glass_enabled: draftGlassEnabled,
       bg_effect: draftBgEffect,
       interaction_mode: draftInteractionMode,
+      language: draftLang,
     });
 
     const persistAppearanceQuietly = () => {
@@ -836,6 +814,16 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
         }).catch(() => null);
       }
     };
+
+    if (window.ClothoComponents) {
+      window.ClothoComponents.bindSegmented("settings-lang-seg", (nextLang) => {
+        draftLang = nextLang;
+        const found = langOptions.find((l) => l.code === nextLang);
+        if (langBadge && found) langBadge.textContent = found.label;
+        if (window.ClothoI18n) window.ClothoI18n.setLang(nextLang);
+        persistAppearanceQuietly();
+      });
+    }
 
     body.querySelectorAll("[data-settings-interaction]").forEach((btn) => {
       btn.onclick = () => {
@@ -1244,9 +1232,13 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
   function renderModelsSettingsTab(targetEl = null) {
     const body = targetEl || document.getElementById("sec-body-models") || document.getElementById("settings-body");
     if (!body) return;
-    const opts = [`<option value="">跟随默认主力模型</option>`]
-      .concat(state.providers.map((p) => `<option value="${p.id}">${escapeHtml(p.name)} (${escapeHtml(p.model_name)})</option>`))
-      .join("");
+    const providerSelectOpts = [{ value: "", label: "跟随默认主力模型" }].concat(
+      state.providers.map((p) => ({ value: p.id, label: `${p.name} (${p.model_name})` }))
+    );
+    const renderSel = (id, val) =>
+      window.ClothoComponents
+        ? window.ClothoComponents.renderSelect({ id, value: val || "", options: providerSelectOpts })
+        : `<select id="${id}" class="select"></select>`;
 
     body.innerHTML = `
       <div class="section-block">
@@ -1293,15 +1285,15 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
         <div class="grid-3">
           <div class="form-group">
             <label class="field-label">默认主力模型</label>
-            <select id="rt-default" class="select">${opts}</select>
+            ${renderSel("rt-default", state.routing.default_provider_id)}
           </div>
           <div class="form-group">
             <label class="field-label">规划草案 & 复盘模型</label>
-            <select id="rt-planning" class="select">${opts}</select>
+            ${renderSel("rt-planning", state.routing.planning_provider_id)}
           </div>
           <div class="form-group">
             <label class="field-label">突发动态重排模型</label>
-            <select id="rt-resched" class="select">${opts}</select>
+            ${renderSel("rt-resched", state.routing.reschedule_provider_id)}
           </div>
         </div>
         <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text-muted);margin:4px 0 14px;cursor:pointer">
@@ -2996,9 +2988,15 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       <div class="card">
         <div class="form-group">
           <label class="field-label" for="gen-tz">时区</label>
-          <select id="gen-tz" class="select">
-            ${tzCatalog.map((t) => `<option value="${escapeHtml(t.val)}" ${t.val === curTz ? "selected" : ""}>${escapeHtml(t.label)}</option>`).join("")}
-          </select>
+          ${
+            window.ClothoComponents
+              ? window.ClothoComponents.renderSelect({
+                  id: "gen-tz",
+                  value: curTz,
+                  options: tzCatalog.map((t) => ({ value: t.val, label: t.label })),
+                })
+              : `<select id="gen-tz" class="select">${tzCatalog.map((t) => `<option value="${escapeHtml(t.val)}" ${t.val === curTz ? "selected" : ""}>${escapeHtml(t.label)}</option>`).join("")}</select>`
+          }
         </div>
         <div class="grid-2">
           <div class="form-group"><label class="field-label">每日开工时间</label><div id="gen-ws-slot"></div></div>

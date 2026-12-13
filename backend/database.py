@@ -430,7 +430,10 @@ DEFAULT_APP_SETTINGS: Dict[str, Any] = {
     "appearance_config": {
         "theme_mode": "system",
         "liquid_glass_opacity": 0.58,
+        "liquid_glass_enabled": True,
         "bg_effect": "stars",
+        "interaction_mode": "traditional",
+        "language": "zh-CN",
     },
     "sync_config": {
         "auto_sync_enabled": True,

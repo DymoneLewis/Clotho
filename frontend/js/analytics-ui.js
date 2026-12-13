@@ -761,7 +761,7 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
         ${
           objEntries.length
             ? `
-        <div class="rev-okr-section">
+        <div class="rev-okr-section" id="rev-sec-okr">
           <div class="rev-section-head">
             <div class="rev-section-title">OKR 评估总览 ${renderInfoTip("按当前最新进展由高到低排列，默认展示前 3 行")}</div>
             <div class="rev-chart-kpis">
@@ -782,7 +782,7 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
         ${
           krItems.length
             ? `
-        <div class="rev-okr-section">
+        <div class="rev-okr-section" id="rev-sec-kr">
           <div class="rev-section-head">
             <div class="rev-section-title">KR 评估记录</div>
             <span class="rev-kpi-chip">${krItems.length} 项 · 每行 2 项 · 点击展开</span>
@@ -797,7 +797,7 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
             : ""
         }
 
-        <div class="rev-okr-section">
+        <div class="rev-okr-section" id="rev-sec-wb">
           <div class="rev-section-head">
             <div class="rev-section-title">自动回写变化</div>
             <div class="rev-chart-kpis">
@@ -1017,7 +1017,7 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
     })();
 
     return `
-      <div class="rev-core-visual-card">
+      <div class="rev-core-visual-card" id="rev-sec-core">
         <div class="rev-section-head" style="margin-bottom:12px">
           <div class="rev-section-title">核心执行数据 ${renderInfoTip("图表模式下以可视化指标替代纯文本核心数据表格；可随时切换右上角「纯文本」查看原始报告")}</div>
           <span class="rev-kpi-chip">共 ${total} 项日程</span>
@@ -1052,7 +1052,7 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
         ${statusBarHtml}
       </div>
 
-      <div class="rev-resched-visual-card">
+      <div class="rev-resched-visual-card" id="rev-sec-resched">
         <div class="rev-section-head" style="margin-bottom:10px">
           <div class="rev-section-title">动态重排记录 ${renderInfoTip("汇总本周期触发动态重排的场景分类、紧急插队与顺延影响")}</div>
           <div class="rev-chart-kpis">
@@ -1100,7 +1100,53 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
     `;
   }
 
+  function mountReviewToc(activeRev) {
+    const tocMount = document.getElementById("review-toc-mount");
+    const pane = document.getElementById("review-detail-pane");
+    if (!tocMount || !pane || !window.ClothoComponents) return;
+    if (!activeRev) {
+      window.ClothoComponents.destroyToc("review-toc");
+      tocMount.innerHTML = "";
+      return;
+    }
+    const items = [];
+    if (document.getElementById("agent-review-brief-card")) {
+      items.push({ id: "agent-review-brief-card", label: "30 秒速览", level: 1 });
+    }
+    if (document.getElementById("rev-sec-core")) {
+      items.push({ id: "rev-sec-core", label: "核心执行数据", level: 1 });
+    }
+    if (document.getElementById("rev-sec-resched")) {
+      items.push({ id: "rev-sec-resched", label: "动态重排记录", level: 1 });
+    }
+    if (document.getElementById("rev-sec-okr")) {
+      items.push({ id: "rev-sec-okr", label: "OKR 评估总览", level: 1 });
+    }
+    if (document.getElementById("rev-sec-kr")) {
+      items.push({ id: "rev-sec-kr", label: "KR 评估记录", level: 1 });
+    }
+    if (document.getElementById("rev-sec-wb")) {
+      items.push({ id: "rev-sec-wb", label: "自动回写变化", level: 1 });
+    }
+    const mdEl = pane.querySelector(".md-body");
+    if (mdEl) {
+      const mdHeadings = window.ClothoComponents.collectHeadingsFromContainer(mdEl, {
+        prefix: "rev-md-h",
+        selector: "h1, h2, h3",
+      });
+      mdHeadings.forEach((h) => items.push({ id: h.id, label: h.label, level: h.level }));
+    }
+    window.ClothoComponents.mountTocRail(tocMount, {
+      key: "review-toc",
+      title: (window.ClothoI18n && window.ClothoI18n.t("toc.reviews")) || "复盘目录",
+      offsetTop: 88,
+      isActiveView: () => state.view === "reviews",
+      items,
+    });
+  }
+
   function bindReviewDetailEvents(activeRev) {
+    mountReviewToc(activeRev);
     const pane = document.getElementById("review-detail-pane");
     if (!pane) return;
 
@@ -1251,8 +1297,11 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
                   .join("")
           }
         </div>
-        <div class="glass-panel review-detail-pane" id="review-detail-pane">
-          ${renderReviewDetailHtml(activeRev)}
+        <div class="doc-with-toc">
+          <div class="glass-panel review-detail-pane doc-main-col" id="review-detail-pane">
+            ${renderReviewDetailHtml(activeRev)}
+          </div>
+          <div id="review-toc-mount" class="cc-toc-mount"></div>
         </div>
       </div>
     `;

@@ -41,15 +41,55 @@ window.NotionPickers = (() => {
     return formatYMD(d.getFullYear(), d.getMonth() + 1, d.getDate());
   }
 
+  function getLangCode() {
+    return (window.ClothoI18n && window.ClothoI18n.getLang && window.ClothoI18n.getLang()) || "zh-CN";
+  }
+
+  function getWeekdaysHeader() {
+    const lang = getLangCode();
+    if (lang === "en") return ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+    if (lang === "ja") return ["月", "火", "水", "木", "金", "土", "日"];
+    return WEEKDAYS;
+  }
+
+  function getWeekdayNames() {
+    const lang = getLangCode();
+    if (lang === "en") return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    if (lang === "ja") return ["日", "月", "火", "水", "木", "金", "土"];
+    if (lang === "zh-TW") return ["週日", "週一", "週二", "週三", "週四", "週五", "週六"];
+    return WEEKDAY_CN;
+  }
+
   function friendlyDateLabel(ymd) {
-    if (!ymd) return "选择日期";
+    const lang = getLangCode();
+    if (!ymd) {
+      if (lang === "en") return "Pick date";
+      if (lang === "ja") return "日付を選択";
+      if (lang === "zh-TW") return "選擇日期";
+      return "选择日期";
+    }
     const today = dateOffsetYMD(0);
     const tomorrow = dateOffsetYMD(1);
     const yesterday = dateOffsetYMD(-1);
     const { y, m, d } = parseYMD(ymd);
     const dt = new Date(y, m - 1, d);
-    const wd = WEEKDAY_CN[dt.getDay()];
+    const wd = getWeekdayNames()[dt.getDay()];
     const curYear = new Date().getFullYear();
+    if (lang === "en") {
+      const mNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      const short = curYear === y ? `${mNames[m - 1]} ${d}` : `${mNames[m - 1]} ${d}, ${y}`;
+      if (ymd === today) return `Today · ${short}`;
+      if (ymd === tomorrow) return `Tomorrow · ${short}`;
+      if (ymd === yesterday) return `Yesterday · ${short}`;
+      return `${short} (${wd})`;
+    }
+    if (lang === "ja") {
+      const short = curYear === y ? `${m}月${d}日` : `${y}年${m}月${d}日`;
+      if (ymd === today) return `今日 · ${m}月${d}日`;
+      if (ymd === tomorrow) return `明日 · ${m}月${d}日`;
+      if (ymd === yesterday) return `昨日 · ${m}月${d}日`;
+      return `${short} (${wd})`;
+    }
     const short = curYear === y ? `${m}月${d}日` : `${y}年${m}月${d}日`;
     if (ymd === today) return `今天 · ${m}月${d}日`;
     if (ymd === tomorrow) return `明天 · ${m}月${d}日`;
@@ -451,20 +491,30 @@ window.NotionPickers = (() => {
           nextDay++;
         }
 
+        const lang = getLangCode();
+        const qLabels =
+          lang === "en"
+            ? { today: "Today", tmr: "Tomorrow", day2: "+2 Days", nextMon: "Next Mon", prev: "Prev month", next: "Next month", ym: `${viewY}-${pad2(viewM)}` }
+            : lang === "ja"
+            ? { today: "今日", tmr: "明日", day2: "明後日", nextMon: "来週月曜", prev: "前月", next: "翌月", ym: `${viewY}年 ${viewM}月` }
+            : lang === "zh-TW"
+            ? { today: "今天", tmr: "明天", day2: "後天", nextMon: "下週一", prev: "上個月", next: "下個月", ym: `${viewY}年 ${viewM}月` }
+            : { today: "今天", tmr: "明天", day2: "后天", nextMon: "下周一", prev: "上个月", next: "下个月", ym: `${viewY}年 ${viewM}月` };
+
         wrap.innerHTML = `
           <div class="np-quick-row" style="margin-bottom:10px">
-            <button type="button" class="np-quick-chip ${value === today ? "active" : ""}" data-qd="${today}">今天</button>
-            <button type="button" class="np-quick-chip ${value === dateOffsetYMD(1) ? "active" : ""}" data-qd="${dateOffsetYMD(1)}">明天</button>
-            <button type="button" class="np-quick-chip ${value === dateOffsetYMD(2) ? "active" : ""}" data-qd="${dateOffsetYMD(2)}">后天</button>
-            <button type="button" class="np-quick-chip ${value === nextMondayYMD() ? "active" : ""}" data-qd="${nextMondayYMD()}">下周一</button>
+            <button type="button" class="np-quick-chip ${value === today ? "active" : ""}" data-qd="${today}">${qLabels.today}</button>
+            <button type="button" class="np-quick-chip ${value === dateOffsetYMD(1) ? "active" : ""}" data-qd="${dateOffsetYMD(1)}">${qLabels.tmr}</button>
+            <button type="button" class="np-quick-chip ${value === dateOffsetYMD(2) ? "active" : ""}" data-qd="${dateOffsetYMD(2)}">${qLabels.day2}</button>
+            <button type="button" class="np-quick-chip ${value === nextMondayYMD() ? "active" : ""}" data-qd="${nextMondayYMD()}">${qLabels.nextMon}</button>
           </div>
           <div class="np-cal-head">
-            <button type="button" class="ghost-icon-btn np-cal-prev" title="上个月">‹</button>
-            <strong class="np-cal-month">${viewY}年 ${viewM}月</strong>
-            <button type="button" class="ghost-icon-btn np-cal-next" title="下个月">›</button>
+            <button type="button" class="ghost-icon-btn np-cal-prev" title="${qLabels.prev}">‹</button>
+            <strong class="np-cal-month">${qLabels.ym}</strong>
+            <button type="button" class="ghost-icon-btn np-cal-next" title="${qLabels.next}">›</button>
           </div>
           <div class="np-cal-weekdays">
-            ${WEEKDAYS.map((w) => `<span>${w}</span>`).join("")}
+            ${getWeekdaysHeader().map((w) => `<span>${w}</span>`).join("")}
           </div>
           <div class="np-cal-grid">
             ${cells

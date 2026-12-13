@@ -171,6 +171,7 @@ def get_settings():
     # Mask sensitive fields
     all_cfg["notion_config"] = notion_sync.get_config(include_token=False)
     all_cfg["security_config"] = crypto_vault.get_public_config()
+    all_cfg["obsidian_config"] = integrations_service.get_obsidian_config()
     all_cfg["apple_calendar_config"] = integrations_service.get_apple_calendar_config(include_secret=False)
     all_cfg.pop("vapid_keys", None)
     return {
@@ -217,12 +218,16 @@ def update_settings(payload: SettingsUpdate):
                 inter_mode = str(val.get("interaction_mode") or cur_app.get("interaction_mode") or "traditional").lower()
                 if inter_mode not in ("traditional", "agent"):
                     inter_mode = "traditional"
+                lang = str(val.get("language") or cur_app.get("language") or "zh-CN").strip()
+                if lang not in ("zh-CN", "zh-TW", "en", "ja"):
+                    lang = "zh-CN"
                 val = {
                     "theme_mode": mode,
                     "liquid_glass_opacity": opacity,
                     "liquid_glass_enabled": lg_enabled,
                     "bg_effect": bg_effect,
                     "interaction_mode": inter_mode,
+                    "language": lang,
                 }
             elif field == "sync_config" and isinstance(val, dict):
                 cur_sync = db.get_setting("sync_config", {}) or {}
