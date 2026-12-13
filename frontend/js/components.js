@@ -377,45 +377,29 @@ window.ClothoComponents = (() => {
     } = opts;
     if (!items.length) return "";
 
-    const barsHtml = items
+    const rowsHtml = items
       .map((it, idx) => {
         const w = computeTocBarWidthPx(it.label);
         return `
-          <span
-            class="cc-toc-bar-row ${it.level >= 2 ? "is-sub" : ""} ${idx === 0 ? "active" : ""}"
-            data-toc-bar-for="${esc(it.id)}"
-          >
-            <span class="cc-toc-bar" style="width:${w}px"></span>
-          </span>`;
+        <button
+          type="button"
+          class="cc-toc-line-btn ${it.level >= 2 ? "is-sub" : ""} ${idx === 0 ? "active" : ""}"
+          data-toc-target="${esc(it.id)}"
+          aria-current="${idx === 0 ? "true" : "false"}"
+          aria-label="${esc(it.label)}"
+        >
+          <span class="cc-toc-bar" style="width:${w}px" aria-hidden="true"></span>
+          <span class="cc-toc-pill">
+            <span class="cc-toc-label">${esc(it.label)}</span>
+            ${it.meta ? `<span class="cc-toc-meta">${esc(it.meta)}</span>` : ""}
+          </span>
+        </button>`;
       })
       .join("");
 
-    const linksHtml = items
-      .map(
-        (it, idx) => `
-        <button
-          type="button"
-          class="cc-toc-item ${it.level >= 2 ? "is-sub" : ""} ${idx === 0 ? "active" : ""}"
-          data-toc-target="${esc(it.id)}"
-          aria-current="${idx === 0 ? "true" : "false"}"
-          title="${esc(it.label)}"
-        >
-          <span class="cc-toc-label">${esc(it.label)}</span>
-          ${it.meta ? `<span class="cc-toc-meta">${esc(it.meta)}</span>` : ""}
-        </button>`
-      )
-      .join("");
-
     return `
-      <aside ${railId ? `id="${esc(railId)}"` : ""} class="cc-toc-rail ${compact ? "is-compact" : ""} ${esc(className)}" aria-label="${esc(title)}" tabindex="0">
-        <div class="cc-toc-bars" aria-hidden="true">${barsHtml}</div>
-        <div class="cc-toc-popover">
-          <div class="cc-toc-head">
-            <span class="cc-toc-title">${esc(title)}</span>
-            <span class="cc-toc-count">${items.length}</span>
-          </div>
-          <nav class="cc-toc-list">${linksHtml}</nav>
-        </div>
+      <aside ${railId ? `id="${esc(railId)}"` : ""} class="cc-toc-rail ${compact ? "is-compact" : ""} ${esc(className)}" aria-label="${esc(title)}">
+        <nav class="cc-toc-line-list">${rowsHtml}</nav>
       </aside>
     `;
   }
@@ -486,7 +470,6 @@ window.ClothoComponents = (() => {
     `;
 
     const allBtns = Array.from(mountEl.querySelectorAll("[data-toc-target]"));
-    const allBars = Array.from(mountEl.querySelectorAll("[data-toc-bar-for]"));
     const mobileDetails = mountEl.querySelector(".cc-toc-mobile-bar");
 
     const setActive = (targetId) => {
@@ -494,9 +477,6 @@ window.ClothoComponents = (() => {
         const act = b.dataset.tocTarget === targetId;
         b.classList.toggle("active", act);
         b.setAttribute("aria-current", act ? "true" : "false");
-      });
-      allBars.forEach((bar) => {
-        bar.classList.toggle("active", bar.dataset.tocBarFor === targetId);
       });
     };
 

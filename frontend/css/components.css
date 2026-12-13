@@ -2868,24 +2868,26 @@ select.select::picker-icon,
   width: 44px;
   margin-left: auto;
   padding: 6px 0;
-  outline: none;
 }
-.cc-toc-bars {
+.cc-toc-line-list {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 10px;
-  padding: 6px 2px;
-  cursor: pointer;
-  transition: opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1), transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
-  transform-origin: right top;
+  gap: 2px;
 }
-.cc-toc-bar-row {
+.cc-toc-line-btn {
+  position: relative;
   display: flex;
-  justify-content: flex-end;
   align-items: center;
-  width: 100%;
-  height: 4px;
+  justify-content: flex-end;
+  width: 44px;
+  height: 22px;
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font-family: inherit;
+  outline: none;
 }
 .cc-toc-bar {
   display: block;
@@ -2893,66 +2895,67 @@ select.select::picker-icon,
   border-radius: 999px;
   background: var(--text-faint);
   opacity: 0.42;
-  transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.18s ease, opacity 0.18s ease, height 0.18s ease;
+  transform-origin: right center;
+  transition: opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1), transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.18s ease, height 0.18s ease;
 }
-.cc-toc-bar-row.is-sub .cc-toc-bar {
+.cc-toc-line-btn.is-sub .cc-toc-bar {
   height: 2px;
   opacity: 0.28;
 }
-.cc-toc-bar-row.active .cc-toc-bar {
+.cc-toc-line-btn.active .cc-toc-bar {
   height: 3px;
   background: var(--text-strong);
   opacity: 0.96;
 }
-.cc-toc-popover {
+.cc-toc-pill {
   position: absolute;
-  top: -4px;
   right: 0;
-  width: 244px;
-  max-width: min(260px, 76vw);
-  max-height: calc(100dvh - 116px);
-  overflow-y: auto;
-  padding: 12px 10px;
-  border-radius: var(--radius);
+  top: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  max-width: min(248px, 72vw);
+  padding: 0 11px;
+  border-radius: 999px;
   border: 1px solid var(--glass-border, var(--border));
-  background: rgba(255, 255, 255, 0.94);
-  backdrop-filter: saturate(180%) blur(24px);
-  -webkit-backdrop-filter: saturate(180%) blur(24px);
-  box-shadow: var(--glass-shadow-float, 0 14px 36px rgba(0, 0, 0, 0.14));
-  transform-origin: right top;
-  transform: scale(0.86) translateX(10px);
+  background: rgba(255, 255, 255, 0.95);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.12);
+  color: var(--text-strong);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transform-origin: right center;
+  transform: translateY(-50%) scale(0.78) translateX(6px);
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1), transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 2;
+  transition: opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1), transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease;
 }
-[data-theme="dark"] .cc-toc-popover {
-  background: rgba(28, 28, 32, 0.94);
+[data-theme="dark"] .cc-toc-pill {
+  background: rgba(28, 28, 32, 0.95);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
 }
-.cc-toc-rail:hover .cc-toc-bars,
-.cc-toc-rail:focus-within .cc-toc-bars {
+.cc-toc-line-btn.active .cc-toc-pill {
+  font-weight: 600;
+  border-color: var(--text-strong);
+}
+.cc-toc-line-btn:hover,
+.cc-toc-line-btn:focus-visible {
+  z-index: 20;
+}
+.cc-toc-line-btn:hover .cc-toc-bar,
+.cc-toc-line-btn:focus-visible .cc-toc-bar {
   opacity: 0;
-  transform: scaleX(1.25);
+  transform: scaleX(1.35);
 }
-.cc-toc-rail:hover .cc-toc-popover,
-.cc-toc-rail:focus-within .cc-toc-popover {
+.cc-toc-line-btn:hover .cc-toc-pill,
+.cc-toc-line-btn:focus-visible .cc-toc-pill {
   opacity: 1;
   pointer-events: auto;
-  transform: scale(1) translateX(0);
-}
-.cc-toc-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 2px 8px 8px;
-  margin-bottom: 4px;
-  border-bottom: 1px solid var(--border-secondary);
-}
-.cc-toc-title {
-  font-size: 11.5px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--text-faint);
+  transform: translateY(-50%) scale(1) translateX(0);
 }
 .cc-toc-count {
   font-size: 11px;
@@ -2961,11 +2964,6 @@ select.select::picker-icon,
   background: var(--surface-subtle);
   padding: 1px 6px;
   border-radius: 999px;
-}
-.cc-toc-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
 }
 .cc-toc-item {
   display: flex;
