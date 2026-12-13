@@ -31,6 +31,7 @@ def client(tmp_path: Path, monkeypatch):
     import backend.services.backup_service as bkp_mod
     import backend.services.crypto_vault as cv_mod
     import backend.services.export_service as exp_mod
+    import backend.services.growth_service as gr_mod
     import backend.services.integrations_service as int_mod
     import backend.services.llm_router as lr_mod
     import backend.services.notifier as ntf_mod
@@ -40,7 +41,7 @@ def client(tmp_path: Path, monkeypatch):
     import backend.services.sop_engine as se_mod
     import backend.services.trash_service as trash_mod
 
-    for mod in (db_mod, main_mod, ar_mod, auth_mod, pr_mod, prov_mod, sch_mod):
+    for mod in (db_mod, main_mod, ar_mod, auth_mod, pr_mod, prov_mod, sch_mod, gr_mod):
         monkeypatch.setattr(mod, "db", test_db)
     monkeypatch.setattr(lr_mod.llm_router, "db", test_db)
     monkeypatch.setattr(se_mod.sop_engine, "db", test_db)
@@ -4018,7 +4019,7 @@ def test_parse_natural_task_and_create_sync_targets(client: TestClient):
 
 
 def test_skill_tree_achievements_and_challenges_lifecycle(client: TestClient):
-    # Seed a tagged goal & completed task so skill tree has real branches
+    # 1. Seed a tagged goal & 1 completed task (1h): hardcore 10,000h gate must NOT unlock Stage I yet
     g_res = client.post(
         "/api/goals",
         json={
@@ -4041,45 +4042,165 @@ def test_skill_tree_achievements_and_challenges_lifecycle(client: TestClient):
     assert g_res.status_code == 200
     goal_id = g_res.json()["goal"]["id"]
 
-    t_res = client.post(
+    t1 = client.post(
         "/api/tasks",
         json={
-            "title": "色彩临摹训练",
+            "title": "色彩临摹训练 #1",
             "priority": "P0",
             "scheduled_date": "2026-12-20",
             "start_time": "09:00",
             "end_time": "10:00",
             "goal_id": goal_id,
         },
-    )
-    t_id = t_res.json()["task"]["id"]
-    client.patch(f"/api/tasks/{t_id}", json={"status": "done", "progress_note": "完成 2 张色稿"})
+    ).json()["task"]["id"]
+    client.patch(f"/api/tasks/{t1}", json={"status": "done", "progress_note": "完成第 1 张色彩构成临摹并记录色温总结"})
 
-    # Fetch skill tree snapshot
-    st = client.get("/api/profile/skill-tree")
+    st_early = client.get("/api/growth/overview")
+    assert st_early.status_code == 200
+    early_snap = st_early.json()
+    assert early_snap["summary"]["xp_breakdown"]["tasks_xp"] == 20  # P0(+12) + note>=10(+3) + deep>=60m(+5)
+    assert early_snap["summary"]["total_xp"] == 40  # tasks_xp(20) + core_first_spark(20)
+    assert early_snap["summary"]["level"] == 1
+    draw_early = next(b for b in early_snap["branches"] if b["tag_name"] == "画画")
+    assert len(draw_early["nodes"]) == 6  # 6-stage 10,000-hour ladder
+    assert draw_early["nodes"][-1]["title"] == "万时宗师"
+    assert draw_early["unlocked_nodes"] == 0  # Requires >=3 tasks AND >=2h for Stage I
+
+    # 2. Complete 2 more tasks (total 3 tasks, 3h) -> Stage I「破冰立意」+ core achievement「破冰落笔」unlock!
+    for idx, dt_str in enumerate(("2026-12-21", "2026-12-22"), start=2):
+        tid = client.post(
+            "/api/tasks",
+            json={
+                "title": f"色彩临摹训练 #{idx}",
+                "priority": "P1",
+                "scheduled_date": dt_str,
+                "start_time": "09:00",
+                "end_time": "10:00",
+                "goal_id": goal_id,
+            },
+        ).json()["task"]["id"]
+        client.patch(f"/api/tasks/{tid}", json={"status": "done", "progress_note": f"完成第 {idx} 张色稿复盘，记录冷暖过渡"})
+
+    st = client.get("/api/profile/skill-tree")  # backward-compatible alias
     assert st.status_code == 200
     snap = st.json()
-    assert snap["summary"]["total_xp"] > 0
-    assert any(b["tag_name"] == "画画" for b in snap["branches"])
     draw_branch = next(b for b in snap["branches"] if b["tag_name"] == "画画")
-    assert draw_branch["unlocked_nodes"] >= 2  # Goal seeded + >=50% progress!
-    assert len(snap["achievements"]) >= 6
+    assert draw_branch["unlocked_nodes"] == 1
+    assert draw_branch["nodes"][0]["unlocked"] is True
+    assert draw_branch["nodes"][0]["title"] == "破冰立意"
+    assert draw_branch["nodes"][2]["title"] == "独当一面"
+    assert "197" in draw_branch["nodes"][2]["shortfall"]
+    assert draw_branch["benchmark"]["stage_title"]
+    assert len(snap["achievements"]) >= 8
+    first_spark = next(a for a in snap["achievements"] if a["slug"] == "core_first_spark")
+    assert first_spark["unlocked"] is True
+    assert first_spark["my_rank"] == 1
+    assert first_spark["discovered_by_name"]
 
-    # Generate challenges, accept one to today's schedule, and complete one for XP
-    gen = client.post("/api/profile/skill-tree/challenges/generate", json={"count": 2})
+    # 3. Equip domain title + toggle anonymity preference
+    eq = client.post(
+        "/api/growth/equip-title",
+        json={"title": draw_branch["benchmark"]["stage_title"]},
+    )
+    assert eq.status_code == 200
+    assert eq.json()["growth"]["summary"]["equipped_title"] == draw_branch["benchmark"]["stage_title"]
+
+    priv = client.post("/api/growth/privacy", json={"achievement_anonymous": True})
+    assert priv.status_code == 200
+    assert priv.json()["growth"]["summary"]["achievement_anonymous"] is True
+    client.post("/api/growth/privacy", json={"achievement_anonymous": False})
+
+    # 4. Generate challenges, swap one, claim to today's schedule, and verify auto-settle on task completion
+    gen = client.post("/api/growth/challenges/generate", json={"count": 3})
     assert gen.status_code == 200
     created = gen.json()["created"]
-    assert len(created) >= 1
+    assert len(created) == 3
+
+    swap_res = client.post(f"/api/growth/challenges/{created[1]['id']}/swap")
+    assert swap_res.status_code == 200
+    swapped_ch = swap_res.json().get("challenge") or (swap_res.json().get("created") or [{}])[0]
+    assert swapped_ch.get("id") and swapped_ch["id"] != created[1]["id"]
+
     ch_id = created[0]["id"]
+    claim = client.post(f"/api/growth/challenges/{ch_id}/claim")
+    assert claim.status_code == 200
+    linked_task = claim.json()["task"]
+    assert "挑战" in linked_task["title"]
 
-    acc = client.post(f"/api/profile/skill-tree/challenges/{ch_id}/accept-task")
-    assert acc.status_code == 200
-    assert "挑战" in acc.json()["task"]["title"]
+    # Completing the linked task auto-settles the challenge!
+    done_res = client.patch(f"/api/tasks/{linked_task['id']}", json={"status": "done", "progress_note": "专注完成微挑战闭环"})
+    assert done_res.status_code == 200
+    ge = done_res.json().get("growth_events") or {}
+    assert len(ge.get("auto_settled_challenges") or []) == 1
+    assert ge["auto_settled_challenges"][0]["id"] == ch_id
 
-    comp = client.post(f"/api/profile/skill-tree/challenges/{ch_id}/complete")
-    assert comp.status_code == 200
-    assert comp.json()["xp_earned"] >= 30
-    assert comp.json()["skill_tree"]["summary"]["completed_challenges"] >= 1
+    after_snap = client.get("/api/growth/overview").json()
+    assert after_snap["summary"]["completed_challenges"] >= 1
+
+
+def test_growth_emergent_global_achievements_and_custom_contracts(client: TestClient):
+    # 1. User 1 reaches 1000 张速写 -> automatically mints global emergent achievement with discoverer signature
+    g_res = client.post(
+        "/api/goals",
+        json={
+            "title": "千张人体速写修炼",
+            "level": "year",
+            "period_key": "2026",
+            "tag": "画画",
+            "key_results": [
+                {
+                    "title": "完成 1000 张速写",
+                    "target_value": 1000,
+                    "current_value": 1000,
+                    "unit": "张",
+                    "weight": 100,
+                    "tag": "画画",
+                }
+            ],
+        },
+    )
+    assert g_res.status_code == 200
+
+    ov1 = client.get("/api/growth/overview").json()
+    emergent = [a for a in ov1["achievements"] if a["kind"] == "emergent" and "1000" in a["title"]]
+    assert len(emergent) == 1
+    e_ach = emergent[0]
+    assert e_ach["unlocked"] is True
+    assert e_ach["is_discoverer"] is True
+    assert e_ach["my_rank"] == 1
+    assert e_ach["rarity"] == "legendary"
+    assert ov1["summary"]["discovered_by_me"] >= 1
+
+    # 2. Personal Legend Contract -> create & complete public contract mints a global custom achievement
+    c_res = client.post(
+        "/api/growth/contracts",
+        json={
+            "title": "独立出版个人速写画册",
+            "description": "精选 100 张代表作排版印制实体画册",
+            "tag_name": "画画",
+            "is_public": True,
+        },
+    )
+    assert c_res.status_code == 200
+    contract_id = c_res.json()["contract"]["id"]
+
+    c_done = client.post(f"/api/growth/contracts/{contract_id}/complete")
+    assert c_done.status_code == 200
+    assert c_done.json()["minted"] is not None
+    assert c_done.json()["minted"]["title"] == "独立出版个人速写画册"
+
+    # 3. Register & login a second user -> sees User 1's minted emergent achievement as mystery card with discoverer credit!
+    reg = client.post("/api/auth/register", json={"username": "PainterB", "password": "password123"})
+    assert reg.status_code == 200
+    token_b = reg.json()["token"]
+    ov2 = client.get("/api/growth/overview", headers={"Authorization": f"Bearer {token_b}"}).json()
+    shared = [a for a in ov2["achievements"] if a["slug"] == e_ach["slug"]]
+    assert len(shared) == 1
+    assert shared[0]["unlocked"] is False
+    assert shared[0]["is_mystery"] is True
+    assert shared[0]["discovered_by_name"] == e_ach["discovered_by_name"]
+    assert shared[0]["clue_text"]
+
 
 
 

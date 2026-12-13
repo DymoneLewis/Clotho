@@ -608,6 +608,23 @@ class DraftsMixin:
                 ),
             )
 
+        # Auto-deal 3 switchable plan-linked micro-challenges whenever a new plan draft is generated
+        try:
+            from backend.services.growth_service import generate_plan_challenges
+            plan_tags: List[str] = []
+            for t in (structured.get("tasks") or []):
+                gt = str(t.get("goal_tag") or "").strip()
+                if gt and gt not in plan_tags:
+                    plan_tags.append(gt)
+            generate_plan_challenges(
+                plan_draft_id=draft_id,
+                preferred_tags=plan_tags or None,
+                count=3,
+                replace_unclaimed=True,
+            )
+        except Exception:
+            pass
+
         return self.get_draft_detail(draft_id)
 
     async def revise_plan_draft(
@@ -747,6 +764,23 @@ class DraftsMixin:
                 "UPDATE draft_comments SET resolved = 1 WHERE draft_id = ? AND resolved = 0",
                 (draft_id,),
             )
+
+        # Auto-deal 3 switchable plan-linked micro-challenges whenever a new plan draft is generated
+        try:
+            from backend.services.growth_service import generate_plan_challenges
+            plan_tags: List[str] = []
+            for t in (structured.get("tasks") or []):
+                gt = str(t.get("goal_tag") or "").strip()
+                if gt and gt not in plan_tags:
+                    plan_tags.append(gt)
+            generate_plan_challenges(
+                plan_draft_id=draft_id,
+                preferred_tags=plan_tags or None,
+                count=3,
+                replace_unclaimed=True,
+            )
+        except Exception:
+            pass
 
         return self.get_draft_detail(draft_id)
 
@@ -978,6 +1012,23 @@ class DraftsMixin:
                 "UPDATE plan_drafts SET status = 'approved', updated_at = ? WHERE id = ?",
                 (now_iso, draft_id),
             )
+
+        # Ensure 3 plan-linked micro-challenges are ready when user adopts a plan
+        try:
+            from backend.services.growth_service import generate_plan_challenges
+            plan_tags_app: List[str] = []
+            for t in (structured.get("tasks") or []):
+                gt = str(t.get("goal_tag") or "").strip()
+                if gt and gt not in plan_tags_app:
+                    plan_tags_app.append(gt)
+            generate_plan_challenges(
+                plan_draft_id=draft_id,
+                preferred_tags=plan_tags_app or None,
+                count=3,
+                replace_unclaimed=True,
+            )
+        except Exception:
+            pass
 
         return {
             "draft": self.get_draft_detail(draft_id),

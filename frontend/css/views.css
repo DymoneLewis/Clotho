@@ -3389,6 +3389,10 @@
   gap: 6px;
   position: relative;
 }
+.skill-node-track.is-6stage {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+}
 .skill-node {
   position: relative;
   display: flex;
@@ -3397,6 +3401,224 @@
   text-align: center;
   gap: 4px;
   min-width: 0;
+  border: none;
+  background: transparent;
+  padding: 4px 2px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background-color 0.16s ease;
+}
+.skill-node:hover,
+.skill-node.is-selected {
+  background: var(--surface-hover);
+}
+.skill-node.is-selected .skill-node-dot {
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+.growth-hero-card {
+  padding: 20px 22px;
+}
+.growth-identity-block {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.growth-tab-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.growth-tab-toolbar-hint {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  line-height: 1.5;
+  flex: 1;
+  min-width: 240px;
+}
+.growth-filter-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.growth-benchmark-box {
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.growth-bm-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.growth-bm-stage {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+.growth-bm-ctx {
+  font-size: 12.5px;
+  color: var(--text);
+  line-height: 1.55;
+}
+.growth-bm-next {
+  font-size: 12px;
+  color: var(--text-muted);
+  padding-top: 4px;
+  border-top: 1px dashed var(--border-secondary);
+}
+.growth-node-detail-bar {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+.growth-node-detail-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-strong);
+}
+.growth-node-detail-req {
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+.growth-node-detail-gap {
+  color: var(--text-strong);
+  font-weight: 500;
+}
+.ach-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ach-rarity-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+.ach-rarity-pill.is-common { background: var(--pill-gray-bg); color: var(--pill-gray-text); border-color: var(--pill-gray-border); }
+.ach-rarity-pill.is-rare { background: var(--pill-blue-bg); color: var(--pill-blue-text); border-color: var(--pill-blue-border); }
+.ach-rarity-pill.is-epic { background: var(--pill-purple-bg); color: var(--pill-purple-text); border-color: var(--pill-purple-border); }
+.ach-rarity-pill.is-legendary { background: var(--gold-bg); color: var(--gold); border-color: var(--gold-border); }
+.ach-card.is-unlocked.is-rarity-legendary {
+  border-color: var(--gold-border);
+}
+.ach-card.is-mystery {
+  border-style: dashed;
+  opacity: 0.86;
+}
+.ach-meaning {
+  font-size: 12px;
+  color: var(--text);
+  line-height: 1.5;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+.ach-discoverer-plaque {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.ach-discoverer-plaque.is-me {
+  background: var(--gold-bg);
+  border-color: var(--gold-border);
+  color: var(--text-strong);
+}
+.ach-discoverer-plaque.is-virgin {
+  border-style: dashed;
+}
+.growth-rules-table {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.growth-rules-row {
+  display: grid;
+  grid-template-columns: 1.2fr 0.9fr 1.2fr;
+  gap: 10px;
+  align-items: center;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-secondary);
+  font-size: 12.5px;
+}
+.growth-rules-xp {
+  font-weight: 700;
+  color: var(--success);
+  font-variant-numeric: tabular-nums;
+}
+.growth-rules-cap {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.growth-title-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.growth-title-pick-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-strong);
+  font-size: 13.5px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+.growth-title-pick-btn:hover,
+.growth-title-pick-btn.is-active {
+  border-color: var(--text-strong);
+  background: var(--surface-subtle);
+}
+@media (max-width: 720px) {
+  .skill-node-track.is-6stage {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    row-gap: 10px;
+  }
+  .skill-node-track.is-6stage .skill-node-connector {
+    display: none;
+  }
+  .growth-rules-row {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
 }
 .skill-node-connector {
   position: absolute;

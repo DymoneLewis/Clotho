@@ -333,10 +333,74 @@ CREATE TABLE IF NOT EXISTS user_challenges (
     tag_name TEXT NOT NULL DEFAULT '',
     title TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
-    xp_reward INTEGER NOT NULL DEFAULT 30,
+    xp_reward INTEGER NOT NULL DEFAULT 20,
+    duration_minutes INTEGER NOT NULL DEFAULT 30,
+    plan_draft_id TEXT NOT NULL DEFAULT '',
+    linked_task_id TEXT NOT NULL DEFAULT '',
+    source_kr_title TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'completed', 'dismissed')),
+    claimed_at TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     completed_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS user_skill_benchmarks (
+    tag_name TEXT PRIMARY KEY,
+    stage_title TEXT NOT NULL DEFAULT '',
+    industry_context TEXT NOT NULL DEFAULT '',
+    next_milestone TEXT NOT NULL DEFAULT '',
+    total_hours_snapshot REAL NOT NULL DEFAULT 0,
+    completed_tasks_snapshot INTEGER NOT NULL DEFAULT 0,
+    model_used TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS user_achievements (
+    achievement_id TEXT PRIMARY KEY,
+    unlocked_at TEXT NOT NULL,
+    unlock_rank INTEGER NOT NULL DEFAULT 1,
+    snapshot_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS user_custom_milestones (
+    id TEXT PRIMARY KEY,
+    tag_name TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    target_metric TEXT NOT NULL DEFAULT '',
+    linked_goal_id TEXT NOT NULL DEFAULT '',
+    is_public INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'completed', 'dismissed')),
+    completed_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS global_achievements (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    domain TEXT NOT NULL DEFAULT '通用',
+    rarity TEXT NOT NULL DEFAULT 'rare' CHECK(rarity IN ('common', 'rare', 'epic', 'legendary')),
+    kind TEXT NOT NULL DEFAULT 'emergent' CHECK(kind IN ('core', 'emergent', 'custom')),
+    description TEXT NOT NULL DEFAULT '',
+    real_world_meaning TEXT NOT NULL DEFAULT '',
+    clue_text TEXT NOT NULL DEFAULT '',
+    rule_json TEXT NOT NULL DEFAULT '{}',
+    xp_reward INTEGER NOT NULL DEFAULT 30,
+    discovered_by_user_id TEXT NOT NULL DEFAULT '',
+    discovered_by_name TEXT NOT NULL DEFAULT '',
+    discovered_at TEXT NOT NULL DEFAULT '',
+    unlock_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS global_achievement_unlocks (
+    achievement_id TEXT NOT NULL REFERENCES global_achievements(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL,
+    user_display_name TEXT NOT NULL DEFAULT '',
+    unlocked_at TEXT NOT NULL,
+    unlock_rank INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (achievement_id, user_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_goals_level_period ON goals(level, period_key);
@@ -687,6 +751,18 @@ class Database:
             for col_name, col_def in task_migrations:
                 if col_name not in task_cols:
                     conn.execute(f"ALTER TABLE tasks ADD COLUMN {col_name} {col_def}")
+
+            ch_cols = {row["name"] for row in conn.execute("PRAGMA table_info(user_challenges)").fetchall()}
+            ch_migrations = [
+                ("duration_minutes", "INTEGER NOT NULL DEFAULT 30"),
+                ("plan_draft_id", "TEXT NOT NULL DEFAULT ''"),
+                ("linked_task_id", "TEXT NOT NULL DEFAULT ''"),
+                ("source_kr_title", "TEXT NOT NULL DEFAULT ''"),
+                ("claimed_at", "TEXT NOT NULL DEFAULT ''"),
+            ]
+            for col_name, col_def in ch_migrations:
+                if col_name not in ch_cols:
+                    conn.execute(f"ALTER TABLE user_challenges ADD COLUMN {col_name} {col_def}")
 
             rse_cols = {row["name"] for row in conn.execute("PRAGMA table_info(reschedule_events)").fetchall()}
             for col_name, col_def in (

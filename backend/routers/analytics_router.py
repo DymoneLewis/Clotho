@@ -417,376 +417,139 @@ async def send_test_notification():
     return {"ok": True, "results": res}
 
 
-# ---------- User Skill Tree, Achievements & Mini Challenges ----------
-def _compute_skill_tree_snapshot() -> Dict[str, Any]:
-    with db.session() as conn:
-        tag_rows = conn.execute(
-            "SELECT DISTINCT name FROM goal_tags WHERE deleted_at = '' ORDER BY created_at ASC"
-        ).fetchall()
-        goals = [
-            dict(r)
-            for r in conn.execute(
-                "SELECT id, title, level, progress, tag, status FROM goals WHERE deleted_at = '' AND is_draft = 0"
-            ).fetchall()
-        ]
-        krs = [
-            dict(r)
-            for r in conn.execute(
-                "SELECT id, goal_id, title, progress, current_value, target_value, tag FROM key_results"
-            ).fetchall()
-        ]
-        tasks = [
-            dict(r)
-            for r in conn.execute(
-                "SELECT id, title, priority, status, duration_minutes, goal_id, recurrence_rule, schedule_mode FROM tasks WHERE deleted_at = '' AND status != 'cancelled'"
-            ).fetchall()
-        ]
-        review_cnt = int(
-            conn.execute("SELECT COUNT(*) AS c FROM reviews WHERE deleted_at = ''").fetchone()["c"]
-        )
-        challenges = [
-            dict(r)
-            for r in conn.execute(
-                "SELECT * FROM user_challenges WHERE status != 'dismissed' ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, created_at DESC LIMIT 20"
-            ).fetchall()
-        ]
-
-    tag_set: List[str] = []
-    for r in tag_rows:
-        nm = str(r["name"] or "").strip()
-        if nm and nm not in tag_set:
-            tag_set.append(nm)
-    for g in goals:
-        nm = str(g.get("tag") or "").strip()
-        if nm and nm not in tag_set:
-            tag_set.append(nm)
-    for kr in krs:
-        nm = str(kr.get("tag") or "").strip()
-        if nm and nm not in tag_set:
-            tag_set.append(nm)
-    if not tag_set:
-        tag_set = ["效率精进"]
-
-    done_tasks = [t for t in tasks if t["status"] in ("done", "deferred_done")]
-    p0_tasks = [t for t in tasks if t["priority"] == "P0"]
-    p0_done = [t for t in p0_tasks if t["status"] in ("done", "deferred_done")]
-    p0_rate = round((len(p0_done) / len(p0_tasks)) * 100) if p0_tasks else 0
-    recur_cnt = sum(1 for t in tasks if t.get("recurrence_rule"))
-    loose_done_cnt = sum(1 for t in done_tasks if t.get("schedule_mode") == "loose")
-    comp_challenges = [c for c in challenges if c["status"] == "completed"]
-
-    branches: List[Dict[str, Any]] = []
-    total_xp = 0
-    total_lit_nodes = 0
-
-    for tag in tag_set:
-        t_goals = [g for g in goals if (g.get("tag") or "").strip() == tag]
-        t_goal_ids = {g["id"] for g in t_goals}
-        t_krs = [kr for kr in krs if (kr.get("tag") or "").strip() == tag or kr["goal_id"] in t_goal_ids]
-        for kr in t_krs:
-            t_goal_ids.add(kr["goal_id"])
-        t_done = [
-            t
-            for t in done_tasks
-            if (t.get("goal_id") and t["goal_id"] in t_goal_ids) or (tag != "效率精进" and tag in (t.get("title") or ""))
-        ]
-        if tag == "效率精进" and not t_done:
-            t_done = done_tasks
-        t_ch_done = [c for c in comp_challenges if (c.get("tag_name") or "").strip() == tag]
-
-        def _kr_pct(kr: Dict[str, Any]) -> float:
-            p = float(kr.get("progress") or 0)
-            if p > 0:
-                return min(100.0, p)
-            cv = float(kr.get("current_value") or 0)
-            tv = float(kr.get("target_value") or 0)
-            if cv > 0 and tv > 0:
-                return min(100.0, (cv / tv) * 100.0)
-            return 0.0
-
-        prog_vals = [_kr_pct(kr) for kr in t_krs] or [float(g.get("progress") or 0) for g in t_goals]
-        avg_prog = round(sum(prog_vals) / len(prog_vals)) if prog_vals else 0
-        focus_mins = sum(int(t.get("duration_minutes") or 0) for t in t_done)
-
-        xp = (
-            len(t_goals) * 20
-            + len(t_done) * 18
-            + int(avg_prog * 1.5)
-            + sum(int(c.get("xp_reward") or 30) for c in t_ch_done)
-        )
-        level = 1 + min(4, xp // 80)
-        next_level_xp = level * 80
-        level_pct = min(100, round(((xp % 80) / 80) * 100)) if level < 5 else 100
-        tier_names = ["启程", "进阶", "熟练", "精通", "大师"]
-        level_title = f"Lv.{level} {tier_names[min(4, level - 1)]}"
-
-        nodes = [
-            {
-                "id": f"{tag}-n1",
-                "title": "立意启程",
-                "requirement": "建立目标或完成 1 次推进",
-                "condition": "建立目标或完成 1 次推进",
-                "unlocked": len(t_goals) >= 1 or len(t_krs) >= 1 or len(t_done) >= 1,
-            },
-            {
-                "id": f"{tag}-n2",
-                "title": "稳定节奏",
-                "requirement": "进度 ≥ 25% 或累计完成 3 项日程",
-                "condition": "进度 ≥ 25% 或完成 3 项",
-                "unlocked": avg_prog >= 25 or len(t_done) >= 3 or len(t_ch_done) >= 1,
-            },
-            {
-                "id": f"{tag}-n3",
-                "title": "深度突破",
-                "requirement": "进度 ≥ 60% 或累计完成 8 项日程",
-                "condition": "进度 ≥ 60% 或完成 8 项",
-                "unlocked": avg_prog >= 60 or len(t_done) >= 8 or xp >= 160,
-            },
-            {
-                "id": f"{tag}-n4",
-                "title": "炉火纯青",
-                "requirement": "进度 ≥ 90% 或达到 Lv.4",
-                "condition": "进度 ≥ 90% 或 Lv.4",
-                "unlocked": avg_prog >= 90 or level >= 4,
-            },
-        ]
-        lit_cnt = sum(1 for n in nodes if n["unlocked"])
-        total_lit_nodes += lit_cnt
-        total_xp += xp
-        branch_palette = ["#3b82f6", "#10b981", "#8b5cf6", "#f59e0b", "#ec4899", "#06b6d4", "#6366f1", "#14b8a6"]
-        branch_color = branch_palette[len(branches) % len(branch_palette)]
-
-        branches.append(
-            {
-                "tag": tag,
-                "tag_name": tag,
-                "color": branch_color,
-                "level": level,
-                "level_title": level_title,
-                "xp": xp,
-                "next_level_xp": next_level_xp,
-                "level_pct": level_pct,
-                "avg_progress": avg_prog,
-                "goals_count": len(t_goals),
-                "goal_count": len(t_goals),
-                "krs_count": len(t_krs),
-                "completed_tasks": len(t_done),
-                "focus_hours": round(focus_mins / 60.0, 1),
-                "lit_nodes": lit_cnt,
-                "unlocked_nodes": lit_cnt,
-                "total_nodes": len(nodes),
-                "nodes": nodes,
-            }
-        )
-
-    branches.sort(key=lambda b: (-b["xp"], -b["avg_progress"], b["tag"]))
-
-    achievements = [
-        {
-            "id": "ach_first_task",
-            "title": "初织经纬",
-            "desc": "完成第 1 项日程任务",
-            "unlocked": len(done_tasks) >= 1,
-            "current": min(1, len(done_tasks)),
-            "target": 1,
-            "xp": 20,
-        },
-        {
-            "id": "ach_ten_tasks",
-            "title": "十步成章",
-            "desc": "累计完成 10 项日程任务",
-            "unlocked": len(done_tasks) >= 10,
-            "current": min(10, len(done_tasks)),
-            "target": 10,
-            "xp": 50,
-        },
-        {
-            "id": "ach_p0_guard",
-            "title": "P0 守护者",
-            "desc": "至少完成 3 项 P0 且 P0 达成率 ≥ 80%",
-            "unlocked": len(p0_done) >= 3 and p0_rate >= 80,
-            "current": p0_rate if len(p0_done) >= 3 else len(p0_done),
-            "target": 80 if len(p0_done) >= 3 else 3,
-            "xp": 60,
-        },
-        {
-            "id": "ach_recur",
-            "title": "节律建筑师",
-            "desc": "建立第 1 个周期性定点日程",
-            "unlocked": recur_cnt >= 1,
-            "current": min(1, recur_cnt),
-            "target": 1,
-            "xp": 30,
-        },
-        {
-            "id": "ach_loose",
-            "title": "松散节奏师",
-            "desc": "完成第 1 次松散时段低成本结算",
-            "unlocked": loose_done_cnt >= 1,
-            "current": min(1, loose_done_cnt),
-            "target": 1,
-            "xp": 30,
-        },
-        {
-            "id": "ach_review",
-            "title": "复盘觉察",
-            "desc": "生成第 1 份周期客观复盘",
-            "unlocked": review_cnt >= 1,
-            "current": min(1, review_cnt),
-            "target": 1,
-            "xp": 40,
-        },
-        {
-            "id": "ach_skill_3",
-            "title": "多维探索",
-            "desc": "点亮至少 3 个目标技能节点",
-            "unlocked": total_lit_nodes >= 3,
-            "current": min(3, total_lit_nodes),
-            "target": 3,
-            "xp": 50,
-        },
-        {
-            "id": "ach_challenge",
-            "title": "破局挑战者",
-            "desc": "完成第 1 个小挑战任务",
-            "unlocked": len(comp_challenges) >= 1,
-            "current": min(1, len(comp_challenges)),
-            "target": 1,
-            "xp": 40,
-        },
-    ]
-
-    for a in achievements:
-        a["description"] = a["desc"]
-
-    ach_xp = sum(a["xp"] for a in achievements if a["unlocked"])
-    total_xp += ach_xp
-    overall_level = 1 + total_xp // 150
-    level_xp = total_xp % 150
-
-    active_challenges = [
-        {**c, "reward_xp": c.get("xp_reward", 30), "duration_minutes": 30}
-        for c in challenges
-        if c.get("status") == "active"
-    ]
-    done_challenges_list = [
-        {**c, "reward_xp": c.get("xp_reward", 30), "duration_minutes": 30}
-        for c in challenges
-        if c.get("status") == "completed"
-    ]
-
-    return {
-        "summary": {
-            "level": overall_level,
-            "overall_level": overall_level,
-            "total_xp": total_xp,
-            "level_xp": level_xp,
-            "next_level_xp": 150,
-            "level_pct": min(100, round((level_xp / 150) * 100)),
-            "lit_nodes": total_lit_nodes,
-            "unlocked_nodes": total_lit_nodes,
-            "total_nodes": sum(b["total_nodes"] for b in branches),
-            "unlocked_achievements": sum(1 for a in achievements if a["unlocked"]),
-            "total_achievements": len(achievements),
-            "completed_challenges": len(comp_challenges),
-            "completed_tasks": len(done_tasks),
-        },
-        "branches": branches,
-        "achievements": achievements,
-        "challenges": active_challenges,
-        "completed_challenges": done_challenges_list,
-    }
+# ---------- Growth Profile: 10k-Hour Skill Tree, Emergent Achievements, Plan Challenges & Contracts ----------
+class GrowthEquipTitlePayload(BaseModel):
+    title: str = Field(..., min_length=1, max_length=60)
 
 
+class GrowthPrivacyPayload(BaseModel):
+    achievement_anonymous: bool = False
+
+
+class GrowthBenchmarkRefreshPayload(BaseModel):
+    tag: Optional[str] = None
+
+
+class GrowthChallengeGenPayload(BaseModel):
+    plan_draft_id: str = ""
+    preferred_tags: Optional[List[str]] = None
+    count: int = Field(default=3, ge=1, le=3)
+    replace_unclaimed: bool = False
+
+
+class GrowthContractCreatePayload(BaseModel):
+    title: str = Field(..., min_length=1, max_length=80)
+    tag_name: str = ""
+    description: str = ""
+    target_metric: str = ""
+    linked_goal_id: str = ""
+    is_public: bool = True
+
+
+@router.get("/growth/overview")
 @router.get("/profile/skill-tree")
-def get_user_skill_tree():
-    return _compute_skill_tree_snapshot()
+def get_user_growth_overview():
+    from backend.services.growth_service import get_growth_overview
+    return get_growth_overview()
 
 
+@router.post("/growth/equip-title")
+def equip_growth_title(payload: GrowthEquipTitlePayload):
+    from backend.services.growth_service import get_growth_overview
+    db.set_setting("equipped_growth_title", payload.title.strip()[:60])
+    return {"ok": True, "growth": get_growth_overview()}
+
+
+@router.post("/growth/privacy")
+def update_growth_privacy(payload: GrowthPrivacyPayload):
+    from backend.services.growth_service import get_growth_overview
+    db.set_setting("achievement_anonymous", bool(payload.achievement_anonymous))
+    return {"ok": True, "growth": get_growth_overview()}
+
+
+@router.post("/growth/benchmarks/refresh")
+async def refresh_growth_benchmarks(payload: Optional[GrowthBenchmarkRefreshPayload] = None):
+    from backend.services.growth_service import refresh_domain_benchmarks
+    tag = payload.tag.strip() if (payload and payload.tag) else None
+    return await refresh_domain_benchmarks(target_tag=tag)
+
+
+@router.post("/growth/challenges/generate")
 @router.post("/profile/skill-tree/challenges/generate")
-async def generate_skill_challenges():
-    snap = _compute_skill_tree_snapshot()
-    branches = snap["branches"]
-    ranked = sorted(branches, key=lambda b: (b["avg_progress"], b["completed_tasks"]))
-    pick_tags = [b["tag"] for b in ranked[:3]] or ["效率精进"]
-
-    now = utc_now_iso()
-    created: List[Dict[str, Any]] = []
-    templates = [
-        ("25 分钟极简启动", "围绕「{tag}」挑一个最小切入点，开启 25 分钟无干扰专注即可打卡。", 30),
-        ("微产出留痕挑战", "在「{tag}」方向完成 1 份可展示的小产出（草稿、笔记或一次练习），并记录一句话进展。", 40),
-        ("连续突破冲刺", "今天优先完成 1 项「{tag}」相关 P0 任务，为对应技能点充能。", 45),
-    ]
-
-    with db.session() as conn:
-        existing_active = {
-            r["title"]
-            for r in conn.execute("SELECT title FROM user_challenges WHERE status = 'active'").fetchall()
-        }
-        for idx, tag in enumerate(pick_tags):
-            tpl_title, tpl_desc, xp = templates[idx % len(templates)]
-            full_title = f"{tag} · {tpl_title}"
-            if full_title in existing_active:
-                full_title = f"{tag} · 轻量推进冲刺 #{idx + 1}"
-            cid = new_id("chl")
-            conn.execute(
-                """
-                INSERT INTO user_challenges (id, tag_name, title, description, xp_reward, status, created_at, completed_at)
-                VALUES (?, ?, ?, ?, ?, 'active', ?, '')
-                """,
-                (cid, tag, full_title, tpl_desc.format(tag=tag), xp, now),
-            )
-            created.append({"id": cid, "tag_name": tag, "title": full_title, "xp_reward": xp})
-
-    return {"created": created, "skill_tree": _compute_skill_tree_snapshot()}
+async def generate_skill_challenges(payload: Optional[GrowthChallengeGenPayload] = None):
+    from backend.services.growth_service import generate_plan_challenges, get_growth_overview
+    created = generate_plan_challenges(
+        plan_draft_id=(payload.plan_draft_id if payload else ""),
+        preferred_tags=(payload.preferred_tags if payload else None),
+        count=(payload.count if payload else 3),
+        replace_unclaimed=(payload.replace_unclaimed if payload else False),
+    )
+    overview = get_growth_overview()
+    return {"created": created, "growth": overview, "skill_tree": overview}
 
 
-@router.post("/profile/skill-tree/challenges/{challenge_id}/complete")
-def complete_skill_challenge(challenge_id: str):
-    now = utc_now_iso()
-    with db.session() as conn:
-        row = conn.execute("SELECT id, status, xp_reward FROM user_challenges WHERE id = ?", (challenge_id,)).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="挑战任务不存在。")
-        xp_earned = int(row["xp_reward"] or 30)
-        conn.execute(
-            "UPDATE user_challenges SET status = 'completed', completed_at = ? WHERE id = ?",
-            (now, challenge_id),
-        )
-    return {"ok": True, "xp_earned": xp_earned, "skill_tree": _compute_skill_tree_snapshot()}
+@router.post("/growth/challenges/{challenge_id}/swap")
+def swap_growth_challenge(challenge_id: str):
+    from backend.services.growth_service import swap_challenge
+    return swap_challenge(challenge_id)
 
 
+@router.post("/growth/challenges/{challenge_id}/claim")
 @router.post("/profile/skill-tree/challenges/{challenge_id}/accept-task")
 def accept_challenge_as_task(challenge_id: str):
-    now = utc_now_iso()
-    tz_name = db.get_setting("timezone", "Asia/Shanghai")
-    today_str = get_local_now(tz_name).strftime("%Y-%m-%d")
-    with db.session() as conn:
-        row = conn.execute("SELECT * FROM user_challenges WHERE id = ?", (challenge_id,)).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="挑战任务不存在。")
-        tid = new_id("tsk")
-        conn.execute(
-            """
-            INSERT INTO tasks (
-                id, title, description, priority, plan_level, scheduled_date,
-                start_time, end_time, duration_minutes, remind_before_minutes,
-                remind_at, reminder_sent_at, status, is_locked, defer_reason,
-                progress_note, completed_at, deleted_at,
-                recurrence_rule, recurrence_series_id, recurrence_end_date,
-                schedule_mode, time_slot_label, sub_items_json,
-                goal_id, notion_page_id, created_at, updated_at
-            )
-            VALUES (?, ?, ?, 'P1', 'day', ?, '', '', 30, NULL, '', '', 'todo', 0, '', '', '', '', '', '', '', 'exact', '', '[]', NULL, '', ?, ?)
-            """,
-            (tid, f"挑战：{row['title']}", row["description"] or "", today_str, now, now),
-        )
-        task_row = dict(conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone())
-    return {"ok": True, "task": task_row}
+    from backend.services.growth_service import claim_challenge_to_today
+    try:
+        return claim_challenge_to_today(challenge_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
 
 
+@router.post("/growth/challenges/{challenge_id}/complete")
+@router.post("/profile/skill-tree/challenges/{challenge_id}/complete")
+def complete_skill_challenge(challenge_id: str):
+    from backend.services.growth_service import complete_challenge_direct
+    try:
+        return complete_challenge_direct(challenge_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.delete("/growth/challenges/{challenge_id}")
 @router.delete("/profile/skill-tree/challenges/{challenge_id}")
 def dismiss_skill_challenge(challenge_id: str):
+    from backend.services.growth_service import get_growth_overview
     with db.session() as conn:
         conn.execute("UPDATE user_challenges SET status = 'dismissed' WHERE id = ?", (challenge_id,))
-    return {"ok": True, "skill_tree": _compute_skill_tree_snapshot()}
+    overview = get_growth_overview()
+    return {"ok": True, "growth": overview, "skill_tree": overview}
+
+
+@router.post("/growth/contracts")
+def create_growth_contract(payload: GrowthContractCreatePayload):
+    from backend.services.growth_service import create_custom_contract
+    try:
+        return create_custom_contract(
+            title=payload.title,
+            tag_name=payload.tag_name,
+            description=payload.description,
+            target_metric=payload.target_metric,
+            linked_goal_id=payload.linked_goal_id,
+            is_public=payload.is_public,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/growth/contracts/{contract_id}/complete")
+def complete_growth_contract(contract_id: str):
+    from backend.services.growth_service import complete_custom_contract
+    try:
+        return complete_custom_contract(contract_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.delete("/growth/contracts/{contract_id}")
+def delete_growth_contract(contract_id: str):
+    from backend.services.growth_service import delete_custom_contract
+    return delete_custom_contract(contract_id)

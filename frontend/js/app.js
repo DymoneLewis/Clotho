@@ -663,6 +663,7 @@
     renderAgentWorkspaceView,
   } = window.ClothoAgentUI(_appCtx);
   const { renderDashboardView, renderReviewsView } = window.ClothoAnalyticsUI(_appCtx);
+  const { renderGrowthView } = window.ClothoGrowthUI(_appCtx);
   const {
     renderSettingsView,
     renderModelsSettingsTab,
@@ -2289,6 +2290,7 @@
       else if (viewName === "goals") await renderGoalsView(navCtx);
       else if (viewName === "dashboard") await renderDashboardView(navCtx);
       else if (viewName === "reviews") await renderReviewsView(navCtx);
+      else if (viewName === "growth") await renderGrowthView(navCtx);
       else if (viewName === "trash") await renderTrashView(navCtx);
       else if (viewName === "guide") await renderGuideView(navCtx);
       else if (viewName === "settings") await renderSettingsView(navCtx);
@@ -3174,6 +3176,7 @@
         } else {
           toast(`${actionMsg}${res.notion_synced ? "并同步 Notion" : ""}`, "success");
         }
+        notifyGrowthEvents(res && res.growth_events);
         if ((targetStatus === "done" || targetStatus === "deferred_done") && !isBackfill) {
           await playFocusTicketTearAnimation(task.id);
         }
@@ -4157,6 +4160,25 @@
     ];
   }
 
+  function notifyGrowthEvents(ev) {
+    if (!ev || typeof ev !== "object") return;
+    const settled = Array.isArray(ev.auto_settled_challenges) ? ev.auto_settled_challenges : [];
+    const minted = Array.isArray(ev.newly_minted_achievements) ? ev.newly_minted_achievements : [];
+    const unlocked = Array.isArray(ev.newly_unlocked_achievements) ? ev.newly_unlocked_achievements : [];
+    settled.forEach((ch) => {
+      toast(`✦ 微挑战「${ch.title}」已自动结算！+${ch.xp_reward || 20} XP`, "success");
+    });
+    if (minted.length) {
+      minted.forEach((a) => {
+        toast(`✦ 你在全服首次诞生了新成就「${a.title}」并已留名！+${a.xp_reward || 30} XP`, "success");
+      });
+    } else if (unlocked.length) {
+      unlocked.forEach((a) => {
+        toast(`✦ 解锁成就「${a.title}」（全服第 ${a.unlock_rank || 1} 位）+${a.xp_reward || 20} XP`, "success");
+      });
+    }
+  }
+
   function showTaskSyncResultToast(prefixText, res) {
     const sr = (res && res.sync_results) || {};
     const appNames = { notion: "Notion", obsidian: "Obsidian", apple_calendar: "苹果日历" };
@@ -4573,6 +4595,7 @@
         closeModal();
         const movedNote = newDate !== state.selectedDate ? `（已移至 ${newDate}）` : "";
         showTaskSyncResultToast(`日程已保存${movedNote}`, res);
+        notifyGrowthEvents(res && res.growth_events);
         renderTodayView();
       } catch (err) {
         toast(err.message, "error");

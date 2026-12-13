@@ -883,6 +883,14 @@ async def update_task(task_id: str, payload: TaskPatch):
 
     sync_out = await _execute_task_sync_targets(task_id, eff_date, payload.sync_targets, legacy_sync_notion=payload.sync_notion)
 
+    growth_events: Dict[str, Any] = {}
+    if updates.get("status") in ("done", "deferred_done") and existing.get("status") not in ("done", "deferred_done"):
+        try:
+            from backend.services.growth_service import handle_task_completed_growth
+            growth_events = handle_task_completed_growth(task_id)
+        except Exception:
+            growth_events = {}
+
     with _db_mod.db.session() as conn:
         updated = _serialize_task_row(conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone())
     return {
@@ -890,6 +898,7 @@ async def update_task(task_id: str, payload: TaskPatch):
         "notion_synced": sync_out["notion_synced"],
         "notion_warning": sync_out["notion_warning"],
         "sync_results": sync_out["sync_results"],
+        "growth_events": growth_events,
     }
 
 
@@ -935,13 +944,15 @@ async def loose_task_checkin(task_id: str, payload: LooseCheckinRequest):
         else:
             next_status = existing.get("status") or "todo"
 
+        was_done = existing.get("status") in ("done", "deferred_done")
+        next_completed_at = now_iso if (next_status == "done" and not existing.get("completed_at")) else (existing.get("completed_at") or "")
         conn.execute(
             """
             UPDATE tasks
-            SET sub_items_json = ?, progress_note = ?, status = ?, updated_at = ?
+            SET sub_items_json = ?, progress_note = ?, status = ?, completed_at = ?, updated_at = ?
             WHERE id = ?
             """,
-            (json.dumps(subs, ensure_ascii=False), progress_note, next_status, now_iso, task_id),
+            (json.dumps(subs, ensure_ascii=False), progress_note, next_status, next_completed_at, now_iso, task_id),
         )
 
         if payload.carry_over_unfinished and todo_items:
@@ -986,7 +997,15 @@ async def loose_task_checkin(task_id: str, payload: LooseCheckinRequest):
 
         updated = _serialize_task_row(conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone())
 
-    return {"task": updated, "carried_task": carried_task}
+    growth_events: Dict[str, Any] = {}
+    if next_status == "done" and not was_done:
+        try:
+            from backend.services.growth_service import handle_task_completed_growth
+            growth_events = handle_task_completed_growth(task_id)
+        except Exception:
+            growth_events = {}
+
+    return {"task": updated, "carried_task": carried_task, "growth_events": growth_events}
 
 
 class BatchReminderRequest(BaseModel):

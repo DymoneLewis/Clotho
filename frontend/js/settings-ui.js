@@ -51,7 +51,6 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       label: "用户信息",
       sections: [
         { id: "profile", label: "个人信息与账号" },
-        { id: "skill_tree", label: "技能树与成就" },
         { id: "general", label: "作息、时区与同步" },
       ],
     },
@@ -76,7 +75,6 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     notifications: { group: "system", anchor: "notifications" },
     user: { group: "user", anchor: null },
     profile: { group: "user", anchor: "profile" },
-    skill_tree: { group: "user", anchor: "skill_tree" },
     general: { group: "user", anchor: "general" },
     security_ops: { group: "security_ops", anchor: null },
     security: { group: "security_ops", anchor: "security" },
@@ -140,7 +138,6 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       schedule: () => renderScheduleSettingsTab(document.getElementById("sec-body-schedule")),
       notifications: () => renderNotificationsSettingsTab(document.getElementById("sec-body-notifications")),
       profile: () => renderProfileSettingsTab(document.getElementById("sec-body-profile")),
-      skill_tree: () => renderSkillTreeSettingsTab(document.getElementById("sec-body-skill_tree")),
       general: () => renderGeneralSettingsTab(document.getElementById("sec-body-general")),
       security: () => renderSecuritySettingsTab(document.getElementById("sec-body-security")),
       backup_export: () => renderBackupExportSettingsTab(document.getElementById("sec-body-backup_export")),
@@ -2205,251 +2202,6 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
           toast("备份已删除");
           await renderBackupExportSettingsTab();
         } catch (err) { toast(err.message, "error"); }
-      };
-    });
-  }
-
-  async function renderSkillTreeSettingsTab(targetEl = null) {
-    const body = targetEl || document.getElementById("sec-body-skill_tree") || document.getElementById("settings-body");
-    if (!body) return;
-    let snap = null;
-    try {
-      snap = await request("/api/profile/skill-tree");
-    } catch (err) {
-      body.innerHTML = `<div class="card"><div class="empty-state">加载技能树失败：${escapeHtml(err.message || "未知错误")}</div></div>`;
-      return;
-    }
-    if (state.view !== "settings" || !document.body.contains(body)) return;
-
-    const s = (snap && snap.summary) || {};
-    const branches = Array.isArray(snap && snap.branches) ? snap.branches : [];
-    const achievements = Array.isArray(snap && snap.achievements) ? snap.achievements : [];
-    const activeChallenges = Array.isArray(snap && snap.challenges) ? snap.challenges : [];
-    const completedChallenges = Array.isArray(snap && snap.completed_challenges) ? snap.completed_challenges : [];
-
-    const lvlPct = Math.max(0, Math.min(100, Math.round(((s.level_xp || 0) / Math.max(1, s.next_level_xp || 200)) * 100)));
-    const levelTitles = ["初织学徒", "节奏探索者", "日程编织师", "稳态践行者", "目标领航员", "秩序大师", "星辰织梦者"];
-    const lvlTitle = levelTitles[Math.min(levelTitles.length - 1, Math.max(0, (s.level || 1) - 1))];
-
-    const branchesHtml = branches.length
-      ? `<div class="skill-tree-grid">
-          ${branches
-            .map((b) => {
-              const color = b.color || "#3b82f6";
-              const nodes = Array.isArray(b.nodes) ? b.nodes : [];
-              return `
-                <div class="skill-branch-card" style="--branch-accent:${escapeHtml(color)}">
-                  <div class="skill-branch-head">
-                    <div class="skill-branch-title-wrap">
-                      <span class="skill-branch-dot" style="background:${escapeHtml(color)}"></span>
-                      <span class="skill-branch-name">${escapeHtml(b.tag_name)}</span>
-                      <span class="skill-branch-lv">Lv.${b.level || 1}</span>
-                    </div>
-                    <span class="skill-branch-xp">${b.xp || 0} XP · 已点亮 ${b.unlocked_nodes || 0}/${nodes.length}</span>
-                  </div>
-                  <div class="skill-node-track" role="list" aria-label="${escapeHtml(b.tag_name)} 技能节点">
-                    ${nodes
-                      .map((n, idx) => `
-                        <div class="skill-node ${n.unlocked ? "is-unlocked" : ""}" role="listitem" title="${escapeHtml(n.condition)}">
-                          ${idx > 0 ? `<span class="skill-node-connector ${n.unlocked ? "is-unlocked" : ""}"></span>` : ""}
-                          <span class="skill-node-dot">${n.unlocked ? "✦" : idx + 1}</span>
-                          <span class="skill-node-label">${escapeHtml(n.title)}</span>
-                          <span class="skill-node-cond">${escapeHtml(n.condition)}</span>
-                        </div>`)
-                      .join("")}
-                  </div>
-                  <div class="skill-branch-foot">
-                    <span>关联目标 ${b.goal_count || 0} 项 · 已完成日程 ${b.completed_tasks || 0} 项 · 平均进度 ${b.avg_progress || 0}%</span>
-                  </div>
-                </div>`;
-            })
-            .join("")}
-        </div>`
-      : `<div class="empty-state" style="padding:20px">暂无目标标签，前往「目标制定」添加带标签的目标后，将自动为你生成专属技能树分支。</div>`;
-
-    const challengesHtml = activeChallenges.length
-      ? `<div class="challenge-list">
-          ${activeChallenges
-            .map(
-              (c) => `
-            <div class="challenge-card" data-ch-id="${escapeHtml(c.id)}">
-              <div class="challenge-main">
-                <div class="challenge-meta-row">
-                  ${c.tag_name ? `<span class="task-goal-tag-pill">${escapeHtml(c.tag_name)}</span>` : ""}
-                  <span class="challenge-xp-pill">+${c.reward_xp || 50} XP</span>
-                  <span class="challenge-dur">${c.duration_minutes || 30} 分钟</span>
-                </div>
-                <div class="challenge-title">${escapeHtml(c.title)}</div>
-                ${c.description ? `<div class="challenge-desc">${escapeHtml(c.description)}</div>` : ""}
-              </div>
-              <div class="challenge-actions">
-                <button type="button" class="btn btn-sm btn-ch-accept" data-ch-id="${escapeHtml(c.id)}">加入今日日程</button>
-                <button type="button" class="btn btn-primary btn-sm btn-ch-complete" data-ch-id="${escapeHtml(c.id)}">打卡完成</button>
-                <button type="button" class="btn btn-ghost btn-sm btn-ch-dismiss" data-ch-id="${escapeHtml(c.id)}">放弃</button>
-              </div>
-            </div>`
-            )
-            .join("")}
-        </div>`
-      : `<div class="empty-state" style="padding:16px">当前没有进行中的挑战，点右上角「派发新挑战」领取几个轻量化冲刺任务吧！</div>`;
-
-    const completedChHtml = completedChallenges.length
-      ? `<details class="eco-guide-details" style="margin-top:10px">
-          <summary>已达成的小挑战 (${completedChallenges.length})</summary>
-          <div class="challenge-done-list">
-            ${completedChallenges
-              .map(
-                (c) => `
-              <div class="challenge-done-row">
-                <span>✓ ${escapeHtml(c.title)}</span>
-                <span class="challenge-xp-pill">+${c.reward_xp || 50} XP</span>
-              </div>`
-              )
-              .join("")}
-          </div>
-        </details>`
-      : "";
-
-    const achievementsHtml = `
-      <div class="ach-grid">
-        ${achievements
-          .map((a) => {
-            const pct = Math.max(0, Math.min(100, Math.round(((a.current || 0) / Math.max(1, a.target || 1)) * 100)));
-            return `
-              <div class="ach-card ${a.unlocked ? "is-unlocked" : ""}">
-                <div class="ach-card-top">
-                  <span class="ach-badge-icon">${a.unlocked ? "✦" : "○"}</span>
-                  <span class="ach-title">${escapeHtml(a.title)}</span>
-                  <span class="ach-xp">+${a.xp || 50} XP</span>
-                </div>
-                <div class="ach-desc">${escapeHtml(a.description)}</div>
-                <div class="ach-progress-row">
-                  <div class="ach-bar"><span style="width:${pct}%"></span></div>
-                  <span class="ach-count">${a.unlocked ? "已点亮" : `${a.current || 0}/${a.target || 1}`}</span>
-                </div>
-              </div>`;
-          })
-          .join("")}
-      </div>`;
-
-    body.innerHTML = `
-      <div class="card skill-hero-card" style="margin-bottom:16px">
-        <div class="skill-hero-top">
-          <div class="skill-level-badge">
-            <span class="skill-level-num">Lv.${s.level || 1}</span>
-            <span class="skill-level-title">${escapeHtml(lvlTitle)}</span>
-          </div>
-          <div class="skill-hero-xp-col">
-            <div class="skill-hero-xp-head">
-              <strong>总成长值 ${s.total_xp || 0} XP</strong>
-              <span>距下一级还需 ${Math.max(0, (s.next_level_xp || 200) - (s.level_xp || 0))} XP（${s.level_xp || 0}/${s.next_level_xp || 200}）</span>
-            </div>
-            <div class="skill-hero-bar"><span style="width:${lvlPct}%"></span></div>
-          </div>
-        </div>
-        <div class="skill-kpi-strip">
-          <div class="skill-kpi-pill"><span>已点亮技能点</span><strong>${s.unlocked_nodes || 0} / ${s.total_nodes || 0}</strong></div>
-          <div class="skill-kpi-pill"><span>已解锁成就</span><strong>${s.unlocked_achievements || 0} / ${s.total_achievements || 0}</strong></div>
-          <div class="skill-kpi-pill"><span>已达成挑战</span><strong>${s.completed_challenges || 0}</strong></div>
-          <div class="skill-kpi-pill"><span>累计完成日程</span><strong>${s.completed_tasks || 0}</strong></div>
-        </div>
-      </div>
-
-      <div class="card" style="margin-bottom:16px">
-        <div class="card-header">
-          <h2 class="card-title">目标标签技能树 ${renderInfoTip("根据你制定的目标标签自动生成，推进目标进度与完成关联日程即可逐级点亮技能点")}</h2>
-          <span class="badge badge-draft">${branches.length} 条分支</span>
-        </div>
-        ${branchesHtml}
-      </div>
-
-      <div class="card" style="margin-bottom:16px">
-        <div class="card-header">
-          <h2 class="card-title">小挑战任务 ${renderInfoTip("结合你的落后目标标签派发轻量化 15–45 分钟小挑战，打卡即获 XP 并点亮技能点")}</h2>
-          <button type="button" class="btn btn-primary btn-sm" id="btn-skill-gen-challenges">派发新挑战</button>
-        </div>
-        ${challengesHtml}
-        ${completedChHtml}
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <h2 class="card-title">成就列表</h2>
-          <span class="badge badge-approved">已解锁 ${s.unlocked_achievements || 0} / ${s.total_achievements || 0}</span>
-        </div>
-        ${achievementsHtml}
-      </div>
-    `;
-
-    const genBtn = document.getElementById("btn-skill-gen-challenges");
-    if (genBtn) {
-      genBtn.onclick = async () => {
-        genBtn.disabled = true;
-        genBtn.textContent = "派发中…";
-        try {
-          const res = await request("/api/profile/skill-tree/challenges/generate", {
-            method: "POST",
-            body: JSON.stringify({ count: 3 }),
-          });
-          toast(`已派发 ${(res.created || []).length} 个专属小挑战`, "success");
-          await renderSkillTreeSettingsTab(body);
-        } catch (err) {
-          toast(err.message || "派发挑战失败", "error");
-          genBtn.disabled = false;
-          genBtn.textContent = "派发新挑战";
-        }
-      };
-    }
-
-    body.querySelectorAll(".btn-ch-accept").forEach((btn) => {
-      btn.onclick = async () => {
-        btn.disabled = true;
-        try {
-          await request(`/api/profile/skill-tree/challenges/${encodeURIComponent(btn.dataset.chId)}/accept-task`, {
-            method: "POST",
-          });
-          toast("已加入今日日程清单！去日程安排里推进吧", "success");
-        } catch (err) {
-          toast(err.message, "error");
-        } finally {
-          btn.disabled = false;
-        }
-      };
-    });
-
-    body.querySelectorAll(".btn-ch-complete").forEach((btn) => {
-      btn.onclick = async () => {
-        btn.disabled = true;
-        try {
-          const res = await request(`/api/profile/skill-tree/challenges/${encodeURIComponent(btn.dataset.chId)}/complete`, {
-            method: "POST",
-          });
-          toast(`挑战打卡完成！+${res.xp_earned || 50} XP`, "success");
-          await renderSkillTreeSettingsTab(body);
-        } catch (err) {
-          toast(err.message, "error");
-          btn.disabled = false;
-        }
-      };
-    });
-
-    body.querySelectorAll(".btn-ch-dismiss").forEach((btn) => {
-      btn.onclick = async () => {
-        const ok = await showConfirmDialog({
-          title: "放弃该小挑战？",
-          message: "放弃后可随时点击「派发新挑战」重新领取。",
-          confirmText: "确认放弃",
-          danger: true,
-        });
-        if (!ok) return;
-        try {
-          await request(`/api/profile/skill-tree/challenges/${encodeURIComponent(btn.dataset.chId)}`, {
-            method: "DELETE",
-          });
-          await renderSkillTreeSettingsTab(body);
-        } catch (err) {
-          toast(err.message, "error");
-        }
       };
     });
   }

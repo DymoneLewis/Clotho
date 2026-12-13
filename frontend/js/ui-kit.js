@@ -8,6 +8,7 @@
     goals: "目标制定",
     dashboard: "执行看板",
     reviews: "周期复盘",
+    growth: "成长档案",
     trash: "废弃箱",
     guide: "使用指南",
     settings: "系统设置",
