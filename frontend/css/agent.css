@@ -816,10 +816,17 @@
   -webkit-backdrop-filter: saturate(165%) blur(18px);
   box-shadow: var(--glass-shadow);
 }
-.agent-now-focus-left {
-  flex: 1;
-  min-width: 0;
-  padding: 14px 18px;
+.agent-focus-time-col {
+  flex: 0 0 20%;
+  max-width: 20%;
+  min-width: 86px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 5px;
+  text-align: right;
+  padding: 14px 16px;
   border-radius: var(--radius-lg) 0 0 var(--radius-lg);
   background: var(--glass-bg);
   border: 1px solid var(--border-strong);
@@ -827,8 +834,35 @@
   backdrop-filter: saturate(165%) blur(18px);
   -webkit-backdrop-filter: saturate(165%) blur(18px);
   box-shadow: var(--glass-shadow);
-  transform-origin: left center;
-  transition: transform 0.36s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), opacity 0.34s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+  transform-origin: top right;
+  transition: transform 0.44s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), opacity 0.4s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+.agent-focus-t-start {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.agent-focus-t-sep {
+  width: 22px;
+  height: 1.5px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  opacity: 0.85;
+}
+.agent-focus-t-end {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.15;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.agent-now-focus-left {
+  flex: 1;
+  min-width: 0;
 }
 .agent-now-focus-bar.is-calm .agent-now-focus-left {
   padding: 0;
@@ -881,12 +915,14 @@
   bottom: -7px;
   clip-path: inset(0 0 50% 0);
 }
-.agent-now-focus-actions {
+.agent-focus-main-col {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-  padding: 14px 16px;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 18px;
   border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
   background: var(--glass-bg);
   border: 1px solid var(--border-strong);
@@ -894,8 +930,30 @@
   backdrop-filter: saturate(165%) blur(18px);
   -webkit-backdrop-filter: saturate(165%) blur(18px);
   box-shadow: var(--glass-shadow);
-  transform-origin: top left;
-  transition: transform 0.44s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), opacity 0.4s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+  transform-origin: left center;
+  transition: transform 0.38s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), opacity 0.36s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+.agent-focus-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.agent-focus-btns {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.agent-now-focus-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
 }
 .agent-now-focus-bar.is-calm .agent-now-focus-actions {
   padding: 0;
@@ -914,58 +972,41 @@
 .agent-now-focus-bar.is-tearing .agent-ticket-perf {
   opacity: 0;
 }
-.agent-now-focus-bar.is-tearing .agent-now-focus-left {
-  animation: clothoTicketLeftTear 0.44s cubic-bezier(0.23, 1, 0.32, 1) forwards;
+.agent-now-focus-bar.is-tearing .agent-focus-time-col {
+  animation: clothoTicketStubDropLeft 0.46s cubic-bezier(0.23, 1, 0.32, 1) forwards;
 }
-.agent-now-focus-bar.is-tearing .agent-now-focus-actions {
-  animation: clothoTicketStubDrop 0.46s cubic-bezier(0.23, 1, 0.32, 1) forwards;
+.agent-now-focus-bar.is-tearing .agent-focus-main-col {
+  animation: clothoTicketBodyTearRight 0.44s cubic-bezier(0.23, 1, 0.32, 1) forwards;
 }
-@keyframes clothoTicketLeftTear {
-  0%   { transform: translate3d(0, 0, 0) rotate(0deg); opacity: 1; }
-  32%  { transform: translate3d(-6px, -2px, 0) rotate(-1.2deg); opacity: 0.96; }
-  100% { transform: translate3d(-16px, 14px, 0) rotate(-3deg); opacity: 0; }
-}
-@keyframes clothoTicketStubDrop {
+@keyframes clothoTicketStubDropLeft {
   0%   { transform: translate3d(0, 0, 0) rotate(0deg) scale(1); opacity: 1; }
-  28%  { transform: translate3d(10px, 6px, 0) rotate(5deg) scale(0.99); opacity: 0.96; }
-  100% { transform: translate3d(26px, 52px, 0) rotate(14deg) scale(0.93); opacity: 0; }
+  28%  { transform: translate3d(-10px, 6px, 0) rotate(-5deg) scale(0.99); opacity: 0.96; }
+  100% { transform: translate3d(-24px, 50px, 0) rotate(-13deg) scale(0.93); opacity: 0; }
+}
+@keyframes clothoTicketBodyTearRight {
+  0%   { transform: translate3d(0, 0, 0) rotate(0deg); opacity: 1; }
+  32%  { transform: translate3d(6px, -2px, 0) rotate(1deg); opacity: 0.96; }
+  100% { transform: translate3d(16px, 16px, 0) rotate(2.5deg); opacity: 0; }
 }
 
 @media (max-width: 680px) {
-  .agent-now-focus-bar:not(.is-calm) {
+  .agent-focus-time-col {
+    flex: 0 0 24%;
+    max-width: 24%;
+    min-width: 72px;
+    padding: 12px 10px;
+  }
+  .agent-focus-main-col {
     flex-direction: column;
+    align-items: stretch;
+    justify-content: center;
+    gap: 10px;
+    padding: 12px 14px;
   }
-  .agent-now-focus-left {
-    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-    border: 1px solid var(--border-strong);
-    border-bottom: none;
-  }
-  .agent-ticket-perf {
+  .agent-focus-btns {
     width: 100%;
-    height: 12px;
-    border-top: none;
-    border-bottom: none;
-    border-left: 1px solid var(--border-strong);
-    border-right: 1px solid var(--border-strong);
-  }
-  .agent-ticket-perf::before {
-    top: 50%;
-    bottom: auto;
-    left: 10px;
-    right: 10px;
-    transform: translateY(-50%);
-    border-left: none;
-    border-top: 1.5px dashed var(--border-strong);
-  }
-  .agent-ticket-notch-top,
-  .agent-ticket-notch-bot {
-    display: none;
-  }
-  .agent-now-focus-actions {
-    border-radius: 0 0 var(--radius-lg) var(--radius-lg);
-    border: 1px solid var(--border-strong);
-    border-top: none;
     justify-content: flex-end;
+    margin-left: 0;
   }
 }
 .agent-now-focus-kicker {
@@ -1178,8 +1219,8 @@
   .agent-sched-orb-btn:hover .orb-wave-back {
     animation: none;
   }
-  .agent-now-focus-bar.is-tearing .agent-now-focus-left,
-  .agent-now-focus-bar.is-tearing .agent-now-focus-actions {
+  .agent-now-focus-bar.is-tearing .agent-focus-time-col,
+  .agent-now-focus-bar.is-tearing .agent-focus-main-col {
     animation: clothoTicketFadeReduce 0.16s ease-out forwards;
   }
   @keyframes clothoTicketFadeReduce {

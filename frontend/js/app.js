@@ -2432,31 +2432,47 @@
       .filter(Boolean)
       .join(" ");
 
+    const focusStartStr = focusTask && focusTask.start_time ? focusTask.start_time : "全天";
+    const focusEndStr =
+      focusTask && focusTask.end_time
+        ? focusTask.end_time
+        : focusTask && focusTask.start_time
+        ? window.NotionPickers.addMinutesHM(focusTask.start_time, Math.max(15, Number(focusTask.duration_minutes || 45)))
+        : focusTask
+        ? `${Math.max(15, Number(focusTask.duration_minutes || 45))}m`
+        : "";
+
     const nowFocusBarHtml = isAgentMode
       ? focusTask
         ? `
           <div class="agent-now-focus-bar" data-focus-task-id="${escapeHtml(focusTask.id)}">
-            <div class="agent-now-focus-left">
-              <div class="agent-now-focus-kicker">
-                <span class="agent-focus-dot ${focusTask.status === "in_progress" ? "is-live" : ""}"></span>
-                <span>${focusTask.status === "in_progress" ? "正在做的这一件" : "接下来先做这件"}</span>
-                ${focusTask.start_time ? `<span class="agent-focus-time">${escapeHtml(focusTask.start_time)}${focusTask.end_time ? `–${escapeHtml(focusTask.end_time)}` : ""}</span>` : ""}
-                <span class="badge badge-${String(focusTask.priority || "P1").toLowerCase()}">${escapeHtml(focusTask.priority || "P1")}</span>
-              </div>
-              <div class="agent-now-focus-title">${escapeHtml(splitTaskTagAndTitle(focusTask.title || "").title)}</div>
+            <div class="agent-focus-time-col">
+              <div class="agent-focus-t-start">${escapeHtml(focusStartStr)}</div>
+              <div class="agent-focus-t-sep" aria-hidden="true"></div>
+              <div class="agent-focus-t-end">${escapeHtml(focusEndStr)}</div>
             </div>
             <div class="agent-ticket-perf" aria-hidden="true">
               <span class="agent-ticket-notch-top"></span>
               <span class="agent-ticket-notch-bot"></span>
             </div>
-            <div class="agent-now-focus-actions">
-              ${
-                focusTask.status !== "in_progress"
-                  ? `<button type="button" class="btn btn-sm" id="agent-focus-start">开始做</button>`
-                  : ""
-              }
-              <button type="button" class="btn btn-primary btn-sm" id="agent-focus-done">做完了</button>
-              <button type="button" class="btn btn-sm" id="agent-focus-stuck">卡住了</button>
+            <div class="agent-focus-main-col">
+              <div class="agent-focus-info">
+                <div class="agent-now-focus-kicker">
+                  <span class="agent-focus-dot ${focusTask.status === "in_progress" ? "is-live" : ""}"></span>
+                  <span>${focusTask.status === "in_progress" ? "正在做的这一件" : "接下来先做这件"}</span>
+                  <span class="badge badge-${String(focusTask.priority || "P1").toUpperCase()}">${escapeHtml(focusTask.priority || "P1")}</span>
+                </div>
+                <div class="agent-now-focus-title">${escapeHtml(splitTaskTagAndTitle(focusTask.title || "").title)}</div>
+              </div>
+              <div class="agent-focus-btns">
+                ${
+                  focusTask.status !== "in_progress"
+                    ? `<button type="button" class="btn btn-sm" id="agent-focus-start">开始做</button>`
+                    : ""
+                }
+                <button type="button" class="btn btn-primary btn-sm" id="agent-focus-done">做完了</button>
+                <button type="button" class="btn btn-sm" id="agent-focus-stuck">卡住了</button>
+              </div>
             </div>
           </div>`
         : `
