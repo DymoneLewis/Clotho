@@ -411,6 +411,16 @@ class RescheduleMixin:
                 ov["defer_to_date"] = tomorrow_str
                 llm_deferred.append(ov)
 
+        detected_mems: List[Dict[str, Any]] = []
+        applied_mems: List[Dict[str, Any]] = []
+        try:
+            from backend.services.memory_service import apply_memory_buffers_to_schedule, extract_and_save_memories_from_text
+            if situation:
+                detected_mems = extract_and_save_memories_from_text(situation, source_type="auto")
+            validated_existing, applied_mems = apply_memory_buffers_to_schedule(validated_existing, window_end=win_end)
+        except Exception:
+            pass
+
         return {
             "mode": "create" if is_fresh_mode else "reschedule",
             "target_date": day_str,
@@ -425,6 +435,8 @@ class RescheduleMixin:
             "deferred_tasks": llm_deferred,
             "done_tasks": done_tasks,
             "warnings": warnings,
+            "applied_memories": [{"id": m["id"], "rule_text": m["rule_text"]} for m in applied_mems],
+            "detected_memories": detected_mems,
             "model_used": llm_res.model_used,
         }
 
@@ -454,6 +466,21 @@ class RescheduleMixin:
         resolved_model = (model_used or "").strip()
         new_list = list(new_tasks or [])
         del_list = list(deleted_tasks or [])
+
+        # Capture v1 baseline schedule snapshot before mutating tasks so users can always review/restore history
+        pre_ver_date = resolved_date
+        if not pre_ver_date:
+            for item in list(after_tasks) + list(new_list) + list(deferred_tasks):
+                cand_d = (item.get("scheduled_date") or "").strip()
+                if cand_d:
+                    pre_ver_date = cand_d
+                    break
+        if pre_ver_date:
+            try:
+                from backend.services.schedule_version_service import ensure_baseline_version
+                ensure_baseline_version(pre_ver_date, label="初始排期")
+            except Exception:
+                pass
 
         with self.db.session() as conn:
             if job_id:
@@ -713,6 +740,21 @@ class RescheduleMixin:
                         now_iso,
                     ),
                 )
+
+        # Record a new schedule version snapshot after reschedule commits
+        final_ver_date = resolved_date or pre_ver_date
+        if final_ver_date and (affected_ids or deferred_tasks or new_list or del_list):
+            try:
+                from backend.services.schedule_version_service import record_schedule_version
+                ver_label = (resolved_sit[:18] + "…") if len(resolved_sit) > 18 else (resolved_sit or "动态重排")
+                record_schedule_version(
+                    final_ver_date,
+                    label=ver_label,
+                    trigger_source="manual_reschedule",
+                    change_summary=f"调整 {len(after_tasks)} 项、新建 {len(new_list)} 项、顺延 {len(deferred_tasks)} 项",
+                )
+            except Exception:
+                pass
         return affected_ids
 
     def get_reschedule_analytics(

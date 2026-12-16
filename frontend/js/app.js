@@ -638,6 +638,20 @@
     `<svg width="${px}" height="${px}" viewBox="0 0 24 24" fill="currentColor" style="display:block;flex-shrink:0" aria-hidden="true"><path d="M12 2.2C12.85 7.45 16.55 11.15 21.8 12C16.55 12.85 12.85 16.55 12 21.8C11.15 16.55 7.45 12.85 2.2 12C7.45 11.15 11.15 7.45 12 2.2Z"/></svg>`;
 
   // ---------- Modular Feature Views & UI Registration ----------
+  const _focusClockApi = window.ClothoFocusClock
+    ? window.ClothoFocusClock({
+        state,
+        onFocusFinished: (res) => {
+          if (res && res.growth_events) notifyGrowthEvents(res.growth_events);
+          if (state.view === "today") renderTodayView();
+        },
+      })
+    : {
+        openFocusLauncher: () => {},
+        launchDirect: () => {},
+        restoreActiveFocusClockIfRunning: () => {},
+      };
+
   const _appCtx = {
     state,
     isNavStale,
@@ -646,6 +660,9 @@
     renderDraftsView,
     renderGoalsView,
     renderReviewsView: (...args) => renderReviewsView(...args),
+    openFocusLauncher: _focusClockApi.openFocusLauncher,
+    launchFocusClockDirect: _focusClockApi.launchDirect,
+    notifyGrowthEvents,
     pollExtractionJobs,
     startExtractionPolling,
     renderLatestAiJobBanner,
@@ -1314,6 +1331,7 @@
     }
     startMobileLanHeartbeatAndInAppPush();
     syncExistingWebPushSubscriptionSilently();
+    _focusClockApi.restoreActiveFocusClockIfRunning();
     startDayRolloverWatcher();
     // Run global status & initial view fetch IN PARALLEL instead of blocking first paint on 2 serial rounds
     await Promise.all([
@@ -2357,14 +2375,24 @@
     const reqOpts = signal ? { signal } : {};
     const needGoals = !state._goalsFetchedAt || Date.now() - state._goalsFetchedAt > 45000 || !state.goals.length;
 
-    const [taskRes, goalRes, reschedRes] = await Promise.all([
+    const [taskRes, goalRes, reschedRes, verRes] = await Promise.all([
       request(`/api/tasks?scheduled_date=${encodeURIComponent(targetDate)}`, reqOpts),
       needGoals ? request("/api/goals?status=active", reqOpts) : Promise.resolve(null),
       request("/api/reschedule/jobs", reqOpts),
+      request(`/api/schedule/versions?date=${encodeURIComponent(targetDate)}`, reqOpts).catch(() => ({ versions: [] })),
     ]);
     if (isNavStale({ navSeq: seq }, "today") || state.selectedDate !== targetDate) return;
 
     state.tasks = taskRes.tasks || [];
+    state.scheduleVersions = Array.isArray(verRes && verRes.versions) ? verRes.versions : [];
+    if (state.previewScheduleVersionDate !== targetDate) {
+      state.previewScheduleVersionId = null;
+      state.previewScheduleVersionDate = targetDate;
+    }
+    const previewVer = state.previewScheduleVersionId
+      ? state.scheduleVersions.find((v) => v.id === state.previewScheduleVersionId) || null
+      : null;
+    const displayedTasks = previewVer ? (previewVer.tasks || []) : state.tasks;
     if (goalRes) {
       state.goals = goalRes.goals || [];
       state._goalsFetchedAt = Date.now();
@@ -2503,6 +2531,7 @@
                 <div class="agent-now-focus-title">${escapeHtml(splitTaskTagAndTitle(focusTask.title || "").title)}</div>
               </div>
               <div class="agent-focus-btns">
+                <button type="button" class="btn btn-sm" id="agent-focus-clock-btn" title="开启沉浸粒子专注时钟">✦ 粒子专注</button>
                 ${
                   focusTask.status !== "in_progress"
                     ? `<button type="button" class="btn btn-sm" id="agent-focus-start">开始做</button>`
@@ -2579,27 +2608,57 @@
       <div class="section-block">
         <div class="section-header">
           <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-            <h2 class="section-title">日程清单 <span style="font-weight:400;color:var(--text-faint);font-size:13px">${state.tasks.length}</span></h2>
+            <h2 class="section-title">日程清单 <span style="font-weight:400;color:var(--text-faint);font-size:13px">${displayedTasks.length}</span></h2>
             <div class="apple-segmented" role="tablist" aria-label="日程展示模式">
               <button type="button" class="apple-seg-btn ${effectiveSchedMode !== "timeline" ? "active" : ""}" data-sched-mode="list">列表</button>
               <button type="button" class="apple-seg-btn ${effectiveSchedMode === "timeline" ? "active" : ""}" data-sched-mode="timeline">时间轴</button>
             </div>
+            ${
+              state.scheduleVersions.length
+                ? `<div class="sched-ver-select-wrap">
+                     <select id="today-version-select" class="sched-ver-select" aria-label="查看日程历史版本">
+                       <option value="" ${!previewVer ? "selected" : ""}>当前最新 (v${state.scheduleVersions[0].version_num} · ${escapeHtml(state.scheduleVersions[0].label || "最新")})</option>
+                       ${state.scheduleVersions
+                         .map(
+                           (v) =>
+                             `<option value="${escapeHtml(v.id)}" ${previewVer && previewVer.id === v.id ? "selected" : ""}>v${v.version_num} · ${escapeHtml(v.label || "排期")} (${v.task_count}项)</option>`
+                         )
+                         .join("")}
+                     </select>
+                   </div>`
+                : ""
+            }
           </div>
           <div class="form-row">
-            ${state.tasks.length ? `<button class="btn btn-ghost btn-sm" id="btn-batch-reminder">批量设提醒</button>` : ""}
+            ${!previewVer && state.tasks.length ? `<button class="btn btn-ghost btn-sm" id="btn-batch-reminder">批量设提醒</button>` : ""}
             <button class="btn btn-ghost btn-sm" id="btn-gen-tomorrow-draft">起草明日计划</button>
           </div>
         </div>
 
         ${
+          previewVer
+            ? `<div class="sched-ver-preview-banner">
+                 <div>
+                   <strong>正在回看历史版本 v${previewVer.version_num} · ${escapeHtml(previewVer.label || "历史排期")}</strong>
+                   <span>（只读快照 · ${escapeHtml(previewVer.change_summary || "")}）</span>
+                 </div>
+                 <div class="form-row" style="gap:6px">
+                   <button type="button" class="btn btn-primary btn-sm" id="btn-restore-sched-ver" data-ver-id="${escapeHtml(previewVer.id)}">恢复为此版本</button>
+                   <button type="button" class="btn btn-sm" id="btn-exit-sched-ver">返回最新</button>
+                 </div>
+               </div>`
+            : ""
+        }
+
+        ${
           effectiveSchedMode === "timeline"
-            ? `<div class="timeline-shell" id="today-task-list">
-                ${state.tasks.length === 0 ? `<div class="empty-state">${isAgentMode ? "今天的时间轴还是空的。点右下角的小圆球，或者点下面「+ 新建一条任务」开始吧。" : "今天还没排任务呢。点下面「+ 新建一条任务」，或者去「计划拟定」让助手帮你起草一份。"}</div>` : renderScheduleTimelineHtml(state.tasks)}
-                <button class="db-add-row tl-add-row" id="btn-db-add-row">+ 新建一条任务</button>
+            ? `<div class="timeline-shell ${previewVer ? "is-ver-readonly" : ""}" id="today-task-list">
+                ${displayedTasks.length === 0 ? `<div class="empty-state">${isAgentMode ? "今天的时间轴还是空的。点右下角的小圆球，或者点下面「+ 新建一条任务」开始吧。" : "今天还没排任务呢。点下面「+ 新建一条任务」，或者去「计划拟定」让助手帮你起草一份。"}</div>` : renderScheduleTimelineHtml(displayedTasks)}
+                ${previewVer ? "" : `<button class="db-add-row tl-add-row" id="btn-db-add-row">+ 新建一条任务</button>`}
               </div>`
-            : `<div class="db-table" id="today-task-list">
-                ${state.tasks.length === 0 ? `<div class="empty-state">${isAgentMode ? "今天还没排任务呢。点右下角的小圆球，或者点下面「+ 新建一条任务」开始吧。" : "今天还没排任务呢。点下面「+ 新建一条任务」，或者去「计划拟定」让助手帮你起草一份。"}</div>` : state.tasks.map(renderTaskRow).join("")}
-                <button class="db-add-row" id="btn-db-add-row">+ 新建一条任务</button>
+            : `<div class="db-table ${previewVer ? "is-ver-readonly" : ""}" id="today-task-list">
+                ${displayedTasks.length === 0 ? `<div class="empty-state">${isAgentMode ? "今天还没排任务呢。点右下角的小圆球，或者点下面「+ 新建一条任务」开始吧。" : "今天还没排任务呢。点下面「+ 新建一条任务」，或者去「计划拟定」让助手帮你起草一份。"}</div>` : displayedTasks.map(renderTaskRow).join("")}
+                ${previewVer ? "" : `<button class="db-add-row" id="btn-db-add-row">+ 新建一条任务</button>`}
               </div>`
         }
       </div>
@@ -2665,7 +2724,43 @@
     document.getElementById("btn-date-today").onclick = () => { state.selectedDate = todayStr(0); renderTodayView(); };
     document.getElementById("btn-date-tomorrow").onclick = () => { state.selectedDate = todayStr(1); renderTodayView(); };
     document.getElementById("btn-add-task").onclick = () => openCreateTaskModal();
-    document.getElementById("btn-db-add-row").onclick = () => openCreateTaskModal();
+    const dbAddRowBtn = document.getElementById("btn-db-add-row");
+    if (dbAddRowBtn) dbAddRowBtn.onclick = () => openCreateTaskModal();
+    const verSel = document.getElementById("today-version-select");
+    if (verSel) {
+      verSel.onchange = () => {
+        state.previewScheduleVersionId = verSel.value || null;
+        renderTodayView();
+      };
+    }
+    const exitVerBtn = document.getElementById("btn-exit-sched-ver");
+    if (exitVerBtn) {
+      exitVerBtn.onclick = () => {
+        state.previewScheduleVersionId = null;
+        renderTodayView();
+      };
+    }
+    const restoreVerBtn = document.getElementById("btn-restore-sched-ver");
+    if (restoreVerBtn) {
+      restoreVerBtn.onclick = async () => {
+        const vid = restoreVerBtn.dataset.verId;
+        if (!vid) return;
+        const ok = await showConfirmDialog({
+          title: "恢复历史日程版本",
+          message: "将把当日日程恢复为该历史版本，并生成一条新的版本记录（原有历史不会丢失）。确认恢复吗？",
+          confirmText: "确认恢复",
+        });
+        if (!ok) return;
+        try {
+          await request(`/api/schedule/versions/${encodeURIComponent(vid)}/restore`, { method: "POST" });
+          state.previewScheduleVersionId = null;
+          toast("已恢复至该历史日程版本", "success");
+          renderTodayView();
+        } catch (err) {
+          toast((err && err.message) || "恢复版本失败", "error");
+        }
+      };
+    }
     document.querySelectorAll("[data-sched-mode]").forEach((btn) => {
       btn.onclick = () => {
         const mode = btn.dataset.schedMode === "timeline" ? "timeline" : "list";
@@ -2808,6 +2903,16 @@
     }
 
     if (focusTask) {
+      const clockBtn = document.getElementById("agent-focus-clock-btn");
+      if (clockBtn) {
+        clockBtn.onclick = () => {
+          _focusClockApi.openFocusLauncher({
+            taskId: focusTask.id,
+            taskTitle: splitTaskTagAndTitle(focusTask.title || "").title,
+            durationMinutes: Number(focusTask.duration_minutes || 25),
+          });
+        };
+      }
       const startBtn = document.getElementById("agent-focus-start");
       if (startBtn) {
         startBtn.onclick = async () => {

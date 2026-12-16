@@ -403,6 +403,53 @@ CREATE TABLE IF NOT EXISTS global_achievement_unlocks (
     PRIMARY KEY (achievement_id, user_id)
 );
 
+CREATE TABLE IF NOT EXISTS schedule_versions (
+    id TEXT PRIMARY KEY,
+    scheduled_date TEXT NOT NULL,
+    version_num INTEGER NOT NULL DEFAULT 1,
+    label TEXT NOT NULL DEFAULT '',
+    trigger_source TEXT NOT NULL DEFAULT 'manual',
+    change_summary TEXT NOT NULL DEFAULT '',
+    tasks_snapshot_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_memories (
+    id TEXT PRIMARY KEY,
+    category TEXT NOT NULL DEFAULT 'general' CHECK(category IN ('buffer', 'energy_window', 'block_rule', 'habit_constraint', 'general')),
+    scope TEXT NOT NULL DEFAULT 'all' CHECK(scope IN ('all', 'schedule', 'plan')),
+    trigger_tags_json TEXT NOT NULL DEFAULT '[]',
+    rule_text TEXT NOT NULL,
+    structured_rule_json TEXT NOT NULL DEFAULT '{}',
+    source_type TEXT NOT NULL DEFAULT 'auto' CHECK(source_type IN ('auto', 'history_bootstrap', 'manual')),
+    source_text TEXT NOT NULL DEFAULT '',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    hit_count INTEGER NOT NULL DEFAULT 0,
+    last_used_at TEXT NOT NULL DEFAULT '',
+    deleted_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS focus_sessions (
+    id TEXT PRIMARY KEY,
+    task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+    session_id TEXT NOT NULL DEFAULT '',
+    task_title TEXT NOT NULL DEFAULT '',
+    tag_name TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL DEFAULT 'pomodoro' CHECK(mode IN ('countup', 'countdown', 'pomodoro')),
+    status TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running', 'paused', 'completed', 'cancelled')),
+    planned_minutes INTEGER NOT NULL DEFAULT 25,
+    actual_minutes REAL NOT NULL DEFAULT 0,
+    elapsed_seconds INTEGER NOT NULL DEFAULT 0,
+    started_at TEXT NOT NULL,
+    paused_at TEXT NOT NULL DEFAULT '',
+    ended_at TEXT NOT NULL DEFAULT '',
+    reflection_note TEXT NOT NULL DEFAULT '',
+    silk_meters REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_goals_level_period ON goals(level, period_key);
 CREATE INDEX IF NOT EXISTS idx_kr_goal ON key_results(goal_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_date_status ON tasks(scheduled_date, status);
@@ -413,6 +460,9 @@ CREATE INDEX IF NOT EXISTS idx_reschedule_events_date ON reschedule_events(targe
 CREATE INDEX IF NOT EXISTS idx_review_jobs_created ON review_jobs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_agent_sessions_mod ON agent_sessions(module, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_agent_messages_sess ON agent_messages(session_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_sched_ver_date ON schedule_versions(scheduled_date, version_num DESC);
+CREATE INDEX IF NOT EXISTS idx_user_memories_active ON user_memories(deleted_at, is_active, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_focus_sessions_status ON focus_sessions(status, started_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username);
 """
 

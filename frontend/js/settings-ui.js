@@ -52,6 +52,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       sections: [
         { id: "profile", label: "个人信息与账号" },
         { id: "general", label: "作息、时区与同步" },
+        { id: "memories", label: "个人规划记忆" },
       ],
     },
     {
@@ -76,6 +77,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     user: { group: "user", anchor: null },
     profile: { group: "user", anchor: "profile" },
     general: { group: "user", anchor: "general" },
+    memories: { group: "user", anchor: "memories" },
     security_ops: { group: "security_ops", anchor: null },
     security: { group: "security_ops", anchor: "security" },
     backup_export: { group: "security_ops", anchor: "backup_export" },
@@ -139,6 +141,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       notifications: () => renderNotificationsSettingsTab(document.getElementById("sec-body-notifications")),
       profile: () => renderProfileSettingsTab(document.getElementById("sec-body-profile")),
       general: () => renderGeneralSettingsTab(document.getElementById("sec-body-general")),
+      memories: () => renderMemoriesSettingsTab(document.getElementById("sec-body-memories")),
       security: () => renderSecuritySettingsTab(document.getElementById("sec-body-security")),
       backup_export: () => renderBackupExportSettingsTab(document.getElementById("sec-body-backup_export")),
       scheduler_jobs: () => renderSchedulerJobsSettingsTab(document.getElementById("sec-body-scheduler_jobs")),
@@ -2202,6 +2205,234 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
           toast("备份已删除");
           await renderBackupExportSettingsTab();
         } catch (err) { toast(err.message, "error"); }
+      };
+    });
+  }
+
+  async function renderMemoriesSettingsTab(targetEl = null) {
+    const body = targetEl || document.getElementById("sec-body-memories") || document.getElementById("settings-body");
+    if (!body) return;
+    let res = null;
+    try {
+      res = await request("/api/memories?auto_bootstrap=true");
+    } catch (err) {
+      body.innerHTML = `<div class="card"><div class="empty-state">加载个人规划记忆失败：${escapeHtml((err && err.message) || "未知错误")}</div></div>`;
+      return;
+    }
+    if (state.view !== "settings" || !document.body.contains(body)) return;
+
+    const mems = Array.isArray(res && res.memories) ? res.memories : [];
+    const bootstrapped = Array.isArray(res && res.bootstrapped) ? res.bootstrapped : [];
+    const SRC_CN = { auto: "对话/重排自动记住", history_bootstrap: "历史记录自动总结", manual: "手动添加" };
+
+    const openMemoryModal = (existing = null) => {
+      const isEdit = Boolean(existing);
+      const curCat = (existing && existing.category) || "buffer";
+      const curScope = (existing && existing.scope) || "all";
+      const curTags = existing && Array.isArray(existing.trigger_tags) ? existing.trigger_tags.join(", ") : "";
+      const curSr = (existing && existing.structured_rule) || {};
+      const curBufBefore = curSr.before_minutes || "";
+      const curBufAfter = curSr.after_minutes || "";
+      openModal(
+        `
+        <div class="card-header">
+          <h2 class="card-title">${isEdit ? "编辑个人规划记忆" : "新增个人规划记忆"}</h2>
+          ${CLOSE_ICON_BTN}
+        </div>
+        <div class="field">
+          <label class="field-label" for="mem-rule-input">习惯或约束规则</label>
+          <input id="mem-rule-input" class="input" maxlength="120" value="${escapeHtml((existing && existing.rule_text) || "")}" placeholder="例如：「健身」前后各预留 15 分钟路程缓冲" />
+        </div>
+        <div class="grid-2" style="margin-top:10px">
+          <div class="field">
+            <label class="field-label" for="mem-cat-sel">类别</label>
+            <select id="mem-cat-sel" class="select">
+              <option value="buffer" ${curCat === "buffer" ? "selected" : ""}>路程 / 缓冲（硬排程校验）</option>
+              <option value="energy_window" ${curCat === "energy_window" ? "selected" : ""}>精力时段偏好</option>
+              <option value="block_rule" ${curCat === "block_rule" ? "selected" : ""}>时间块粒度规则</option>
+              <option value="habit_constraint" ${curCat === "habit_constraint" ? "selected" : ""}>固定作息 / 禁忌</option>
+              <option value="general" ${curCat === "general" ? "selected" : ""}>通用偏好</option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="field-label" for="mem-scope-sel">生效范围</label>
+            <select id="mem-scope-sel" class="select">
+              <option value="all" ${curScope === "all" ? "selected" : ""}>日程 + 计划全局生效</option>
+              <option value="schedule" ${curScope === "schedule" ? "selected" : ""}>仅日程重排生效</option>
+              <option value="plan" ${curScope === "plan" ? "selected" : ""}>仅计划拟定生效</option>
+            </select>
+          </div>
+        </div>
+        <div class="field" style="margin-top:10px">
+          <label class="field-label" for="mem-tags-input">触发关键词（逗号分隔，命中任务标题时自动套用）</label>
+          <input id="mem-tags-input" class="input" value="${escapeHtml(curTags)}" placeholder="例如：健身, 健身房, 力量训练" />
+        </div>
+        <div class="grid-2" id="mem-buffer-fields" style="margin-top:10px;${curCat === "buffer" ? "" : "display:none"}">
+          <div class="field">
+            <label class="field-label" for="mem-buf-before">前置缓冲（分钟）</label>
+            <input id="mem-buf-before" type="number" min="0" max="120" class="input" value="${escapeHtml(String(curBufBefore))}" placeholder="15" />
+          </div>
+          <div class="field">
+            <label class="field-label" for="mem-buf-after">收尾缓冲（分钟）</label>
+            <input id="mem-buf-after" type="number" min="0" max="120" class="input" value="${escapeHtml(String(curBufAfter))}" placeholder="15" />
+          </div>
+        </div>
+        <div class="form-row" style="justify-content:flex-end;margin-top:16px">
+          <button type="button" class="btn btn-sm" id="btn-mem-modal-cancel">取消</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-mem-modal-save">${isEdit ? "保存修改" : "添加记忆"}</button>
+        </div>
+        `
+      );
+      const catSel = document.getElementById("mem-cat-sel");
+      const bufWrap = document.getElementById("mem-buffer-fields");
+      if (catSel && bufWrap) {
+        catSel.onchange = () => { bufWrap.style.display = catSel.value === "buffer" ? "" : "none"; };
+      }
+      document.getElementById("btn-mem-modal-cancel").onclick = () => closeModal();
+      document.getElementById("btn-mem-modal-save").onclick = async () => {
+        const ruleText = (document.getElementById("mem-rule-input").value || "").trim();
+        if (!ruleText) {
+          toast("请填写习惯规则内容", "error");
+          return;
+        }
+        const cat = catSel.value;
+        const scope = document.getElementById("mem-scope-sel").value;
+        const tags = (document.getElementById("mem-tags-input").value || "")
+          .split(/[,，、\s]+/)
+          .map((x) => x.trim())
+          .filter(Boolean);
+        const srule = Object.assign({}, curSr);
+        if (cat === "buffer") {
+          const b = Number(document.getElementById("mem-buf-before").value || 0);
+          const a = Number(document.getElementById("mem-buf-after").value || 0);
+          if (b > 0 || a > 0) {
+            srule.before_minutes = Math.max(0, b);
+            srule.after_minutes = Math.max(0, a);
+          }
+          if (tags.length) srule.match_keywords = tags;
+        }
+        try {
+          if (isEdit) {
+            await request(`/api/memories/${encodeURIComponent(existing.id)}`, {
+              method: "PATCH",
+              body: JSON.stringify({ rule_text: ruleText, category: cat, scope, trigger_tags: tags, structured_rule: srule }),
+            });
+            toast("偏好记忆已更新", "success");
+          } else {
+            await request("/api/memories", {
+              method: "POST",
+              body: JSON.stringify({ rule_text: ruleText, category: cat, scope, trigger_tags: tags, structured_rule: srule }),
+            });
+            toast("已添加个人规划记忆", "success");
+          }
+          closeModal();
+          await renderMemoriesSettingsTab(body);
+        } catch (err) {
+          toast((err && err.message) || "保存记忆失败", "error");
+        }
+      };
+    };
+
+    body.innerHTML = `
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">个人规划记忆（SOP Memory） ${renderInfoTip("你在日程重排、计划拟定或对话里提过的长期习惯（如健身来回 15 分钟路程）会自动记住，下次排期直接套用，无需反复强调。")}</h2>
+          <div class="form-row" style="gap:8px">
+            <button type="button" class="btn btn-sm" id="btn-mem-bootstrap">从历史记录总结</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-mem-add">+ 新增习惯记忆</button>
+          </div>
+        </div>
+        ${
+          bootstrapped.length
+            ? `<div class="companion-mem-strip" style="margin-bottom:12px">✦ 已自动从你的历史记录中提炼出 ${bootstrapped.length} 条长期规划习惯，可随时开启、修改或删除。</div>`
+            : ""
+        }
+        ${
+          mems.length
+            ? `<div class="mem-settings-list">
+                ${mems
+                  .map(
+                    (m) => `
+                  <div class="mem-settings-row ${m.is_active ? "" : "is-muted"}" data-mem-id="${escapeHtml(m.id)}">
+                    <div class="mem-settings-main">
+                      <div class="mem-settings-meta">
+                        <span class="badge badge-draft">${escapeHtml(m.category_label || m.category)}</span>
+                        <span class="mem-src-tag">${escapeHtml(SRC_CN[m.source_type] || "自动记住")}</span>
+                        ${m.hit_count ? `<span class="mem-src-tag">已套用 ${m.hit_count} 次</span>` : ""}
+                        ${(m.trigger_tags || []).map((t) => `<span class="task-goal-tag-pill">${escapeHtml(t)}</span>`).join("")}
+                      </div>
+                      <div class="mem-settings-text">${escapeHtml(m.rule_text)}</div>
+                    </div>
+                    <div class="mem-settings-actions">
+                      <label class="apple-switch" title="${m.is_active ? "已启用" : "已停用"}">
+                        <input type="checkbox" class="mem-toggle-chk" data-mem-id="${escapeHtml(m.id)}" ${m.is_active ? "checked" : ""} />
+                        <span class="apple-switch-slider"></span>
+                      </label>
+                      <button type="button" class="btn btn-ghost btn-sm btn-mem-edit" data-mem-id="${escapeHtml(m.id)}">编辑</button>
+                      <button type="button" class="btn btn-ghost btn-sm btn-mem-del" data-mem-id="${escapeHtml(m.id)}">删除</button>
+                    </div>
+                  </div>`
+                  )
+                  .join("")}
+              </div>`
+            : `<div class="empty-state" style="padding:20px">暂未记录长期规划习惯。下次在日程/计划对话中随口说一句（例如「每次去健身来回都有 15 分钟路程」），Clotho 就会自动为你记住；也可以点右上角手动添加或从历史记录总结。</div>`
+        }
+      </div>
+    `;
+
+    document.getElementById("btn-mem-add").onclick = () => openMemoryModal(null);
+    document.getElementById("btn-mem-bootstrap").onclick = async () => {
+      const btn = document.getElementById("btn-mem-bootstrap");
+      btn.disabled = true;
+      btn.textContent = "总结中…";
+      try {
+        const bRes = await request("/api/memories/bootstrap-history", { method: "POST", body: JSON.stringify({ force: true }) });
+        const cnt = (bRes.created || []).length;
+        toast(cnt ? `已从历史记录新总结出 ${cnt} 条长期习惯` : "历史记录扫描完成，暂未发现新的重复习惯", "success");
+        await renderMemoriesSettingsTab(body);
+      } catch (err) {
+        toast((err && err.message) || "历史总结失败", "error");
+        btn.disabled = false;
+        btn.textContent = "从历史记录总结";
+      }
+    };
+
+    body.querySelectorAll(".mem-toggle-chk").forEach((chk) => {
+      chk.onchange = async () => {
+        try {
+          await request(`/api/memories/${encodeURIComponent(chk.dataset.memId)}`, {
+            method: "PATCH",
+            body: JSON.stringify({ is_active: chk.checked }),
+          });
+          toast(chk.checked ? "已启用该条习惯记忆" : "已暂停该条习惯记忆", "info");
+          await renderMemoriesSettingsTab(body);
+        } catch (err) {
+          toast((err && err.message) || "切换失败", "error");
+        }
+      };
+    });
+    body.querySelectorAll(".btn-mem-edit").forEach((btn) => {
+      btn.onclick = () => {
+        const target = mems.find((m) => m.id === btn.dataset.memId);
+        if (target) openMemoryModal(target);
+      };
+    });
+    body.querySelectorAll(".btn-mem-del").forEach((btn) => {
+      btn.onclick = async () => {
+        const ok = await showConfirmDialog({
+          title: "删除个人规划记忆",
+          message: "删除后，未来排程将不再自动套用这条习惯。确认删除吗？",
+          confirmText: "确认删除",
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          await request(`/api/memories/${encodeURIComponent(btn.dataset.memId)}`, { method: "DELETE" });
+          toast("已删除该条记忆", "success");
+          await renderMemoriesSettingsTab(body);
+        } catch (err) {
+          toast((err && err.message) || "删除失败", "error");
+        }
       };
     });
   }

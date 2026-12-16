@@ -13,7 +13,18 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     splitDraftTitleAndSubtitle,
     splitTaskTagAndTitle,
   } = window.ClothoUI;
-  const { state, isNavStale, switchView, renderTodayView, renderDraftsView, renderGoalsView, renderReviewsView } = ctx;
+  const {
+    state,
+    isNavStale,
+    switchView,
+    renderTodayView,
+    renderDraftsView,
+    renderGoalsView,
+    renderReviewsView,
+    openFocusLauncher,
+    launchFocusClockDirect,
+    notifyGrowthEvents,
+  } = ctx;
 
   const AGENT_MOD_META = {
     today: {
@@ -81,6 +92,200 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
   function getCurrentUserDisplayName() {
     const p = state.userProfile || {};
     return String(p.display_name || p.username || "朋友").trim() || "朋友";
+  }
+
+  function renderDetectedMemoriesHtml(meta) {
+    const mems = Array.isArray(meta && meta.detected_memories) ? meta.detected_memories : [];
+    if (!mems.length) return "";
+    return `
+      <div class="agent-memory-pills-wrap">
+        ${mems
+          .map(
+            (mem) => `
+          <div class="agent-memory-pill" data-mem-pill="${escapeHtml(mem.id)}">
+            <span class="agent-memory-pill-text">✦ ${mem.action === "updated" ? "已更新长期习惯" : "已记住长期习惯"}：<strong>${escapeHtml(mem.rule_text || "")}</strong></span>
+            <div class="agent-memory-pill-actions">
+              <button type="button" class="btn btn-ghost btn-sm" data-mem-revoke="${escapeHtml(mem.id)}">仅本次生效</button>
+            </div>
+          </div>`
+          )
+          .join("")}
+      </div>
+    `;
+  }
+
+  function renderAgentCompanionCardHtml(meta, session, isLatestMsg) {
+    const card = meta && meta.companion_card;
+    if (!card || !card.type) return "";
+
+    if (card.type === "reschedule_applied") {
+      const kept = Array.isArray(card.kept_tasks) ? card.kept_tasks : [];
+      const over = Array.isArray(card.overflow_tasks) ? card.overflow_tasks : [];
+      const appMems = Array.isArray(card.applied_memories) ? card.applied_memories : [];
+      const nextT = card.next_task || null;
+      return `
+        <div class="agent-draft-card companion-card">
+          <div class="agent-draft-head">
+            <div>
+              <div class="agent-draft-kicker">日程已自动更新 · v${escapeHtml(String(card.version_num || 1))} (${escapeHtml(card.label || "动态重排")})</div>
+              <h3 class="agent-draft-title">${escapeHtml(card.target_date || "今日")} 最新排期（${kept.length} 项）</h3>
+            </div>
+            <div class="form-row" style="gap:6px">
+              ${
+                card.prev_version_id
+                  ? `<button type="button" class="btn btn-ghost btn-sm" data-comp-undo-ver="${escapeHtml(card.prev_version_id)}" data-comp-prev-num="${escapeHtml(String(card.prev_version_num || 1))}">撤销回 v${escapeHtml(String(card.prev_version_num || 1))}</button>`
+                  : ""
+              }
+              <span class="badge badge-approved">已生效</span>
+            </div>
+          </div>
+          ${
+            appMems.length
+              ? `<div class="companion-mem-strip">已自动套用 ${appMems.length} 条个人习惯：${appMems.map((m) => escapeHtml(m.rule_text)).join(" · ")}</div>`
+              : ""
+          }
+          <div class="agent-tl-group-rows" style="margin-top:8px">
+            ${kept
+              .map((t) => {
+                const slot = t.start_time && t.end_time ? `${t.start_time}–${t.end_time}` : `${t.duration_minutes || 30}m`;
+                const p = String(t.priority || "P1").toUpperCase();
+                return `
+                  <div class="agent-tl-row">
+                    <span class="agent-tl-time">${escapeHtml(slot)}</span>
+                    <span class="badge badge-${p}">${escapeHtml(p)}</span>
+                    <span class="agent-tl-title">${escapeHtml(t.title || "")}</span>
+                    ${t.is_locked ? `<span class="badge badge-draft">已锁定</span>` : ""}
+                  </div>`;
+              })
+              .join("")}
+          </div>
+          ${
+            over.length
+              ? `<div class="companion-overflow-note">温和顺延 ${over.length} 项：${over.map((o) => escapeHtml(o.title)).join("、")}</div>`
+              : ""
+          }
+          ${
+            nextT
+              ? `<div class="agent-draft-footer">
+                   <span class="agent-draft-hint">准备好先推「${escapeHtml(nextT.title)}」了吗？</span>
+                   <button type="button" class="btn btn-primary btn-sm" data-comp-open-focus="${escapeHtml(nextT.id)}" data-comp-focus-title="${escapeHtml(nextT.title)}" data-comp-focus-dur="${escapeHtml(String(nextT.duration_minutes || 25))}">✦ 开启粒子专注时钟</button>
+                 </div>`
+              : ""
+          }
+        </div>
+      `;
+    }
+
+    if (card.type === "reschedule_confirm") {
+      const reasons = Array.isArray(card.risk_reasons) ? card.risk_reasons : [];
+      const kept = Array.isArray(card.kept_tasks) ? card.kept_tasks : [];
+      return `
+        <div class="agent-draft-card companion-card is-high-risk">
+          <div class="agent-draft-head">
+            <div>
+              <div class="agent-draft-kicker">方案 C 风险拦截 · 需你确认</div>
+              <h3 class="agent-draft-title">本次重排将影响关键日程，确认应用吗？</h3>
+            </div>
+            <span class="badge badge-P0">高影响变更</span>
+          </div>
+          <ul class="companion-risk-list">
+            ${reasons.map((r) => `<li>${escapeHtml(r)}</li>`).join("")}
+          </ul>
+          <div class="agent-tl-group-rows" style="margin-top:8px">
+            ${kept
+              .map((t) => {
+                const slot = t.start_time && t.end_time ? `${t.start_time}–${t.end_time}` : "待定";
+                return `<div class="agent-tl-row"><span class="agent-tl-time">${escapeHtml(slot)}</span><span class="badge badge-${escapeHtml(String(t.priority || "P1").toUpperCase())}">${escapeHtml(t.priority || "P1")}</span><span class="agent-tl-title">${escapeHtml(t.title || "")}</span></div>`;
+              })
+              .join("")}
+          </div>
+          ${
+            isLatestMsg && session
+              ? `<div class="agent-draft-footer">
+                   <span class="agent-draft-hint">确认后会存为新版本，随时仍可回滚</span>
+                   <button type="button" class="btn btn-primary btn-sm" data-comp-confirm-resched="${escapeHtml(session.id)}">确认并应用重排</button>
+                 </div>`
+              : ""
+          }
+        </div>
+      `;
+    }
+
+    if (card.type === "focus_started") {
+      const t = card.task || {};
+      const silk = card.silk || {};
+      return `
+        <div class="agent-draft-card companion-card">
+          <div class="agent-draft-head">
+            <div>
+              <div class="agent-draft-kicker">命运织丝 · 粒子专注时钟进行中</div>
+              <h3 class="agent-draft-title">${escapeHtml(t.title || "专注时刻")}</h3>
+            </div>
+            <span class="badge badge-approved">${escapeHtml(silk.tier_name || "微光初丝")} · ${silk.total_silk_meters || 0}m</span>
+          </div>
+          <div class="agent-draft-footer" style="margin-top:8px;padding-top:10px">
+            <span class="agent-draft-hint">完成后对我说「结束了」，或直接在粒子时钟里点完成</span>
+            <button type="button" class="btn btn-primary btn-sm" data-comp-open-focus="${escapeHtml(t.id || "")}" data-comp-focus-title="${escapeHtml(t.title || "")}" data-comp-focus-dur="${escapeHtml(String(t.duration_minutes || 25))}">展开粒子时钟</button>
+          </div>
+        </div>
+      `;
+    }
+
+    if (card.type === "ask_reflection") {
+      const chips = Array.isArray(card.quick_chips) ? card.quick_chips : [];
+      return `
+        <div class="agent-draft-card companion-card">
+          <div class="agent-draft-kicker">专注结算 · 记录感想（自动更新日程状态）</div>
+          ${
+            isLatestMsg && chips.length
+              ? `<div class="companion-quick-chips">
+                   ${chips.map((c) => `<button type="button" class="chip-btn" data-comp-quick-reply="${escapeHtml(c)}">${escapeHtml(c)}</button>`).join("")}
+                 </div>`
+              : ""
+          }
+        </div>
+      `;
+    }
+
+    if (card.type === "reflection_settled") {
+      const nextT = card.next_task || null;
+      const curSt = card.inferred_status || "done";
+      return `
+        <div class="agent-draft-card companion-card">
+          <div class="agent-draft-head">
+            <div>
+              <div class="agent-draft-kicker">已根据感想自动更新状态</div>
+              <h3 class="agent-draft-title">${escapeHtml(card.task_title || "")}</h3>
+            </div>
+            <span class="badge badge-approved">${escapeHtml(card.status_label || "已完成")}</span>
+          </div>
+          ${card.reflection_note ? `<div class="companion-reflect-quote">“${escapeHtml(card.reflection_note)}”</div>` : ""}
+          <div class="companion-status-adjust">
+            <span>状态不对？一键切换：</span>
+            ${[
+              ["done", "已完成"],
+              ["in_progress", "推进中"],
+              ["interrupted", "被打断"],
+              ["deferred", "已顺延"],
+            ]
+              .map(
+                ([stVal, stLbl]) =>
+                  `<button type="button" class="chip-btn ${curSt === stVal ? "active" : ""}" data-comp-set-status="${stVal}" data-comp-task-id="${escapeHtml(card.task_id || "")}">${stLbl}</button>`
+              )
+              .join("")}
+          </div>
+          ${
+            nextT
+              ? `<div class="agent-draft-footer">
+                   <span class="agent-draft-hint">下一项：${escapeHtml(nextT.title)}</span>
+                   <button type="button" class="btn btn-primary btn-sm" data-comp-open-focus="${escapeHtml(nextT.id)}" data-comp-focus-title="${escapeHtml(nextT.title)}" data-comp-focus-dur="${escapeHtml(String(nextT.duration_minutes || 25))}">✦ 开始下一项专注</button>
+                 </div>`
+              : ""
+          }
+        </div>
+      `;
+    }
+    return "";
   }
 
   function renderAgentWorkloadCardHtml(wc) {
@@ -1050,6 +1255,9 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
         let wcHtml = "";
         let qHtml = "";
         let draftHtml = "";
+        let compHtml = "";
+        let memHtml = "";
+        const isLastAsst = m.id === (msgs.slice().reverse().find((x) => x.role === "assistant") || {}).id;
         try {
           wcHtml = renderAgentWorkloadCardHtml(meta.workload_check || meta.reality_check);
           qHtml = renderAgentQuestionsHtml(m, !isArchived && !inFlight && !needsRetryReply && m.id === latestQuestionMsgId);
@@ -1059,6 +1267,8 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
               ? renderAgentGoalDraftHtml(m, activeSession, m.id === latestDraftMsgId)
               : renderAgentPlanDraftHtml(m, activeSession, m.id === latestDraftMsgId)
             : "";
+          compHtml = renderAgentCompanionCardHtml(meta, activeSession, isLastAsst);
+          memHtml = renderDetectedMemoriesHtml(meta);
         } catch (renderErr) {
           console.error("Agent message card render failed:", renderErr);
           draftHtml = `<div class="agent-retry-bar"><span>这条方案卡片渲染遇到了一点格式异常，已保留上方文字说明。</span></div>`;
@@ -1074,6 +1284,8 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
               ${wcHtml}
               ${qHtml}
               ${draftHtml}
+              ${compHtml}
+              ${memHtml}
             </div>
           </div>
         `;
@@ -1413,8 +1625,9 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       setComposerGeneratingUI(true);
 
       let succeeded = false;
+      let doneResult = null;
       try {
-        await requestStream(`/api/agent/sessions/${encodeURIComponent(sessId)}/message/stream`, {
+        doneResult = await requestStream(`/api/agent/sessions/${encodeURIComponent(sessId)}/message/stream`, {
           body: JSON.stringify(Object.assign({}, payloadObj, { run_id: runId })),
           signal: ac.signal,
           onEvent: (evName, data) => {
@@ -1447,6 +1660,22 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       } finally {
         if (!runInfo.cancelling) {
           await finishInFlightRefresh(sessId, succeeded);
+          if (succeeded && doneResult && doneResult.session) {
+            const dMsgs = doneResult.session.messages || [];
+            const lastA = dMsgs.slice().reverse().find((x) => x.role === "assistant");
+            const cCard = lastA && lastA.payload && lastA.payload.companion_card;
+            if (cCard && cCard.type === "focus_started" && cCard.auto_open_clock && typeof launchFocusClockDirect === "function") {
+              launchFocusClockDirect({
+                focusSession: cCard.focus_session,
+                silk: cCard.silk,
+                onChatComplete: () => {
+                  sendAgentMessage({ content: "结束了" });
+                },
+              });
+            } else if (cCard && cCard.type === "reflection_settled" && cCard.growth_events && typeof notifyGrowthEvents === "function") {
+              notifyGrowthEvents(cCard.growth_events);
+            }
+          }
         }
       }
     };
@@ -1929,6 +2158,104 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       }
     };
     bindAgentChallengePromptEvents(mountEl);
+
+    // Bind Companion Agent Card & Detected Memory Pill actions
+    mountEl.querySelectorAll("[data-comp-undo-ver]").forEach((btn) => {
+      btn.onclick = async () => {
+        const vid = btn.dataset.compUndoVer;
+        const pnum = btn.dataset.compPrevNum || "1";
+        if (!vid) return;
+        btn.disabled = true;
+        try {
+          await request(`/api/schedule/versions/${encodeURIComponent(vid)}/restore`, { method: "POST" });
+          toast(`已撤销并恢复到 v${pnum} 日程快照`, "success");
+          refreshEdgeTabsForModule(moduleName);
+        } catch (err) {
+          toast((err && err.message) || "撤销失败", "error");
+          btn.disabled = false;
+        }
+      };
+    });
+
+    mountEl.querySelectorAll("[data-comp-confirm-resched]").forEach((btn) => {
+      btn.onclick = async () => {
+        const sid = btn.dataset.compConfirmResched;
+        if (!sid) return;
+        btn.disabled = true;
+        try {
+          await request(`/api/agent/sessions/${encodeURIComponent(sid)}/confirm-reschedule`, { method: "POST" });
+          toast("已确认应用本次重排，并存为新日程版本", "success");
+          await rerenderSelf();
+          refreshEdgeTabsForModule(moduleName);
+        } catch (err) {
+          toast((err && err.message) || "应用重排失败", "error");
+          btn.disabled = false;
+        }
+      };
+    });
+
+    mountEl.querySelectorAll("[data-comp-open-focus]").forEach((btn) => {
+      btn.onclick = () => {
+        if (typeof openFocusLauncher !== "function") return;
+        openFocusLauncher({
+          taskId: btn.dataset.compOpenFocus || null,
+          taskTitle: btn.dataset.compFocusTitle || "专注时刻",
+          durationMinutes: Number(btn.dataset.compFocusDur || 25),
+          sessionId: activeSession ? activeSession.id : "",
+          onChatComplete: () => {
+            sendAgentMessage({ content: "结束了" });
+          },
+        });
+      };
+    });
+
+    mountEl.querySelectorAll("[data-comp-quick-reply]").forEach((btn) => {
+      btn.onclick = () => {
+        const txt = btn.dataset.compQuickReply;
+        if (txt) sendAgentMessage({ content: txt });
+      };
+    });
+
+    mountEl.querySelectorAll("[data-comp-set-status]").forEach((btn) => {
+      btn.onclick = async () => {
+        const st = btn.dataset.compSetStatus;
+        const tid = btn.dataset.compTaskId;
+        if (!st || !tid) return;
+        try {
+          const res = await request(`/api/tasks/${encodeURIComponent(tid)}`, {
+            method: "PATCH",
+            body: JSON.stringify({ status: st }),
+          });
+          btn.closest(".companion-status-adjust").querySelectorAll("[data-comp-set-status]").forEach((b) => {
+            b.classList.toggle("active", b === btn);
+          });
+          toast("任务状态已更新", "success");
+          if (res && res.growth_events && typeof notifyGrowthEvents === "function") {
+            notifyGrowthEvents(res.growth_events);
+          }
+          refreshEdgeTabsForModule(moduleName);
+        } catch (err) {
+          toast((err && err.message) || "更新状态失败", "error");
+        }
+      };
+    });
+
+    mountEl.querySelectorAll("[data-mem-revoke]").forEach((btn) => {
+      btn.onclick = async () => {
+        const mid = btn.dataset.memRevoke;
+        if (!mid) return;
+        btn.disabled = true;
+        try {
+          await request(`/api/memories/${encodeURIComponent(mid)}`, { method: "DELETE" });
+          const pill = btn.closest("[data-mem-pill]");
+          if (pill) pill.remove();
+          toast("已撤销该条长期记忆（仅本次生效）", "info");
+        } catch (err) {
+          toast((err && err.message) || "撤销失败", "error");
+          btn.disabled = false;
+        }
+      };
+    });
 
     // Bind archived next-chain decomposition CTA (年→月→周一键续聊)
     const chainBtn = mountEl.querySelector("[data-agent-next-chain]");

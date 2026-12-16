@@ -4356,6 +4356,123 @@ def test_agent_phase1_edge_tabs_stream_cancel_and_edit(client: TestClient):
     assert len(cbody["session"]["messages"]) == 0
 
 
+def test_phase2_companion_agent_memories_versions_and_focus_clock(client: TestClient):
+    from backend.services.memory_service import apply_memory_buffers_to_schedule
+    from backend.services.sop_engine import get_local_now
+
+    today_s = get_local_now("Asia/Shanghai").strftime("%Y-%m-%d")
+
+    # Seed today's tasks (a drawing task + a gym task + a reading task)
+    t_draw = client.post(
+        "/api/tasks",
+        json={"title": "色彩构图临摹", "priority": "P0", "scheduled_date": today_s, "start_time": "09:30", "end_time": "10:30"},
+    ).json()["task"]["id"]
+    client.post(
+        "/api/tasks",
+        json={"title": "去健身房力量训练", "priority": "P1", "scheduled_date": today_s, "start_time": "10:30", "end_time": "11:30"},
+    )
+    client.post(
+        "/api/tasks",
+        json={"title": "阅读设计书籍", "priority": "P2", "scheduled_date": today_s, "start_time": "11:30", "end_time": "12:00"},
+    )
+
+    # 1. User wakes up in Today Agent Chat & mentions long-term gym commute preference (NO LLM needed — 100% deterministic!)
+    sid = client.post("/api/agent/sessions", json={"module": "today"}).json()["session"]["id"]
+    m1 = client.post(
+        f"/api/agent/sessions/{sid}/message",
+        json={"content": "我醒了，另外每次去健身来回都有15min路程，帮我重新排一下今天"},
+    )
+    assert m1.status_code == 200, m1.text
+    sess1 = m1.json()["session"]
+    asst1 = sess1["messages"][-1]
+    p1 = asst1["payload"]
+
+    # Verify memory extracted automatically!
+    det_mems = p1.get("detected_memories") or []
+    assert len(det_mems) >= 1
+    assert det_mems[0]["category"] == "buffer"
+    assert det_mems[0]["structured_rule"]["before_minutes"] == 15
+    assert det_mems[0]["structured_rule"]["after_minutes"] == 15
+
+    # Verify deterministic buffer enforcement pushes adjacent tasks >= 15m around gym!
+    buf_tasks, applied = apply_memory_buffers_to_schedule(
+        [
+            {"id": "a", "title": "色彩构图", "start_time": "14:00", "end_time": "15:00", "duration_minutes": 60},
+            {"id": "b", "title": "去健身房力量训练", "start_time": "15:00", "end_time": "16:00", "duration_minutes": 60},
+            {"id": "c", "title": "阅读复盘", "start_time": "16:00", "end_time": "16:30", "duration_minutes": 30},
+        ]
+    )
+    assert len(applied) == 1
+    b_t = next(x for x in buf_tasks if x["id"] == "b")
+    c_t = next(x for x in buf_tasks if x["id"] == "c")
+    assert b_t["start_time"] == "15:15" and b_t["end_time"] == "16:15"
+    assert c_t["start_time"] == "16:30" and c_t["end_time"] == "17:00"
+
+    # Verify conflict update when user changes commute from 15m -> 5m (no duplicate!)
+    m_upd = client.post(
+        "/api/memories",
+        json={
+            "rule_text": "「健身」前后各预留 5 分钟路程缓冲",
+            "category": "buffer",
+            "trigger_tags": ["健身"],
+            "structured_rule": {"before_minutes": 5, "after_minutes": 5, "match_keywords": ["健身", "健身房"]},
+        },
+    )
+    assert m_upd.status_code == 200
+    assert m_upd.json()["action"] == "updated"
+
+    # Verify schedule versions were recorded (v1 baseline + v2) & lossless restore creates v3!
+    if p1.get("companion_card", {}).get("type") == "reschedule_confirm":
+        conf = client.post(f"/api/agent/sessions/{sid}/confirm-reschedule")
+        assert conf.status_code == 200
+        assert conf.json()["version"]["version_num"] >= 2
+
+    vers_res = client.get(f"/api/schedule/versions?date={today_s}")
+    assert vers_res.status_code == 200
+    vers = vers_res.json()["versions"]
+    assert len(vers) >= 2
+    v1 = min(vers, key=lambda v: v["version_num"])
+    rest = client.post(f"/api/schedule/versions/{v1['id']}/restore")
+    assert rest.status_code == 200
+    assert rest.json()["version"]["version_num"] == max(v["version_num"] for v in vers) + 1
+
+    # 2. User confirms start -> launches Particle Focus Clock & marks task in_progress
+    m2 = client.post(f"/api/agent/sessions/{sid}/message", json={"content": "好，开始吧"})
+    assert m2.status_code == 200
+    p2 = m2.json()["session"]["messages"][-1]["payload"]
+    assert p2["companion_card"]["type"] == "focus_started"
+    assert p2["companion_card"]["auto_open_clock"] is True
+    fid = p2["companion_card"]["focus_session"]["id"]
+
+    # Test pause & resume on the active focus clock
+    assert client.post(f"/api/focus/{fid}/pause").json()["focus_session"]["status"] == "paused"
+    assert client.post(f"/api/focus/{fid}/resume").json()["focus_session"]["status"] == "running"
+
+    # 3. User says "结束了" -> stops clock, weaves silk meters, asks reflection
+    m3 = client.post(f"/api/agent/sessions/{sid}/message", json={"content": "结束了"})
+    assert m3.status_code == 200
+    p3 = m3.json()["session"]["messages"][-1]["payload"]
+    assert p3["companion_card"]["type"] == "ask_reflection"
+    assert len(p3["companion_card"]["quick_chips"]) == 3
+    assert p3["companion_card"]["silk"]["total_silk_meters"] >= 1.0
+
+    # 4. User replies reflection -> auto infers status='done', saves progress_note, awards XP!
+    m4 = client.post(
+        f"/api/agent/sessions/{sid}/message",
+        json={"content": "全部搞定，这次色彩层次画得很顺手，明天继续练冷暖对比！"},
+    )
+    assert m4.status_code == 200
+    p4 = m4.json()["session"]["messages"][-1]["payload"]
+    assert p4["companion_card"]["type"] == "reflection_settled"
+    assert p4["companion_card"]["inferred_status"] == "done"
+
+    # Verify legacy history bootstrap endpoint works cleanly
+    boot = client.post("/api/memories/bootstrap-history", json={"force": True})
+    assert boot.status_code == 200
+    assert boot.json()["ok"] is True
+
+
+
 
 
 

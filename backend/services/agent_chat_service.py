@@ -504,14 +504,65 @@ class AgentChatService:
                     conn.execute("UPDATE agent_sessions SET title = ?, updated_at = ? WHERE id = ?", (auto_title, now, session_id))
             history_source = existing_msgs
 
+        module = session["module"]
+
+        # Deterministic Daily Companion Agent fast-path for module == 'today'
+        if module == "today":
+            from backend.services.companion_agent import try_handle_today_companion_turn
+            comp_res = try_handle_today_companion_turn(session=session, user_text=user_text)
+            if comp_res is not None:
+                asst_now = utc_now_iso()
+                asst_payload = {
+                    "intent": comp_res["intent"],
+                    "companion_card": comp_res.get("companion_card"),
+                    "detected_memories": comp_res.get("detected_memories") or [],
+                    "questions": [],
+                    "workload_check": {},
+                    "draft": None,
+                    "model_used": "clotho-companion-v1",
+                }
+                next_draft_state = comp_res.get("next_draft_state")
+                if not isinstance(next_draft_state, dict):
+                    next_draft_state = session.get("draft") or {}
+                with self.db.session() as conn:
+                    conn.execute(
+                        "INSERT INTO agent_messages (id, session_id, role, content, payload_json, created_at) VALUES (?, ?, 'assistant', ?, ?, ?)",
+                        (new_id("agm"), session_id, comp_res["reply"], json.dumps(asst_payload, ensure_ascii=False), asst_now),
+                    )
+                    conn.execute(
+                        "UPDATE agent_sessions SET draft_json = ?, stage = 'companion_active', updated_at = ? WHERE id = ?",
+                        (json.dumps(next_draft_state, ensure_ascii=False), asst_now, session_id),
+                    )
+                return {
+                    "ok": True,
+                    "intent": comp_res["intent"],
+                    "session": self.get_session(session_id),
+                    "model_used": "clotho-companion-v1",
+                }
+
+        # Extract any long-term preference memories from user's natural message & inject active memories into LLM context
+        detected_memories_general: List[Dict[str, Any]] = []
+        active_memories_ctx: List[Dict[str, Any]] = []
+        try:
+            from backend.services.memory_service import extract_and_save_memories_from_text, get_memories_for_prompt
+            detected_memories_general = extract_and_save_memories_from_text(user_text, source_type="auto")
+            mem_scope = "schedule" if module == "today" else "plan" if module == "drafts" else "all"
+            active_memories_ctx = [
+                {"category": m["category"], "rule_text": m["rule_text"], "trigger_tags": m["trigger_tags"]}
+                for m in get_memories_for_prompt(scope=mem_scope, limit=20)
+            ]
+        except Exception:
+            pass
+
         ctx = self._gather_agent_context(session)
+        if active_memories_ctx:
+            ctx["user_long_term_memories"] = active_memories_ctx
         history_msgs = [
             {"role": m["role"], "content": m["content"][:1200]}
             for m in history_source[-10:]
             if m["role"] in ("user", "assistant")
         ]
         has_draft = bool(session.get("draft") and (session["draft"].get("title") or session["draft"].get("key_results") or session["draft"].get("tasks")))
-        module = session["module"]
         module_cn_map = {
             "goals": "OKR 目标制定",
             "drafts": "执行计划拟定",
@@ -708,6 +759,7 @@ class AgentChatService:
             "questions": questions,
             "workload_check": workload_check,
             "draft": next_draft if intent in ("ready_with_draft", "revise_draft") else None,
+            "detected_memories": detected_memories_general,
             "model_used": llm_res.model_used,
         }
         asst_now = utc_now_iso()

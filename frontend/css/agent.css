@@ -2158,7 +2158,7 @@ body.agent-drawer-open {
 .agent-workspace.is-chat-first {
   position: relative;
   grid-template-columns: 1fr;
-  max-width: 940px;
+  max-width: min(880px, calc(100% - 148px));
   margin: 0 auto;
   height: calc(100vh - 96px);
   min-height: 540px;
@@ -2535,5 +2535,357 @@ body.agent-drawer-open {
   }
   .agent-edge-return-tab:hover {
     transform: translateX(-2px);
+  }
+}
+
+/* =========================================================================
+ * Phase 2 (v98): Zen Particle Focus Clock, Companion Cards,
+ * Schedule Version Viewer & SOP Memory Manager
+ * ========================================================================= */
+
+/* Full-Screen Zen Particle Focus Clock */
+body.focus-zen-open {
+  overflow: hidden;
+}
+.focus-zen-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  animation: clothoZenFadeIn 0.36s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@keyframes clothoZenFadeIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+.focus-zen-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.focus-zen-hud-top {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 20px 26px;
+  flex-wrap: wrap;
+}
+.focus-zen-silk-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border, var(--border));
+  background: var(--glass-bg, var(--surface));
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  font-size: 12.5px;
+  color: var(--text-strong);
+}
+.focus-silk-star {
+  font-size: 13px;
+  color: var(--warning, #d97706);
+}
+.focus-zen-task-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border, var(--border));
+  background: var(--glass-bg, var(--surface));
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+.focus-zen-task-name {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--text-strong);
+}
+.focus-zen-top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.focus-zen-hud-bottom {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px 20px max(28px, env(safe-area-inset-bottom));
+  transition: opacity 0.35s ease;
+}
+
+/* Minimized Topbar Live Focus Capsule */
+.focus-topbar-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--glass-bg-strong, var(--surface));
+  color: var(--text-strong);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.18s ease, transform 0.18s ease;
+}
+.focus-topbar-capsule:hover {
+  border-color: var(--text-strong);
+  transform: translateY(-1px);
+}
+.focus-cap-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--success, #10b981);
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22);
+}
+.focus-cap-dot.is-paused {
+  background: var(--warning, #d97706);
+  box-shadow: none;
+}
+.focus-cap-time {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+.focus-cap-title {
+  color: var(--text-muted);
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Focus Launcher & Reflection Modal */
+.focus-launcher-silk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+.focus-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.focus-mode-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-strong);
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+.focus-mode-card strong {
+  font-size: 13px;
+}
+.focus-mode-card small {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.focus-mode-card:hover,
+.focus-mode-card.active {
+  border-color: var(--text-strong);
+  background: var(--surface-subtle);
+}
+.focus-reflect-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+/* Companion Agent Cards & Detected Memory Pills */
+.companion-card.is-high-risk {
+  border-color: rgba(217, 119, 6, 0.55);
+}
+.companion-mem-strip {
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 7px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  margin-top: 6px;
+  line-height: 1.5;
+}
+.companion-overflow-note {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.companion-risk-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  color: var(--warning, #d97706);
+  line-height: 1.6;
+}
+.companion-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 8px;
+}
+.companion-reflect-quote {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border-left: 2.5px solid var(--border-strong);
+  background: var(--surface-subtle);
+  border-radius: 0 8px 8px 0;
+  font-size: 13px;
+  color: var(--text-strong);
+}
+.companion-status-adjust {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 8px;
+}
+
+.agent-memory-pills-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.agent-memory-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  border: 1px dashed var(--border-strong);
+  background: var(--surface-subtle);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.agent-memory-pill-text strong {
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+/* Schedule Version Selector & Read-Only Snapshot Banner */
+.sched-ver-select {
+  height: 30px;
+  padding: 0 26px 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-strong);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.sched-ver-preview-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: 11px;
+  border: 1px solid rgba(217, 119, 6, 0.42);
+  background: rgba(217, 119, 6, 0.08);
+  font-size: 12.5px;
+  color: var(--text-strong);
+}
+.sched-ver-preview-banner span {
+  color: var(--text-muted);
+}
+.is-ver-readonly .task-actions,
+.is-ver-readonly .task-check-btn {
+  pointer-events: none;
+  opacity: 0.55;
+}
+
+/* Settings: Personal Planning Memory Manager */
+.mem-settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.mem-settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  transition: opacity 0.16s ease, border-color 0.16s ease;
+}
+.mem-settings-row.is-muted {
+  opacity: 0.58;
+}
+.mem-settings-main {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.mem-settings-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mem-src-tag {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.mem-settings-text {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-strong);
+  line-height: 1.45;
+}
+.mem-settings-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+@media (max-width: 680px) {
+  .focus-mode-grid {
+    grid-template-columns: 1fr;
+  }
+  .mem-settings-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .mem-settings-actions {
+    justify-content: flex-end;
   }
 }
