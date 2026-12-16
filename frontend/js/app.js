@@ -87,11 +87,18 @@
     liquidGlassEnabled: localStorage.getItem("clotho_liquid_glass_enabled") !== "0",
     bgEffect: ["snow", "off"].includes(localStorage.getItem("clotho_bg_effect")) ? localStorage.getItem("clotho_bg_effect") : "stars",
     interactionMode: localStorage.getItem("clotho_interaction_mode") === "agent" ? "agent" : "traditional",
-    agentSessionsByModule: { goals: [], drafts: [] },
+    agentSessionsByModule: { today: [], drafts: [], goals: [], reviews: [] },
     activeAgentSessionByModule: {
-      goals: sessionStorage.getItem("clotho_agent_sess_goals") || null,
+      today: sessionStorage.getItem("clotho_agent_sess_today") || null,
       drafts: sessionStorage.getItem("clotho_agent_sess_drafts") || null,
+      goals: sessionStorage.getItem("clotho_agent_sess_goals") || null,
+      reviews: sessionStorage.getItem("clotho_agent_sess_reviews") || null,
     },
+    agentFlipFace: { today: "chat", drafts: "chat", goals: "chat", reviews: "chat" },
+    agentEdgeTabsByModule: { today: [], drafts: [], goals: [], reviews: [] },
+    agentAbortControllers: {},
+    agentDraftInputs: {},
+    agentChatScrollTop: {},
     agentActiveDraftTab: {},
     agentInFlightSessions: {},
     agentDrawerOpen: { goals: false, drafts: false },
@@ -528,9 +535,11 @@
     const normalized = mode === "agent" ? "agent" : "traditional";
     const changed = state.interactionMode !== normalized;
     applyInteractionMode(normalized);
-    // Reset temporary classic overlay when switching interaction mode
+    // Reset temporary classic overlay & flip faces when switching interaction mode
+    unmountAgentEdgeChrome();
     if (normalized === "agent") {
       state.agentShowClassicSubView = { goals: false, drafts: false };
+      state.agentFlipFace = { today: "chat", drafts: "chat", goals: "chat", reviews: "chat" };
       state.agentTodayOrbOpen = false;
     } else {
       closeAgentDrawer({ keepState: false });
@@ -633,8 +642,10 @@
     state,
     isNavStale,
     switchView,
+    renderTodayView,
     renderDraftsView,
     renderGoalsView,
+    renderReviewsView: (...args) => renderReviewsView(...args),
     pollExtractionJobs,
     startExtractionPolling,
     renderLatestAiJobBanner,
@@ -656,10 +667,13 @@
   const {
     getCurrentUserDisplayName,
     unmountAgentDrawerDom,
+    unmountAgentEdgeChrome,
     closeAgentDrawer,
     renderAgentResumeStripHtml,
     bindAgentResumeStrip,
+    mountEdgeReturnBookmark,
     openAgentDrawer,
+    renderAgentFlipWorkspace,
     renderAgentWorkspaceView,
   } = window.ClothoAgentUI(_appCtx);
   const { renderDashboardView, renderReviewsView } = window.ClothoAnalyticsUI(_appCtx);
@@ -2270,8 +2284,9 @@
     const navCtx = { navSeq, signal: ac.signal };
 
     state.view = viewName;
-    // Unmount visible agent drawer DOM when leaving its module (preserve state.agentDrawerOpen so returning restores it)
+    // Unmount visible agent drawer & edge folder bookmark chrome when switching views
     unmountAgentDrawerDom();
+    unmountAgentEdgeChrome();
     if (isMobileViewport()) setMobileNavOpen(false);
     document.querySelectorAll(".sidebar .nav-item, #left-quick-dock [data-view], #mobile-nav .tab-item").forEach((el) => {
       el.classList.toggle("active", el.dataset.view === viewName);
@@ -2284,16 +2299,34 @@
     container.classList.add("wide");
     container.innerHTML = `<div class="glass-panel"><div class="empty-state">加载中…</div></div>`;
 
+    const isAgentChatModule = state.interactionMode === "agent" && ["today", "drafts", "goals", "reviews"].includes(viewName);
+
     try {
-      if (viewName === "today") await renderTodayView(navCtx);
-      else if (viewName === "drafts") await renderDraftsView(navCtx);
-      else if (viewName === "goals") await renderGoalsView(navCtx);
-      else if (viewName === "dashboard") await renderDashboardView(navCtx);
-      else if (viewName === "reviews") await renderReviewsView(navCtx);
-      else if (viewName === "growth") await renderGrowthView(navCtx);
-      else if (viewName === "trash") await renderTrashView(navCtx);
-      else if (viewName === "guide") await renderGuideView(navCtx);
-      else if (viewName === "settings") await renderSettingsView(navCtx);
+      if (isAgentChatModule && state.agentFlipFace[viewName] !== "doc") {
+        await renderAgentFlipWorkspace(viewName, navCtx);
+      } else if (viewName === "today") {
+        await renderTodayView(navCtx);
+        if (isAgentChatModule) mountEdgeReturnBookmark("today");
+      } else if (viewName === "drafts") {
+        await renderDraftsView(navCtx);
+        if (isAgentChatModule) mountEdgeReturnBookmark("drafts");
+      } else if (viewName === "goals") {
+        await renderGoalsView(navCtx);
+        if (isAgentChatModule) mountEdgeReturnBookmark("goals");
+      } else if (viewName === "dashboard") {
+        await renderDashboardView(navCtx);
+      } else if (viewName === "reviews") {
+        await renderReviewsView(navCtx);
+        if (isAgentChatModule) mountEdgeReturnBookmark("reviews");
+      } else if (viewName === "growth") {
+        await renderGrowthView(navCtx);
+      } else if (viewName === "trash") {
+        await renderTrashView(navCtx);
+      } else if (viewName === "guide") {
+        await renderGuideView(navCtx);
+      } else if (viewName === "settings") {
+        await renderSettingsView(navCtx);
+      }
     } catch (err) {
       if ((err && err.name === "AbortError") || isNavStale(navCtx, viewName)) return;
       container.innerHTML = `
@@ -2355,7 +2388,7 @@
 
     // Pick "Now Focus" single task for Agent Mode
     const focusTask = (() => {
-      if (!isAgentMode || !state.tasks.length) return null;
+      if (!state.tasks.length) return null;
       const inProg = state.tasks.find((t) => t.status === "in_progress");
       if (inProg) return inProg;
       const nowM = new Date().getHours() * 60 + new Date().getMinutes();
@@ -2522,10 +2555,10 @@
         </div>
       </div>
 
+      ${nowFocusBarHtml}
       ${
-        isAgentMode
-          ? nowFocusBarHtml
-          : `
+        !isAgentMode
+          ? `
       <!-- Notion Callout: AI Daily Schedule Assistant (Create + Dynamic Reschedule) -->
       <div class="notion-callout">
         <div class="callout-content">
@@ -2536,6 +2569,7 @@
           ${scheduleAssistantInnerHtml}
         </div>
       </div>`
+          : ""
       }
 
       <!-- Latest AI Schedule Job Inline Status -->

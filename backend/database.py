@@ -302,7 +302,7 @@ CREATE TABLE IF NOT EXISTS review_jobs (
 
 CREATE TABLE IF NOT EXISTS agent_sessions (
     id TEXT PRIMARY KEY,
-    module TEXT NOT NULL CHECK(module IN ('goals', 'drafts')),
+    module TEXT NOT NULL CHECK(module IN ('today', 'drafts', 'goals', 'reviews')),
     title TEXT NOT NULL DEFAULT '',
     level TEXT NOT NULL DEFAULT '',
     period_key TEXT NOT NULL DEFAULT '',
@@ -817,6 +817,50 @@ class Database:
                 conn.execute("DROP TABLE tasks")
                 conn.execute("ALTER TABLE tasks_new RENAME TO tasks")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_date_status ON tasks(scheduled_date, status)")
+                conn.execute("PRAGMA foreign_keys = ON;")
+
+            # Upgrade agent_sessions CHECK constraint to allow all 4 chat-first modules ('today', 'drafts', 'goals', 'reviews')
+            ags_sql_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='agent_sessions'"
+            ).fetchone()
+            ags_ddl_sql = (ags_sql_row["sql"] or "") if ags_sql_row else ""
+            if ags_sql_row and ("'today'" not in ags_ddl_sql or "'reviews'" not in ags_ddl_sql):
+                conn.execute("PRAGMA foreign_keys = OFF;")
+                conn.execute(
+                    """
+                    CREATE TABLE agent_sessions_new (
+                        id TEXT PRIMARY KEY,
+                        module TEXT NOT NULL CHECK(module IN ('today', 'drafts', 'goals', 'reviews')),
+                        title TEXT NOT NULL DEFAULT '',
+                        level TEXT NOT NULL DEFAULT '',
+                        period_key TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'archived')),
+                        stage TEXT NOT NULL DEFAULT 'collecting',
+                        draft_json TEXT NOT NULL DEFAULT '{}',
+                        questions_json TEXT NOT NULL DEFAULT '[]',
+                        workload_check_json TEXT NOT NULL DEFAULT '{}',
+                        adopted_entity_type TEXT NOT NULL DEFAULT '',
+                        adopted_entity_id TEXT NOT NULL DEFAULT '',
+                        source_goal_id TEXT NOT NULL DEFAULT '',
+                        deleted_at TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                    """
+                )
+                ags_cols = [
+                    "id", "module", "title", "level", "period_key", "status", "stage",
+                    "draft_json", "questions_json", "workload_check_json",
+                    "adopted_entity_type", "adopted_entity_id", "source_goal_id",
+                    "deleted_at", "created_at", "updated_at",
+                ]
+                ags_csv = ", ".join(ags_cols)
+                conn.execute(f"INSERT INTO agent_sessions_new ({ags_csv}) SELECT {ags_csv} FROM agent_sessions")
+                conn.execute("DROP TABLE agent_sessions")
+                conn.execute("ALTER TABLE agent_sessions_new RENAME TO agent_sessions")
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_agent_sessions_mod_upd ON agent_sessions(module, deleted_at, updated_at)"
+                )
                 conn.execute("PRAGMA foreign_keys = ON;")
 
             # Mark any unfinished async jobs from a previous server crash/restart as failed

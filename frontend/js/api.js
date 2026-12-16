@@ -403,10 +403,108 @@ window.ClothoAPI = (() => {
     return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   }
 
+  async function requestStream(path, { method = "POST", body = null, signal = undefined, onEvent = null } = {}) {
+    const headers = {
+      "Content-Type": "application/json",
+      "Accept": "text/event-stream",
+      "X-Requested-With": "ClothoApp",
+    };
+    const token = getToken();
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const csrf = getCookie("clotho_csrf");
+    if (csrf) headers["X-Clotho-CSRF"] = csrf;
+
+    let finalBody = body;
+    if (isTransportCryptoEligible(path) && typeof finalBody === "string" && finalBody.length > 0) {
+      try {
+        const activeKey = await getActiveTransportKey();
+        if (activeKey) {
+          finalBody = await encryptTransportBody(activeKey, finalBody);
+          headers["X-Clotho-Encrypted"] = "1";
+        }
+      } catch {
+        // Fallback to plain JSON when crypto key is not configured
+      }
+    }
+
+    const resp = await fetch(path, {
+      method,
+      body: finalBody,
+      headers,
+      signal,
+      credentials: "include",
+      cache: "no-store",
+    });
+
+    if (resp.status === 401) {
+      setToken("");
+      window.dispatchEvent(new CustomEvent("clotho:unauthorized"));
+      throw new Error("登录状态已过期，请重新登录。");
+    }
+    if (!resp.ok) {
+      const txt = await resp.text().catch(() => "");
+      let detail = txt || "流式请求失败";
+      try {
+        const j = JSON.parse(txt);
+        if (j && j.detail) detail = j.detail;
+      } catch {}
+      throw new Error(detail);
+    }
+
+    const reader = resp.body && resp.body.getReader ? resp.body.getReader() : null;
+    if (!reader) {
+      throw new Error("当前浏览器不支持流式读取。");
+    }
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let finalDone = null;
+
+    const dispatchFrame = (frameText) => {
+      const lines = frameText.split(/\r?\n/);
+      let evName = "message";
+      const dataLines = [];
+      for (const ln of lines) {
+        if (ln.startsWith("event:")) evName = ln.slice(6).trim();
+        else if (ln.startsWith("data:")) dataLines.push(ln.slice(5).trim());
+      }
+      if (!dataLines.length) return;
+      let parsed = dataLines.join("\n");
+      try {
+        parsed = JSON.parse(parsed);
+      } catch {}
+      if (evName === "done") finalDone = parsed;
+      if (evName === "error") {
+        throw new Error((parsed && parsed.detail) || "生成回复失败");
+      }
+      if (typeof onEvent === "function") onEvent(evName, parsed);
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let sepIdx;
+        while ((sepIdx = buffer.indexOf("\n\n")) !== -1) {
+          const frame = buffer.slice(0, sepIdx).trim();
+          buffer = buffer.slice(sepIdx + 2);
+          if (frame) dispatchFrame(frame);
+        }
+      }
+      if (buffer.trim()) dispatchFrame(buffer.trim());
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {}
+    }
+    return finalDone;
+  }
+
   return {
     getToken,
     setToken,
     request,
+    requestStream,
     downloadAuthenticated,
     escapeHtml,
     sanitizeUrl,

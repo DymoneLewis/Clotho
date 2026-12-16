@@ -4281,6 +4281,82 @@ def test_agent_plan_session_recommends_and_preserves_growth_challenges(client: T
     assert picked_after["is_claimed"] is True
 
 
+def test_agent_phase1_edge_tabs_stream_cancel_and_edit(client: TestClient):
+    # 1. Seed a month goal first, then a year goal -> edge-tabs for goals must put YEAR goal on top!
+    client.post(
+        "/api/goals",
+        json={"title": "十二月冲刺目标", "level": "month", "period_key": "2026-12", "tag": "效率"},
+    )
+    client.post(
+        "/api/goals",
+        json={"title": "2026 年度核心艺术与体能蜕变", "level": "year", "period_key": "2026", "tag": "画画"},
+    )
+    et_goals = client.get("/api/agent/edge-tabs?module=goals")
+    assert et_goals.status_code == 200
+    gtabs = et_goals.json()["tabs"]
+    assert len(gtabs) >= 2
+    assert gtabs[0]["level"] == "year"
+    assert "2026 年度核心" in gtabs[0]["title"]
+    assert gtabs[0]["short_title"].endswith("…")
+
+    # Verify all 4 modules can create sessions & fetch edge tabs
+    for mod in ("today", "drafts", "goals", "reviews"):
+        cs = client.post("/api/agent/sessions", json={"module": mod})
+        assert cs.status_code == 200, cs.text
+        et = client.get(f"/api/agent/edge-tabs?module={mod}")
+        assert et.status_code == 200, et.text
+
+    # 2. SSE streaming message on 'today' module
+    s_today = client.post("/api/agent/sessions", json={"module": "today"}).json()["session"]["id"]
+
+    async def fake_today_reply(messages, **kwargs):
+        payload = {
+            "intent": "ready_with_draft",
+            "reply": "早上好！我帮你把今天的节奏理轻了一点，先从最重要的第一件开始吧。",
+            "workload_check": {"status": "ok", "estimated_weekly_hours": 8, "summary": "负荷刚好", "suggestion": "保持即可"},
+            "questions": [],
+            "draft": None,
+        }
+        return LLMResponse(json.dumps(payload, ensure_ascii=False), "gemini/gemini-2.5-pro", "Gem", "gemini", 40, {})
+
+    with patch("backend.services.llm_router.llm_router.chat", side_effect=fake_today_reply):
+        with client.stream(
+            "POST",
+            f"/api/agent/sessions/{s_today}/message/stream",
+            json={"content": "我刚醒，帮我理一下今天的安排", "run_id": "run_test_1"},
+        ) as resp:
+            assert resp.status_code == 200
+            raw_sse = "".join(resp.iter_text())
+    assert "event: ack" in raw_sse
+    assert "event: delta" in raw_sse
+    assert "event: done" in raw_sse
+
+    # 3. Edit user message -> truncates old assistant reply cleanly
+    sess_after = client.get(f"/api/agent/sessions/{s_today}").json()["session"]
+    assert len(sess_after["messages"]) == 2
+    first_user_id = sess_after["messages"][0]["id"]
+    ed = client.patch(
+        f"/api/agent/sessions/{s_today}/messages/{first_user_id}",
+        json={"content": "我刚醒，但下午三点有个会，帮我避开"},
+    )
+    assert ed.status_code == 200
+    edited_msgs = ed.json()["session"]["messages"]
+    assert len(edited_msgs) == 1
+    assert edited_msgs[0]["content"] == "我刚醒，但下午三点有个会，帮我避开"
+
+    # 4. Cancel unanswered user message -> rolls back and returns original text for composer refill!
+    can = client.post(
+        f"/api/agent/sessions/{s_today}/cancel",
+        json={"rollback_if_empty": True},
+    )
+    assert can.status_code == 200
+    cbody = can.json()
+    assert cbody["rolled_back"] is True
+    assert cbody["rolled_back_content"] == "我刚醒，但下午三点有个会，帮我避开"
+    assert len(cbody["session"]["messages"]) == 0
+
+
+
 
 
 

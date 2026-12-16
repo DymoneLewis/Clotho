@@ -1,6 +1,6 @@
-/* Clotho — Agent Conversational Workspace, Slide-Over Drawer & Resume Strip */
+/* Clotho — Agent Conversational Workspace, Edge Folder TOC, 3D Page Flip & SSE Streaming */
 window.ClothoAgentUI = function initClothoAgentUI(ctx) {
-  const { request, escapeHtml, renderMarkdown } = window.ClothoAPI;
+  const { request, requestStream, escapeHtml, renderMarkdown } = window.ClothoAPI;
   const {
     LEVEL_CN,
     PACING_MODE_META,
@@ -13,7 +13,66 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     splitDraftTitleAndSubtitle,
     splitTaskTagAndTitle,
   } = window.ClothoUI;
-  const { state, isNavStale, switchView, renderDraftsView, renderGoalsView } = ctx;
+  const { state, isNavStale, switchView, renderTodayView, renderDraftsView, renderGoalsView, renderReviewsView } = ctx;
+
+  const AGENT_MOD_META = {
+    today: {
+      railTitle: "日程对话",
+      docLabel: "今日日程",
+      defaultLevel: "day",
+      levelOptions: ["day"],
+      welcomeSub: "直接告诉我你刚起床、状态有变或临时插了事，我来帮你梳理今天的节奏；右侧边缘书签可随时翻页查看完整时间轴。",
+      placeholder: "例如：我刚醒，帮我按现在的时间重新排一下今天（Enter 发送，Shift+Enter 换行）…",
+      icebreakers: [
+        { title: "我刚醒，重新排一下今天", text: "我刚起床，帮我按现在的时间把今天的日程重新理顺一下，别排太紧。" },
+        { title: "今天状态一般，想轻装上阵", text: "今天精力不太够，帮我看看哪些是今天必须保底的，其余先温和往后挪一挪。" },
+        { title: "下午临时多了个会", text: "下午 3 点临时插入一个 1 小时的会，帮我把冲突的安排重新顺一下。" },
+        { title: "清理之前延期的任务", text: "帮我看看最近有哪些顺延没做完的事情，挑最紧要的穿插进今天吧。" },
+      ],
+    },
+    drafts: {
+      railTitle: "计划对话",
+      docLabel: "计划草案",
+      defaultLevel: "week",
+      levelOptions: ["day", "week", "month", "year"],
+      welcomeSub: "告诉我你最近想推的事或者哪天比较忙，我帮你结合现有目标出三档方案；右侧边缘书签可随时翻页查阅最新计划。",
+      placeholder: "说说这段时间想重点做什么、或者哪天比较忙（支持 Markdown，Enter 发送）…",
+      icebreakers: [
+        { title: "先帮我把这周的节奏理一理", text: "帮我排一下这周的计划吧，优先把进度落后的目标往前推一推，每天别塞太满。" },
+        { title: "最近老被临时事情打断", text: "最近总有突发状况插进来，帮我排一份留有空档、不容易崩的周计划。" },
+        { title: "帮我排一下明天的安排", text: "明天想踏实搞定最重要的一两件事，帮我出硬核、普通、休闲三档让我挑一个。" },
+        { title: "前几天拖延了，想轻松重启", text: "前几天落下了不少任务，有点焦虑，想先用最轻松的节奏把状态找回来。" },
+      ],
+    },
+    goals: {
+      railTitle: "目标对话",
+      docLabel: "目标 OKR",
+      defaultLevel: "year",
+      levelOptions: ["year", "month", "week"],
+      welcomeSub: "不用自己凑标准模板，随便说说你的想法，我用选择题帮你理清量化指标；右侧书签默认展示你的年度目标，随时翻页查看。",
+      placeholder: "想到什么目标或方向随便聊聊就行（支持 Markdown，Enter 发送）…",
+      icebreakers: [
+        { title: "工作、副业和健康都想顾上", text: "今年工作想再进一步，也想坚持运动和学点新东西，但老觉得时间不够分，不知道怎么定目标靠谱。" },
+        { title: "心里有个模糊想法，帮我理清楚", text: "我脑子里有个大概想做的方向，但不知道怎么拆成每月能看得到进展的小目标，你问我几道题帮我梳理下吧。" },
+        { title: "想做的太多，帮我做做减法", text: "我每次列一堆计划最后都坚持不下来，帮我看看哪些先做、哪些先放放，别排太满。" },
+        { title: "每天只有下班后 1 小时", text: "工作日只有晚上大概 1 小时，周末能多抽半天，想稳稳学完一门新技能。" },
+      ],
+    },
+    reviews: {
+      railTitle: "复盘对话",
+      docLabel: "周期复盘",
+      defaultLevel: "week",
+      levelOptions: ["week", "month", "year"],
+      welcomeSub: "随口聊聊这阵子做得顺的地方和卡点，我结合真实完成数据帮你提炼改进动作；右侧书签可随时翻页查看最新复盘报告。",
+      placeholder: "聊聊这周哪些事推进得最顺、或者哪里老被拖延打断（Enter 发送）…",
+      icebreakers: [
+        { title: "复盘一下这周的真实节奏", text: "结合我这周的完成情况，帮我总结一下哪些目标推得不错、哪些节奏偏紧了。" },
+        { title: "找出老是顺延的卡点", text: "最近总有几项任务反复顺延，帮我一起分析一下是时间估少了还是排得太密？" },
+        { title: "聊聊下周该怎么调整", text: "基于这周的执行体验，给下周的计划安排提 2–3 条最容易落地的微调建议吧。" },
+        { title: "核对一下本月 OKR 进展", text: "帮我过一遍这个月各个核心目标的达成情况，看看哪些需要冲刺、哪些该做减法。" },
+      ],
+    },
+  };
 
   // =========================================================================
   //  Agent Conversational Workspace (Goals & Drafts in "对话模式")
@@ -576,20 +635,247 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     });
   }
 
-  async function renderAgentWorkspaceView(moduleName, navCtx = null) {
+  let _edgeReturnEscHandler = null;
+  let _agentStopEscHandler = null;
+
+  function unmountAgentEdgeChrome() {
+    const toc = document.getElementById("agent-edge-toc");
+    if (toc) toc.remove();
+    const ret = document.getElementById("agent-edge-return");
+    if (ret) ret.remove();
+    if (_edgeReturnEscHandler) {
+      document.removeEventListener("keydown", _edgeReturnEscHandler);
+      _edgeReturnEscHandler = null;
+    }
+    if (_agentStopEscHandler) {
+      document.removeEventListener("keydown", _agentStopEscHandler);
+      _agentStopEscHandler = null;
+    }
+  }
+
+  function _prefersReducedMotion() {
+    try {
+      return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+    } catch {
+      return false;
+    }
+  }
+
+  function _runFlipAnimation(el, cls, ms) {
+    if (!el || _prefersReducedMotion()) return Promise.resolve();
+    return new Promise((resolve) => {
+      el.classList.remove("clotho-flip-out-fwd", "clotho-flip-in-fwd", "clotho-flip-out-back", "clotho-flip-in-back");
+      void el.offsetWidth;
+      el.classList.add(cls);
+      setTimeout(() => {
+        el.classList.remove(cls);
+        resolve();
+      }, ms);
+    });
+  }
+
+  function mountEdgeReturnBookmark(moduleName) {
+    unmountAgentEdgeChrome();
+    const modMeta = AGENT_MOD_META[moduleName] || AGENT_MOD_META.drafts;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.id = "agent-edge-return";
+    btn.className = "agent-edge-return-tab";
+    btn.setAttribute("aria-label", `翻回${modMeta.railTitle}`);
+    btn.innerHTML = `
+      <span class="agent-edge-return-arrow" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 3.5L5.5 8l5 4.5"/></svg>
+      </span>
+      <span class="agent-edge-return-label">翻回对话</span>
+    `;
+    btn.onclick = () => flipToChatFace(moduleName);
+    document.body.appendChild(btn);
+
+    _edgeReturnEscHandler = (e) => {
+      if (e.key !== "Escape") return;
+      if (document.querySelector(".modal-overlay:not(.hidden), .confirm-overlay, .np-popover")) return;
+      const tag = (document.activeElement && document.activeElement.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+      flipToChatFace(moduleName);
+    };
+    document.addEventListener("keydown", _edgeReturnEscHandler);
+  }
+
+  function mountEdgeTocDom(moduleName, tabs = []) {
+    const existing = document.getElementById("agent-edge-toc");
+    if (existing) existing.remove();
+    const ret = document.getElementById("agent-edge-return");
+    if (ret) ret.remove();
+
+    const modMeta = AGENT_MOD_META[moduleName] || AGENT_MOD_META.drafts;
+    const items = Array.isArray(tabs) && tabs.length
+      ? tabs
+      : [
+          {
+            id: "__empty__",
+            module: moduleName,
+            title: `查看${modMeta.docLabel}详情页`,
+            short_title: `查看${modMeta.docLabel}`,
+            badge: modMeta.docLabel,
+            period_key: "",
+          },
+        ];
+
+    const aside = document.createElement("aside");
+    aside.id = "agent-edge-toc";
+    aside.className = "agent-edge-toc";
+    aside.setAttribute("aria-label", `${modMeta.docLabel}快速翻页书签`);
+    aside.innerHTML = `
+      <div class="agent-edge-toc-stack">
+        ${items
+          .map((t, idx) => {
+            const z = 30 - idx;
+            const isPrimary = idx === 0;
+            const badgeText = t.badge || modMeta.docLabel;
+            const metaLine = [t.period_key || "", typeof t.progress === "number" ? `${t.progress}%` : ""].filter(Boolean).join(" · ");
+            return `
+              <button
+                type="button"
+                class="agent-edge-tab ${isPrimary ? "is-primary" : ""}"
+                data-edge-idx="${idx}"
+                data-edge-id="${escapeHtml(t.id || "")}"
+                style="--edge-z:${z};--edge-i:${idx}"
+                title="点击翻页查看「${escapeHtml(t.title || "")}」"
+              >
+                <span class="agent-edge-tab-notch" aria-hidden="true"></span>
+                <span class="agent-edge-tab-content">
+                  <span class="agent-edge-tab-top">
+                    <span class="agent-edge-tab-badge">${escapeHtml(badgeText)}</span>
+                    ${metaLine ? `<span class="agent-edge-tab-period">${escapeHtml(metaLine)}</span>` : ""}
+                  </span>
+                  <span class="agent-edge-tab-short">${escapeHtml(t.short_title || t.title || modMeta.docLabel)}</span>
+                  <span class="agent-edge-tab-full">${escapeHtml(t.title || modMeta.docLabel)}</span>
+                  <span class="agent-edge-tab-cta">点击翻页查看 →</span>
+                </span>
+              </button>
+            `;
+          })
+          .join("")}
+      </div>
+    `;
+    aside.querySelectorAll(".agent-edge-tab").forEach((btn) => {
+      btn.onclick = () => {
+        const idx = Number(btn.dataset.edgeIdx || 0);
+        const targetTab = items[idx] || items[0];
+        flipToDocFace(moduleName, targetTab);
+      };
+    });
+    document.body.appendChild(aside);
+  }
+
+  async function refreshEdgeTabsForModule(moduleName, reqOpts = {}) {
+    if (!AGENT_MOD_META[moduleName]) return;
+    if (state.view !== moduleName || state.agentFlipFace[moduleName] === "doc") return;
+    try {
+      const res = await request(`/api/agent/edge-tabs?module=${encodeURIComponent(moduleName)}`, reqOpts);
+      const tabs = Array.isArray(res && res.tabs) ? res.tabs : [];
+      state.agentEdgeTabsByModule[moduleName] = tabs;
+      if (state.view === moduleName && state.agentFlipFace[moduleName] !== "doc") {
+        mountEdgeTocDom(moduleName, tabs);
+      }
+    } catch {
+      if (state.view === moduleName && state.agentFlipFace[moduleName] !== "doc") {
+        mountEdgeTocDom(moduleName, state.agentEdgeTabsByModule[moduleName] || []);
+      }
+    }
+  }
+
+  async function flipToDocFace(moduleName, tab = null) {
     const container = document.getElementById("view-container");
-    return renderAgentWorkspaceInto(container, moduleName, { navCtx, isDrawer: false });
+    if (!container) return;
+
+    // Preserve any unsent input text & scroll position of the chat face
+    const chatInput = container.querySelector("[data-agent-chat-input]");
+    if (chatInput) state.agentDraftInputs[moduleName] = chatInput.value || "";
+    const chatScroll = container.querySelector("[data-agent-chat-scroll]");
+    if (chatScroll) state.agentChatScrollTop[moduleName] = chatScroll.scrollTop;
+
+    // Pre-select the exact document referenced by the clicked edge tab
+    if (tab && tab.id && tab.id !== "__empty__") {
+      if (moduleName === "drafts") {
+        state.selectedDraftId = tab.id;
+        state.selectedDraftVersion = null;
+      } else if (moduleName === "reviews") {
+        state.activeReviewId = tab.id;
+      } else if (moduleName === "today" && tab.period_key) {
+        state.selectedDate = tab.period_key;
+      } else if (moduleName === "goals") {
+        state.goalsFilter = tab.level || "all";
+        state._focusGoalId = tab.id;
+      }
+    }
+
+    state.agentFlipFace[moduleName] = "doc";
+    await _runFlipAnimation(container, "clotho-flip-out-fwd", 185);
+    unmountAgentEdgeChrome();
+
+    const navCtx = { navSeq: state._navSeq };
+    if (moduleName === "today" && typeof renderTodayView === "function") {
+      await renderTodayView(navCtx, { forceDocFace: true });
+    } else if (moduleName === "drafts" && typeof renderDraftsView === "function") {
+      await renderDraftsView(navCtx, { forceDocFace: true });
+    } else if (moduleName === "goals" && typeof renderGoalsView === "function") {
+      await renderGoalsView(navCtx, { forceDocFace: true });
+    } else if (moduleName === "reviews" && typeof renderReviewsView === "function") {
+      await renderReviewsView(navCtx, { forceDocFace: true });
+    }
+
+    if (state.view === moduleName && state.agentFlipFace[moduleName] === "doc") {
+      mountEdgeReturnBookmark(moduleName);
+      _runFlipAnimation(container, "clotho-flip-in-fwd", 260);
+    }
+  }
+
+  async function flipToChatFace(moduleName) {
+    const container = document.getElementById("view-container");
+    if (!container) return;
+    state.agentFlipFace[moduleName] = "chat";
+    await _runFlipAnimation(container, "clotho-flip-out-back", 185);
+    unmountAgentEdgeChrome();
+    await renderAgentFlipWorkspace(moduleName, { navSeq: state._navSeq });
+    if (state.view === moduleName && state.agentFlipFace[moduleName] === "chat") {
+      _runFlipAnimation(container, "clotho-flip-in-back", 260);
+    }
+  }
+
+  async function renderAgentFlipWorkspace(moduleName, navCtx = null) {
+    const container = document.getElementById("view-container");
+    if (!container) return;
+    state.agentFlipFace[moduleName] = "chat";
+    const reqOpts = navCtx && navCtx.signal ? { signal: navCtx.signal } : {};
+    // Paint cached edge tabs immediately while refreshing fresh tabs in background
+    mountEdgeTocDom(moduleName, state.agentEdgeTabsByModule[moduleName] || []);
+    refreshEdgeTabsForModule(moduleName, reqOpts);
+    await renderAgentWorkspaceInto(container, moduleName, {
+      navCtx,
+      isDrawer: false,
+      isChatFirst: true,
+      onAdopted: async () => {
+        await refreshEdgeTabsForModule(moduleName);
+      },
+    });
+  }
+
+  async function renderAgentWorkspaceView(moduleName, navCtx = null) {
+    return renderAgentFlipWorkspace(moduleName, navCtx);
   }
 
   async function renderAgentWorkspaceInto(mountEl, moduleName, opts = {}) {
     if (!mountEl) return;
-    const { navCtx = null, isDrawer = false, onCloseDrawer = null, onAdopted = null } = opts;
+    const { navCtx = null, isDrawer = false, isChatFirst = false, onCloseDrawer = null, onAdopted = null } = opts;
     const mountSeq = ++_agentMountSeq;
     const seq = navCtx ? navCtx.navSeq : state._navSeq;
     const signal = navCtx ? navCtx.signal : undefined;
     const reqOpts = signal ? { signal } : {};
     const isGoals = moduleName === "goals";
-    const expectedView = isGoals ? "goals" : "drafts";
+    const isDrafts = moduleName === "drafts";
+    const expectedView = moduleName;
+    const modMeta = AGENT_MOD_META[moduleName] || AGENT_MOD_META.drafts;
 
     const isStaleMount = () => {
       if (mountSeq !== _agentMountSeq) return true;
@@ -633,30 +919,26 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
 
     const activeList = sessions.filter((s) => s.status !== "archived");
     const archivedList = sessions.filter((s) => s.status === "archived");
-    const defaultLevel = isGoals ? (state._agentGoalLevel || "year") : (state._agentDraftLevel || "week");
+    const defaultLevel =
+      moduleName === "goals"
+        ? state._agentGoalLevel || "year"
+        : moduleName === "drafts"
+        ? state._agentDraftLevel || "week"
+        : moduleName === "reviews"
+        ? state._agentReviewLevel || "week"
+        : "day";
 
     const userName = getCurrentUserDisplayName();
     const greeting = getTimeGreeting();
-    const welcomeTitle = isGoals
-      ? `${greeting}，${userName}。最近心里有什么想达成的事？随口聊聊就行`
-      : `${greeting}，${userName}。这段时间想重点忙些什么？`;
-    const welcomeSub = isGoals
-      ? "不用自己凑什么标准模板，随便说说你的想法，我出几道选择题帮你理清楚，顺便看看时间够不够用。"
-      : "告诉我你最近想推的事或者哪天比较忙，我帮你结合现有目标，直接出三档松紧不同的方案。";
-
-    const icebreakers = isGoals
-      ? [
-          { title: "工作、副业和健康都想顾上", text: "今年工作想再进一步，也想坚持运动和学点新东西，但老觉得时间不够分，不知道怎么定目标靠谱。" },
-          { title: "心里有个模糊想法，帮我理清楚", text: "我脑子里有个大概想做的方向，但不知道怎么拆成每月能看得到进展的小目标，你问我几道题帮我梳理下吧。" },
-          { title: "想做的太多，帮我做做减法", text: "我每次列一堆计划最后都坚持不下来，帮我看看哪些先做、哪些先放放，别排太满。" },
-          { title: "每天只有下班后 1 小时", text: "工作日只有晚上大概 1 小时，周末能多抽半天，想稳稳学完一门新技能。" },
-        ]
-      : [
-          { title: "先帮我把这周的节奏理一理", text: "帮我排一下这周的计划吧，优先把进度落后的目标往前推一推，每天别塞太满。" },
-          { title: "最近老被临时事情打断", text: "最近总有突发状况插进来，帮我排一份留有空档、不容易崩的周计划。" },
-          { title: "帮我排一下明天的安排", text: "明天想踏实搞定最重要的一两件事，帮我出硬核、普通、休闲三档让我挑一个。" },
-          { title: "前几天拖延了，想轻松重启", text: "前几天落下了不少任务，有点焦虑，想先用最轻松的节奏把状态找回来。" },
-        ];
+    const welcomeTitleMap = {
+      today: `${greeting}，${userName}。今天打算怎么安排，或者刚起床需要重新排一下？`,
+      drafts: `${greeting}，${userName}。这段时间想重点忙些什么？`,
+      goals: `${greeting}，${userName}。最近心里有什么想达成的事？随口聊聊就行`,
+      reviews: `${greeting}，${userName}。一起来复盘一下这段时间的执行节奏吧`,
+    };
+    const welcomeTitle = welcomeTitleMap[moduleName] || welcomeTitleMap.drafts;
+    const welcomeSub = modMeta.welcomeSub;
+    const icebreakers = modMeta.icebreakers;
 
     const msgs = activeSession && Array.isArray(activeSession.messages) ? activeSession.messages : [];
     const inFlight = activeSession ? state.agentInFlightSessions[activeSession.id] || null : null;
@@ -745,10 +1027,20 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
           `;
         }
         if (m.role === "user") {
+          const canEdit = !isArchived && !inFlight && Boolean(m.id);
           return `
-            <div class="agent-msg agent-msg-user">
-              <div class="agent-msg-bubble user-bubble">
-                <div class="md-body">${renderMarkdown(m.content || "")}</div>
+            <div class="agent-msg agent-msg-user" data-user-msg-id="${escapeHtml(m.id || "")}">
+              <div class="agent-user-bubble-wrap">
+                ${
+                  canEdit
+                    ? `<button type="button" class="ghost-icon-btn agent-msg-edit-btn" data-edit-msg-id="${escapeHtml(m.id)}" title="编辑并重新生成" aria-label="编辑并重新生成">
+                         <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11.4 2.6a1.4 1.4 0 0 1 2 2L5.6 12.4l-2.8.8.8-2.8 7.8-7.8Z"/></svg>
+                       </button>`
+                    : ""
+                }
+                <div class="agent-msg-bubble user-bubble">
+                  <div class="md-body">${renderMarkdown(m.content || "")}</div>
+                </div>
               </div>
             </div>
           `;
@@ -815,16 +1107,17 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       `
       : "";
 
-    const challengePromptHtml = !isGoals && !inFlight && !needsRetryReply ? renderAgentChallengesPromptHtml(activeSession) : "";
+    const challengePromptHtml = isDrafts && !inFlight && !needsRetryReply ? renderAgentChallengesPromptHtml(activeSession) : "";
 
-    const levelOptions = isGoals ? ["year", "month", "week"] : ["day", "week", "month", "year"];
+    const levelOptions = modMeta.levelOptions || ["week"];
+    const savedInputDraft = state.agentDraftInputs[moduleName] || "";
 
     mountEl.innerHTML = `
-      <div class="agent-workspace ${isDrawer ? "is-drawer" : ""}" data-agent-module="${moduleName}" data-agent-workspace>
+      <div class="agent-workspace ${isDrawer ? "is-drawer" : ""} ${isChatFirst ? "is-chat-first" : ""}" data-agent-module="${moduleName}" data-agent-workspace>
         <div class="agent-rail-backdrop" data-agent-rail-backdrop></div>
         <aside class="agent-sessions-rail" id="agent-sessions-rail" data-agent-sessions-rail>
           <div class="agent-rail-head">
-            <span class="agent-rail-title">${isGoals ? "目标对话" : "计划对话"}</span>
+            <span class="agent-rail-title">${escapeHtml(modMeta.railTitle)}</span>
             <div class="agent-rail-head-actions">
               <button type="button" class="btn btn-sm agent-new-chat-btn" data-agent-new-btn>
                 + 新对话
@@ -837,11 +1130,11 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
 
           <div class="agent-rail-scroll">
             <div class="agent-rail-group">
-              <div class="agent-rail-group-label">聊到一半 (${activeList.length})</div>
+              <div class="agent-rail-group-label">进行中 (${activeList.length})</div>
               ${
                 activeList.length
                   ? activeList.map(renderSessionRow).join("")
-                  : `<div class="agent-rail-empty">还没有聊一半的对话</div>`
+                  : `<div class="agent-rail-empty">还没有进行中的对话</div>`
               }
             </div>
             <div class="agent-rail-group">
@@ -857,8 +1150,8 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
           <div class="agent-rail-footer">
             ${
               isDrawer
-                ? `<button type="button" class="btn btn-sm agent-classic-link-btn" data-agent-close-drawer>收起对话，返回${isGoals ? "目标" : "计划"}列表</button>`
-                : `<button type="button" class="btn btn-sm agent-classic-link-btn" data-agent-open-classic>${isGoals ? "去看看已经定好的 OKR →" : "去看看已经落盘的草案 →"}</button>`
+                ? `<button type="button" class="btn btn-sm agent-classic-link-btn" data-agent-close-drawer>收起对话，返回${escapeHtml(modMeta.docLabel)}</button>`
+                : `<button type="button" class="btn btn-sm agent-classic-link-btn" data-agent-flip-doc>翻页查看${escapeHtml(modMeta.docLabel)} →</button>`
             }
           </div>
         </aside>
@@ -874,8 +1167,8 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                   <span>历史 (${sessions.length})</span>
                 </button>
                 <span class="agent-stage-title">${escapeHtml(activeSession.title || "对话共创")}</span>
-                <span class="badge ${isArchived ? "badge-approved" : "badge-draft"}">${isArchived ? "已采纳归档" : inFlight ? "思考中…" : "讨论中"}</span>
-                <span class="agent-stage-scope">${escapeHtml(LEVEL_CN[activeSession.level] || "")} · ${escapeHtml(activeSession.period_key || "")}</span>
+                <span class="badge ${isArchived ? "badge-approved" : "badge-draft"}">${isArchived ? "已采纳归档" : inFlight ? "生成中…" : "讨论中"}</span>
+                ${activeSession.period_key ? `<span class="agent-stage-scope">${escapeHtml(LEVEL_CN[activeSession.level] || "")} · ${escapeHtml(activeSession.period_key)}</span>` : ""}
               </div>
               <div class="agent-stage-actions">
                 <button type="button" class="btn btn-sm" data-agent-new-btn>+ 新对话</button>
@@ -901,6 +1194,9 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                 <h1 class="agent-welcome-title">${escapeHtml(welcomeTitle)}</h1>
                 <p class="agent-welcome-sub">${escapeHtml(welcomeSub)}</p>
 
+                ${
+                  levelOptions.length > 1
+                    ? `
                 <div class="agent-scope-bar" aria-label="规划维度">
                   <span class="agent-scope-label">规划维度</span>
                   <div class="agent-scope-pills">
@@ -908,12 +1204,14 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                       .map(
                         (lvl) => `
                       <button type="button" class="chip-btn ${defaultLevel === lvl ? "active" : ""}" data-agent-lvl="${lvl}">
-                        ${LEVEL_CN[lvl]}${isGoals ? "目标" : "计划"}
+                        ${LEVEL_CN[lvl]}${moduleName === "goals" ? "目标" : moduleName === "reviews" ? "复盘" : "计划"}
                       </button>`
                       )
                       .join("")}
                   </div>
-                </div>
+                </div>`
+                    : ""
+                }
 
                 <div class="agent-icebreaker-grid">
                   ${icebreakers
@@ -933,13 +1231,21 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                 ${challengePromptHtml}
                 ${optimisticInFlightBubbleHtml}
                 ${retryBarHtml}
-                <div class="agent-thinking-row ${inFlight ? "" : "hidden"}" data-agent-thinking-row>
+                <div class="agent-msg agent-msg-assistant agent-stream-row ${inFlight && inFlight.streamText ? "" : "hidden"}" data-agent-stream-row>
+                  <div class="agent-avatar-mark" aria-hidden="true">
+                    <img src="/icons/icon.svg?v=6" alt="" width="20" height="20" />
+                  </div>
+                  <div class="agent-msg-body">
+                    <div class="agent-msg-prose md-body" data-agent-stream-body>${inFlight && inFlight.streamText ? renderMarkdown(inFlight.streamText) : ""}</div>
+                  </div>
+                </div>
+                <div class="agent-thinking-row ${inFlight && !(inFlight.streamText) ? "" : "hidden"}" data-agent-thinking-row>
                   <div class="agent-avatar-mark" aria-hidden="true">
                     <img src="/icons/icon.svg?v=6" alt="" width="20" height="20" />
                   </div>
                   <div class="agent-thinking-bubble">
                     <span class="agent-thinking-dots"><i></i><i></i><i></i></span>
-                    <span>Clotho 正在帮你理思路、顺便核对下最近的时间负载…</span>
+                    <span data-agent-thinking-text>${escapeHtml((inFlight && inFlight.statusText) || "Clotho 正在帮你理思路、顺便核对下最近的时间负载…")}</span>
                   </div>
                 </div>
               </div>`
@@ -965,23 +1271,32 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                 </div>
               </div>`
                 : `
-              <div class="agent-composer-box">
+              <div class="agent-composer-box ${inFlight ? "is-generating" : ""}">
                 <textarea
                   class="agent-chat-textarea"
                   data-agent-chat-input
                   rows="1"
-                  ${inFlight ? "disabled" : ""}
-                  placeholder="${inFlight ? "正在等待 Clotho 回复，切换其他页面也不会打断生成…" : isGoals ? "想到什么说什么就行（支持 Markdown，Enter 发送，Shift+Enter 换行）…" : "说说这段时间想重点做什么、或者哪天比较忙（支持 Markdown）…"}"
-                ></textarea>
+                  placeholder="${escapeHtml(modMeta.placeholder)}"
+                >${escapeHtml(savedInputDraft)}</textarea>
                 <div class="agent-composer-footer">
-                  <span class="agent-composer-hint">支持 Markdown · Enter 发送 · Shift+Enter 换行</span>
-                  <button type="button" class="btn btn-primary btn-sm agent-send-btn" data-agent-send-btn aria-label="发送" ${inFlight ? "disabled" : ""}>
-                    <span>${inFlight ? "生成中…" : "发送"}</span>
-                    <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M17.5 2.5L9.2 10.8"/>
-                      <path d="M17.5 2.5L12.2 17.5L9.2 10.8L2.5 7.8L17.5 2.5Z"/>
-                    </svg>
-                  </button>
+                  <span class="agent-composer-hint" data-agent-composer-hint>${
+                    inFlight
+                      ? "正在生成中 · 点击右侧「停止」或按 Esc 可立即取消并回填修改"
+                      : "支持 Markdown · Enter 发送 · Shift+Enter 换行"
+                  }</span>
+                  <div class="agent-composer-btns">
+                    <button type="button" class="btn btn-sm agent-stop-btn ${inFlight ? "" : "hidden"}" data-agent-stop-btn aria-label="停止生成并取消" title="停止生成并撤回修改 (Esc)">
+                      <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" rx="2"/></svg>
+                      <span>停止</span>
+                    </button>
+                    <button type="button" class="btn btn-primary btn-sm agent-send-btn ${inFlight ? "hidden" : ""}" data-agent-send-btn aria-label="发送">
+                      <span>发送</span>
+                      <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M17.5 2.5L9.2 10.8"/>
+                        <path d="M17.5 2.5L12.2 17.5L9.2 10.8L2.5 7.8L17.5 2.5Z"/>
+                      </svg>
+                    </button>
+                  </div>
                 </div>
               </div>`
             }
@@ -990,43 +1305,159 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       </div>
     `;
 
-    // Scroll thread to bottom if viewing an existing session
+    // Scroll thread to saved position (when flipping back) or bottom
     const chatScroll = mountEl.querySelector("[data-agent-chat-scroll]");
     if (chatScroll && !showWelcome) {
-      chatScroll.scrollTop = chatScroll.scrollHeight;
+      const savedTop = state.agentChatScrollTop && state.agentChatScrollTop[moduleName];
+      if (typeof savedTop === "number" && savedTop > 0) {
+        chatScroll.scrollTop = savedTop;
+        delete state.agentChatScrollTop[moduleName];
+      } else {
+        chatScroll.scrollTop = chatScroll.scrollHeight;
+      }
     }
 
-    const rerenderSelf = () => renderAgentWorkspaceInto(mountEl, moduleName, { isDrawer, onCloseDrawer, onAdopted });
+    const rerenderSelf = () => renderAgentWorkspaceInto(mountEl, moduleName, { isDrawer, isChatFirst, onCloseDrawer, onAdopted });
 
-    const finishInFlightRefresh = async (sessId, succeeded) => {
+    const setComposerGeneratingUI = (generating) => {
+      const box = mountEl.querySelector(".agent-composer-box");
+      const sBtn = mountEl.querySelector("[data-agent-send-btn]");
+      const stBtn = mountEl.querySelector("[data-agent-stop-btn]");
+      const hint = mountEl.querySelector("[data-agent-composer-hint]");
+      if (box) box.classList.toggle("is-generating", Boolean(generating));
+      if (sBtn) sBtn.classList.toggle("hidden", Boolean(generating));
+      if (stBtn) stBtn.classList.toggle("hidden", !generating);
+      if (hint) {
+        hint.textContent = generating
+          ? "正在生成中 · 点击右侧「停止」或按 Esc 可立即取消并回填修改"
+          : "支持 Markdown · Enter 发送 · Shift+Enter 换行";
+      }
+    };
+
+    const finishInFlightRefresh = async (sessId, succeeded, { restoreText = "" } = {}) => {
       delete state.agentInFlightSessions[sessId];
-      // Update resume strip if user is on the same module with drawer closed
+      delete state.agentAbortControllers[sessId];
       refreshAgentResumeStripInPlace(moduleName);
+      if (isChatFirst && succeeded) {
+        refreshEdgeTabsForModule(moduleName);
+      }
+      if (restoreText) {
+        state.agentDraftInputs[moduleName] = restoreText;
+      }
 
-      const viewingSameModule = state.view === expectedView;
+      const viewingSameModule = state.view === expectedView && (!isChatFirst || state.agentFlipFace[moduleName] !== "doc");
       const mountStillAlive = document.body.contains(mountEl);
       const stillOnThisSession = state.activeAgentSessionByModule[moduleName] === sessId;
 
       if (viewingSameModule && mountStillAlive && stillOnThisSession) {
         await rerenderSelf();
+        if (restoreText) {
+          const restoredInput = mountEl.querySelector("[data-agent-chat-input]");
+          if (restoredInput) {
+            restoredInput.focus();
+            restoredInput.setSelectionRange(restoredInput.value.length, restoredInput.value.length);
+          }
+        }
       } else if (succeeded) {
-        toast(
-          `刚才的${isGoals ? "目标" : "计划"}对话回复已经生成好了，随时可以点开继续`,
-          "success"
-        );
+        toast(`刚才的${modMeta.railTitle}回复已经生成好了，随时可以点开继续`, "success");
       }
     };
 
-    // Helper: create session if needed, then send message (survives tab switches!)
+    const cancelAgentRun = async (sessId) => {
+      if (!sessId) return;
+      const runInfo = state.agentInFlightSessions[sessId];
+      if (!runInfo || runInfo.cancelling) return;
+      runInfo.cancelling = true;
+      const runId = runInfo.runId || "";
+      const ac = state.agentAbortControllers[sessId];
+      if (ac) {
+        try { ac.abort(); } catch {}
+      }
+      let restoreText = "";
+      try {
+        const res = await request(`/api/agent/sessions/${encodeURIComponent(sessId)}/cancel`, {
+          method: "POST",
+          body: JSON.stringify({ run_id: runId, rollback_if_empty: true }),
+        });
+        if (res && res.rolled_back && res.rolled_back_content) {
+          restoreText = res.rolled_back_content;
+        } else if (!runInfo.streamText && runInfo.optimisticText) {
+          restoreText = runInfo.optimisticText;
+        }
+      } catch {
+        if (!runInfo.streamText && runInfo.optimisticText) {
+          restoreText = runInfo.optimisticText;
+        }
+      }
+      toast(
+        restoreText ? "已停止生成，刚才的消息已回填到输入框" : "已停止生成",
+        "info"
+      );
+      await finishInFlightRefresh(sessId, false, { restoreText });
+    };
+
+    const runStreamingReply = async (sessId, payloadObj, optimisticText = "") => {
+      const runId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const ac = new AbortController();
+      state.agentAbortControllers[sessId] = ac;
+      const runInfo = {
+        module: moduleName,
+        optimisticText,
+        runId,
+        statusText: "Clotho 正在核对日程、目标与近期负载…",
+        streamText: "",
+        cancelling: false,
+        startedAt: Date.now(),
+      };
+      state.agentInFlightSessions[sessId] = runInfo;
+      setComposerGeneratingUI(true);
+
+      let succeeded = false;
+      try {
+        await requestStream(`/api/agent/sessions/${encodeURIComponent(sessId)}/message/stream`, {
+          body: JSON.stringify(Object.assign({}, payloadObj, { run_id: runId })),
+          signal: ac.signal,
+          onEvent: (evName, data) => {
+            if (runInfo.cancelling) return;
+            if (evName === "ack" && data && data.run_id) {
+              runInfo.runId = data.run_id;
+            } else if (evName === "status" && data && data.text) {
+              runInfo.statusText = data.text;
+              const txtEl = mountEl.querySelector("[data-agent-thinking-text]");
+              if (txtEl) txtEl.textContent = data.text;
+            } else if (evName === "delta" && data && data.chunk) {
+              runInfo.streamText += data.chunk;
+              const thinkEl = mountEl.querySelector("[data-agent-thinking-row]");
+              const streamRow = mountEl.querySelector("[data-agent-stream-row]");
+              const streamBody = mountEl.querySelector("[data-agent-stream-body]");
+              if (thinkEl) thinkEl.classList.add("hidden");
+              if (streamRow) streamRow.classList.remove("hidden");
+              if (streamBody) streamBody.innerHTML = renderMarkdown(runInfo.streamText);
+              const sc = mountEl.querySelector("[data-agent-chat-scroll]");
+              if (sc) sc.scrollTop = sc.scrollHeight;
+            }
+          },
+        });
+        succeeded = true;
+      } catch (err) {
+        if (runInfo.cancelling || (err && err.name === "AbortError")) {
+          return;
+        }
+        toast((err && err.message) || "回复生成失败，可以点击「重新生成回复」重试", "error");
+      } finally {
+        if (!runInfo.cancelling) {
+          await finishInFlightRefresh(sessId, succeeded);
+        }
+      }
+    };
+
+    // Helper: create session if needed, then send message via SSE stream (cancellable anytime!)
     const sendAgentMessage = async ({ content = "", selectedAnswers = null, useRecommended = false, seedLevel = null, seedPeriod = null, parentGoalId = null } = {}) => {
       if (activeSession && state.agentInFlightSessions[activeSession.id]) return;
       const trimmed = String(content || "").trim();
       if (!trimmed && !selectedAnswers && !useRecommended) return;
 
-      const sendBtn = mountEl.querySelector("[data-agent-send-btn]");
-      const textarea = mountEl.querySelector("[data-agent-chat-input]");
-      if (sendBtn) sendBtn.disabled = true;
-      if (textarea) textarea.disabled = true;
+      state.agentDraftInputs[moduleName] = "";
       mountEl.querySelectorAll(".agent-questions-wrap.is-live button").forEach((b) => { b.disabled = true; });
 
       const displayUserText =
@@ -1043,11 +1474,9 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
           : "已提交细化选择，请帮我继续梳理。");
 
       let sessId = activeSession ? activeSession.id : null;
-      let succeeded = false;
-
       try {
         if (!sessId) {
-          const chosenLevel = seedLevel || (isGoals ? (state._agentGoalLevel || "year") : (state._agentDraftLevel || "week"));
+          const chosenLevel = seedLevel || defaultLevel || modMeta.defaultLevel;
           const chosenPeriod = seedPeriod || defaultPeriodForAgentLevel(chosenLevel);
           const created = await request("/api/agent/sessions", {
             method: "POST",
@@ -1063,12 +1492,6 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
           activeSession = created.session;
         }
 
-        state.agentInFlightSessions[sessId] = {
-          module: moduleName,
-          optimisticText: displayUserText,
-          startedAt: Date.now(),
-        };
-
         // Optimistically show user message & thinking state immediately
         const threadEl = mountEl.querySelector("[data-agent-thread]");
         const retryBar = mountEl.querySelector("#agent-retry-bar");
@@ -1077,86 +1500,132 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
         if (threadEl) {
           const optBubble = document.createElement("div");
           optBubble.className = "agent-msg agent-msg-user";
-          optBubble.innerHTML = `<div class="agent-msg-bubble user-bubble"><div class="md-body">${renderMarkdown(displayUserText)}</div></div>`;
+          optBubble.innerHTML = `<div class="agent-user-bubble-wrap"><div class="agent-msg-bubble user-bubble"><div class="md-body">${renderMarkdown(displayUserText)}</div></div></div>`;
+          const streamRow = mountEl.querySelector("[data-agent-stream-row]");
           const thinkRow = mountEl.querySelector("[data-agent-thinking-row]");
-          if (thinkRow) {
-            threadEl.insertBefore(optBubble, thinkRow);
-            thinkRow.classList.remove("hidden");
+          const anchor = streamRow || thinkRow;
+          if (anchor) {
+            threadEl.insertBefore(optBubble, anchor);
           } else {
             threadEl.appendChild(optBubble);
           }
+          if (thinkRow) thinkRow.classList.remove("hidden");
           if (chatScroll) chatScroll.scrollTop = chatScroll.scrollHeight;
         } else if (chatScroll) {
           chatScroll.classList.remove("is-welcome");
           chatScroll.innerHTML = `
             <div class="agent-thread" data-agent-thread>
               <div class="agent-msg agent-msg-user">
-                <div class="agent-msg-bubble user-bubble"><div class="md-body">${renderMarkdown(displayUserText)}</div></div>
+                <div class="agent-user-bubble-wrap">
+                  <div class="agent-msg-bubble user-bubble"><div class="md-body">${renderMarkdown(displayUserText)}</div></div>
+                </div>
+              </div>
+              <div class="agent-msg agent-msg-assistant agent-stream-row hidden" data-agent-stream-row>
+                <div class="agent-avatar-mark" aria-hidden="true"><img src="/icons/icon.svg?v=6" alt="" width="20" height="20" /></div>
+                <div class="agent-msg-body"><div class="agent-msg-prose md-body" data-agent-stream-body></div></div>
               </div>
               <div class="agent-thinking-row" data-agent-thinking-row>
                 <div class="agent-avatar-mark" aria-hidden="true"><img src="/icons/icon.svg?v=6" alt="" width="20" height="20" /></div>
                 <div class="agent-thinking-bubble">
                   <span class="agent-thinking-dots"><i></i><i></i><i></i></span>
-                  <span>Clotho 正在梳理你的想法与现实负载…</span>
+                  <span data-agent-thinking-text>Clotho 正在核对日程、目标与近期负载…</span>
                 </div>
               </div>
             </div>
           `;
         }
 
-        // Never pass navigation AbortSignal so switching views never cancels LLM generation
-        await request(`/api/agent/sessions/${encodeURIComponent(sessId)}/message`, {
-          method: "POST",
-          body: JSON.stringify({
+        await runStreamingReply(
+          sessId,
+          {
             content: trimmed,
             answers: Array.isArray(selectedAnswers) ? selectedAnswers : [],
             use_recommended: useRecommended,
-          }),
-        });
-        succeeded = true;
+          },
+          displayUserText
+        );
       } catch (err) {
-        toast((err && err.message) || "回复生成失败，可以点击「重新生成回复」重试", "error");
-      } finally {
-        if (sessId) {
-          await finishInFlightRefresh(sessId, succeeded);
-        } else {
-          if (sendBtn) sendBtn.disabled = false;
-          if (textarea) textarea.disabled = false;
-          mountEl.querySelectorAll(".agent-questions-wrap.is-live button").forEach((b) => { b.disabled = false; });
-        }
+        toast((err && err.message) || "发送消息失败，请稍后重试", "error");
+        setComposerGeneratingUI(false);
+        mountEl.querySelectorAll(".agent-questions-wrap.is-live button").forEach((b) => { b.disabled = false; });
       }
     };
 
     const retryAgentMessage = async (sessId) => {
       if (!sessId || state.agentInFlightSessions[sessId]) return;
-      state.agentInFlightSessions[sessId] = {
-        module: moduleName,
-        optimisticText: "",
-        startedAt: Date.now(),
-      };
       const retryBar = mountEl.querySelector("#agent-retry-bar");
       if (retryBar) retryBar.remove();
       const thinkRow = mountEl.querySelector("[data-agent-thinking-row]");
       if (thinkRow) thinkRow.classList.remove("hidden");
-      const sendBtn = mountEl.querySelector("[data-agent-send-btn]");
-      const textarea = mountEl.querySelector("[data-agent-chat-input]");
-      if (sendBtn) sendBtn.disabled = true;
-      if (textarea) textarea.disabled = true;
       if (chatScroll) chatScroll.scrollTop = chatScroll.scrollHeight;
+      await runStreamingReply(sessId, { retry_last: true }, "");
+    };
 
-      let succeeded = false;
-      try {
-        await request(`/api/agent/sessions/${encodeURIComponent(sessId)}/retry`, {
-          method: "POST",
-          body: JSON.stringify({}),
-        });
-        succeeded = true;
-      } catch (err) {
-        toast((err && err.message) || "重新生成失败，请稍后再试", "error");
-      } finally {
-        await finishInFlightRefresh(sessId, succeeded);
+    // Bind Stop button + Esc shortcut for instant cancellation
+    const stopBtn = mountEl.querySelector("[data-agent-stop-btn]");
+    if (stopBtn) {
+      stopBtn.onclick = () => {
+        const sid = activeSession && activeSession.id;
+        if (sid) cancelAgentRun(sid);
+      };
+    }
+    if (_agentStopEscHandler) {
+      document.removeEventListener("keydown", _agentStopEscHandler);
+      _agentStopEscHandler = null;
+    }
+    _agentStopEscHandler = (e) => {
+      if (e.key !== "Escape") return;
+      const sid = activeSession && activeSession.id;
+      if (sid && state.agentInFlightSessions[sid]) {
+        e.preventDefault();
+        cancelAgentRun(sid);
       }
     };
+    document.addEventListener("keydown", _agentStopEscHandler);
+
+    // Bind inline Edit & Resend on any user message in an active session
+    mountEl.querySelectorAll("[data-edit-msg-id]").forEach((btn) => {
+      btn.onclick = () => {
+        const msgId = btn.dataset.editMsgId;
+        if (!msgId || !activeSession) return;
+        const msgObj = msgs.find((m) => m.id === msgId);
+        const msgRow = btn.closest(".agent-msg-user");
+        if (!msgObj || !msgRow) return;
+        const originalText = String(msgObj.content || "");
+        msgRow.innerHTML = `
+          <div class="agent-inline-edit-box">
+            <textarea class="agent-inline-edit-ta" rows="2">${escapeHtml(originalText)}</textarea>
+            <div class="agent-inline-edit-actions">
+              <button type="button" class="btn btn-ghost btn-sm" data-inline-edit-cancel>取消</button>
+              <button type="button" class="btn btn-primary btn-sm" data-inline-edit-save>保存并重新生成</button>
+            </div>
+          </div>
+        `;
+        const ta = msgRow.querySelector(".agent-inline-edit-ta");
+        if (ta) {
+          ta.focus();
+          ta.setSelectionRange(ta.value.length, ta.value.length);
+        }
+        msgRow.querySelector("[data-inline-edit-cancel]").onclick = () => rerenderSelf();
+        msgRow.querySelector("[data-inline-edit-save]").onclick = async () => {
+          const nextText = (ta ? ta.value : "").trim();
+          if (!nextText) {
+            toast("消息内容不能为空", "error");
+            return;
+          }
+          try {
+            await request(`/api/agent/sessions/${encodeURIComponent(activeSession.id)}/messages/${encodeURIComponent(msgId)}`, {
+              method: "PATCH",
+              body: JSON.stringify({ content: nextText }),
+            });
+            await rerenderSelf();
+            await retryAgentMessage(activeSession.id);
+          } catch (err) {
+            toast((err && err.message) || "修改消息失败", "error");
+          }
+        };
+      };
+    });
 
     // Bind retry last unanswered user message button
     const retryLastBtn = mountEl.querySelector("#agent-retry-last-btn");
@@ -1191,12 +1660,19 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     if (drawerCloseLink && onCloseDrawer) {
       drawerCloseLink.onclick = onCloseDrawer;
     }
+    const flipDocBtn = mountEl.querySelector("[data-agent-flip-doc]");
+    if (flipDocBtn) {
+      flipDocBtn.onclick = () => {
+        setMobileRailOpen(false);
+        const tabs = state.agentEdgeTabsByModule[moduleName] || [];
+        flipToDocFace(moduleName, tabs[0] || null);
+      };
+    }
     const classicBtn = mountEl.querySelector("[data-agent-open-classic]");
     if (classicBtn) {
       classicBtn.onclick = () => {
-        state.agentShowClassicSubView[moduleName] = true;
-        if (isGoals) renderGoalsView();
-        else renderDraftsView();
+        const tabs = state.agentEdgeTabsByModule[moduleName] || [];
+        flipToDocFace(moduleName, tabs[0] || null);
       };
     }
 
@@ -1239,7 +1715,8 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     mountEl.querySelectorAll("[data-agent-lvl]").forEach((btn) => {
       btn.onclick = () => {
         const lvl = btn.dataset.agentLvl;
-        if (isGoals) state._agentGoalLevel = lvl;
+        if (moduleName === "goals") state._agentGoalLevel = lvl;
+        else if (moduleName === "reviews") state._agentReviewLevel = lvl;
         else state._agentDraftLevel = lvl;
         mountEl.querySelectorAll("[data-agent-lvl]").forEach((b) => b.classList.toggle("active", b.dataset.agentLvl === lvl));
       };
@@ -1483,13 +1960,19 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
         chatInput.style.height = `${Math.min(maxH, Math.max(24, chatInput.scrollHeight))}px`;
         chatInput.style.overflowY = chatInput.scrollHeight > maxH ? "auto" : "hidden";
       };
-      chatInput.addEventListener("input", autoResize);
+      autoResize();
+      chatInput.addEventListener("input", () => {
+        state.agentDraftInputs[moduleName] = chatInput.value || "";
+        autoResize();
+      });
       chatInput.addEventListener("keydown", (e) => {
         if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+          if (activeSession && state.agentInFlightSessions[activeSession.id]) return;
           e.preventDefault();
           const val = chatInput.value.trim();
           if (val) {
             chatInput.value = "";
+            state.agentDraftInputs[moduleName] = "";
             autoResize();
             sendAgentMessage({ content: val });
           }
@@ -1497,12 +1980,14 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       });
       if (sendBtn) {
         sendBtn.onclick = () => {
+          if (activeSession && state.agentInFlightSessions[activeSession.id]) return;
           const val = chatInput.value.trim();
           if (!val) {
             chatInput.focus();
             return;
           }
           chatInput.value = "";
+          state.agentDraftInputs[moduleName] = "";
           autoResize();
           sendAgentMessage({ content: val });
         };
@@ -1511,8 +1996,9 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
 
     // Auto-dispatch pending seed prompt (from Review 30s Brief or Annual Goal chain)
     if (pendingSeed && pendingSeed.prompt) {
-      if (isGoals && pendingSeed.level) state._agentGoalLevel = pendingSeed.level;
-      if (!isGoals && pendingSeed.level) state._agentDraftLevel = pendingSeed.level;
+      if (moduleName === "goals" && pendingSeed.level) state._agentGoalLevel = pendingSeed.level;
+      if (moduleName === "drafts" && pendingSeed.level) state._agentDraftLevel = pendingSeed.level;
+      if (moduleName === "reviews" && pendingSeed.level) state._agentReviewLevel = pendingSeed.level;
       await sendAgentMessage({
         content: pendingSeed.prompt,
         seedLevel: pendingSeed.level,
@@ -1528,11 +2014,17 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     getCurrentUserDisplayName,
     setActiveAgentSession,
     unmountAgentDrawerDom,
+    unmountAgentEdgeChrome,
     closeAgentDrawer,
     renderAgentResumeStripHtml,
     bindAgentResumeStrip,
     refreshAgentResumeStripInPlace,
+    refreshEdgeTabsForModule,
+    mountEdgeReturnBookmark,
+    flipToDocFace,
+    flipToChatFace,
     openAgentDrawer,
+    renderAgentFlipWorkspace,
     renderAgentWorkspaceView,
     renderAgentWorkspaceInto,
   };

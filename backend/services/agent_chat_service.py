@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional
 
 from backend.database import db, new_id, utc_now_iso
 from backend.services.llm_router import extract_json_payload, llm_router
@@ -13,6 +14,19 @@ from backend.services.sop_engine import (
     normalize_kr_weights,
     sop_engine,
 )
+
+AGENT_MODULES = ("today", "drafts", "goals", "reviews")
+
+
+def _sse_event(event_name: str, data: Dict[str, Any]) -> str:
+    return f"event: {event_name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _shorten_tab_title(text: str, max_len: int = 8) -> str:
+    s = str(text or "").strip()
+    if len(s) <= max_len:
+        return s
+    return s[:max_len].rstrip() + "…"
 
 
 def _safe_json_loads(raw: Any, default: Any) -> Any:
@@ -32,6 +46,7 @@ class AgentChatService:
         self.db = database
         self.llm = router
         self.engine = engine
+        self._active_runs: Dict[str, Dict[str, Any]] = {}
 
     def _deserialize_session(self, row: Dict[str, Any], messages: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
         out = dict(row)
@@ -59,7 +74,7 @@ class AgentChatService:
     def list_sessions(self, module: Optional[str] = None, limit: int = 30) -> List[Dict[str, Any]]:
         clauses = ["deleted_at = ''"]
         params: List[Any] = []
-        if module in ("goals", "drafts"):
+        if module in AGENT_MODULES:
             clauses.append("module = ?")
             params.append(module)
         where = "WHERE " + " AND ".join(clauses)
@@ -106,17 +121,26 @@ class AgentChatService:
         period_key: str = "",
         source_goal_id: str = "",
     ) -> Dict[str, Any]:
-        if module not in ("goals", "drafts"):
-            raise ValueError("module 必须为 goals 或 drafts。")
+        if module not in AGENT_MODULES:
+            raise ValueError("module 必须为 today / drafts / goals / reviews。")
         sid = new_id("ags")
         now = utc_now_iso()
         tz_name = self.db.get_setting("timezone", "Asia/Shanghai")
         local_now = get_local_now(tz_name)
-        eff_level = level if level in ("year", "month", "week", "day") else ("month" if module == "goals" else "week")
+        default_lvl_map = {"today": "day", "drafts": "week", "goals": "month", "reviews": "week"}
+        eff_level = level if level in ("year", "month", "week", "day") else default_lvl_map.get(module, "week")
         eff_period = (period_key or "").strip() or (
-            current_period_key(eff_level, local_now) if module == "goals" else next_period_key(eff_level, local_now)
+            current_period_key(eff_level, local_now)
+            if module in ("goals", "today", "reviews")
+            else next_period_key(eff_level, local_now)
         )
-        eff_title = (title or "").strip() or ("新目标对话" if module == "goals" else "新计划对话")
+        default_title_map = {
+            "today": "新日程对话",
+            "drafts": "新计划对话",
+            "goals": "新目标对话",
+            "reviews": "新复盘对话",
+        }
+        eff_title = (title or "").strip() or default_title_map.get(module, "新对话")
 
         with self.db.session() as conn:
             conn.execute(
@@ -178,6 +202,9 @@ class AgentChatService:
         tz_name = self.db.get_setting("timezone", "Asia/Shanghai")
         local_now = get_local_now(tz_name)
         cur_year = str(local_now.year)
+        today_str = local_now.strftime("%Y-%m-%d")
+        today_tasks: List[Dict[str, Any]] = []
+        recent_reviews: List[Dict[str, Any]] = []
         with self.db.session() as conn:
             active_goals = [
                 dict(r)
@@ -200,6 +227,33 @@ class AgentChatService:
                     (cur_year,),
                 ).fetchall()
             ]
+            if session.get("module") == "today":
+                today_tasks = [
+                    dict(r)
+                    for r in conn.execute(
+                        """
+                        SELECT id, title, priority, start_time, end_time, duration_minutes, status, is_locked, progress_note
+                        FROM tasks
+                        WHERE deleted_at = '' AND scheduled_date = ?
+                        ORDER BY CASE WHEN start_time = '' THEN 1 ELSE 0 END, start_time ASC, created_at ASC
+                        LIMIT 30
+                        """,
+                        (today_str,),
+                    ).fetchall()
+                ]
+            elif session.get("module") == "reviews":
+                recent_reviews = [
+                    dict(r)
+                    for r in conn.execute(
+                        """
+                        SELECT id, level, period_key, title, summary, created_at
+                        FROM reviews
+                        WHERE deleted_at = ''
+                        ORDER BY created_at DESC
+                        LIMIT 4
+                        """
+                    ).fetchall()
+                ]
             source_goal = None
             if session.get("source_goal_id"):
                 sg = conn.execute("SELECT * FROM goals WHERE id = ? AND deleted_at = ''", (session["source_goal_id"],)).fetchone()
@@ -212,8 +266,9 @@ class AgentChatService:
                             (sg["id"],),
                         ).fetchall()
                     ]
-        return {
-            "today": local_now.strftime("%Y-%m-%d"),
+        out_ctx = {
+            "today": today_str,
+            "local_time": local_now.strftime("%H:%M"),
             "current_year": cur_year,
             "current_month": local_now.strftime("%Y-%m"),
             "current_week": current_period_key("week", local_now),
@@ -223,6 +278,11 @@ class AgentChatService:
             "active_goals": active_goals,
             "source_parent_goal": source_goal,
         }
+        if today_tasks:
+            out_ctx["today_tasks"] = today_tasks
+        if recent_reviews:
+            out_ctx["recent_reviews"] = recent_reviews
+        return out_ctx
 
     def _normalize_questions(self, raw_qs: Any) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
@@ -438,7 +498,7 @@ class AgentChatService:
                     (user_msg_id, session_id, user_text, json.dumps({"answers": answers_list, "use_recommended": use_recommended, "priority_keywords": kw_list}, ensure_ascii=False), now),
                 )
                 # Auto-name untitled session on first user message
-                if session["title"] in ("新目标对话", "新计划对话", "") and len(existing_msgs) == 0:
+                if session["title"] in ("新目标对话", "新计划对话", "新日程对话", "新复盘对话", "") and len(existing_msgs) == 0:
                     first_line = user_text.splitlines()[0].lstrip("-*# ").strip()
                     auto_title = first_line[:22] + ("…" if len(first_line) > 22 else "")
                     conn.execute("UPDATE agent_sessions SET title = ?, updated_at = ? WHERE id = ?", (auto_title, now, session_id))
@@ -452,7 +512,13 @@ class AgentChatService:
         ]
         has_draft = bool(session.get("draft") and (session["draft"].get("title") or session["draft"].get("key_results") or session["draft"].get("tasks")))
         module = session["module"]
-        module_cn = "OKR 目标制定" if module == "goals" else "执行计划拟定"
+        module_cn_map = {
+            "goals": "OKR 目标制定",
+            "drafts": "执行计划拟定",
+            "today": "今日日程编织与节奏调整",
+            "reviews": "周期复盘与经验沉淀",
+        }
+        module_cn = module_cn_map.get(module, "执行计划拟定")
 
         if module == "goals":
             draft_schema = f"""  "draft": {{
@@ -474,6 +540,8 @@ class AgentChatService:
       }}
     ]
   }}"""
+        elif module in ("today", "reviews"):
+            draft_schema = """  "draft": null"""
         else:
             draft_schema = f"""  "draft": {{
     "level": "day 或 week 或 month 或 year（默认 {session['level'] or 'week'}）",
@@ -602,7 +670,7 @@ class AgentChatService:
         next_title = session.get("title") or ""
 
         raw_draft = parsed.get("draft")
-        if intent in ("ready_with_draft", "revise_draft") and isinstance(raw_draft, dict) and raw_draft:
+        if module in ("goals", "drafts") and intent in ("ready_with_draft", "revise_draft") and isinstance(raw_draft, dict) and raw_draft:
             if module == "goals":
                 next_draft = self._normalize_goal_draft(raw_draft, next_level, next_period, ctx["existing_year_tags"])
             else:
@@ -847,6 +915,337 @@ class AgentChatService:
             **result_meta,
             "session": self.get_session(session_id),
         }
+
+    def get_edge_tabs(self, module: str) -> List[Dict[str, Any]]:
+        """Return compact right-edge stacked folder bookmark tabs for a given Agent Chat module."""
+        if module not in AGENT_MODULES:
+            raise ValueError("module 必须为 today / drafts / goals / reviews。")
+        tz_name = self.db.get_setting("timezone", "Asia/Shanghai")
+        local_now = get_local_now(tz_name)
+        today_str = local_now.strftime("%Y-%m-%d")
+        tomorrow_str = (local_now.date() + timedelta(days=1)).isoformat()
+        tabs: List[Dict[str, Any]] = []
+
+        with self.db.session() as conn:
+            if module == "drafts":
+                rows = conn.execute(
+                    """
+                    SELECT id, title, level, period_key, status, updated_at
+                    FROM plan_drafts
+                    WHERE deleted_at = ''
+                    ORDER BY updated_at DESC
+                    LIMIT 5
+                    """
+                ).fetchall()
+                lvl_cn = {"day": "日", "week": "周", "month": "月", "year": "年"}
+                for r in rows:
+                    t = str(r["title"] or r["period_key"] or "计划草案").strip()
+                    tabs.append(
+                        {
+                            "id": r["id"],
+                            "module": "drafts",
+                            "title": t,
+                            "short_title": _shorten_tab_title(t, 8),
+                            "period_key": r["period_key"] or "",
+                            "level": r["level"] or "week",
+                            "badge": f"{lvl_cn.get(r['level'], '')}计划" if r["level"] else "计划",
+                            "status": r["status"] or "draft",
+                            "updated_at": r["updated_at"] or "",
+                        }
+                    )
+            elif module == "reviews":
+                rows = conn.execute(
+                    """
+                    SELECT id, title, level, period_key, created_at
+                    FROM reviews
+                    WHERE deleted_at = ''
+                    ORDER BY created_at DESC
+                    LIMIT 5
+                    """
+                ).fetchall()
+                lvl_cn = {"week": "周复盘", "month": "月复盘", "year": "年复盘"}
+                for r in rows:
+                    t = str(r["title"] or f"{r['period_key']} 复盘").strip()
+                    tabs.append(
+                        {
+                            "id": r["id"],
+                            "module": "reviews",
+                            "title": t,
+                            "short_title": _shorten_tab_title(t, 8),
+                            "period_key": r["period_key"] or "",
+                            "level": r["level"] or "week",
+                            "badge": lvl_cn.get(r["level"], "复盘"),
+                            "status": "done",
+                            "updated_at": r["created_at"] or "",
+                        }
+                    )
+            elif module == "goals":
+                # Prioritize Annual Goals (年度目标) first at the top of the right-edge folder stack
+                rows = conn.execute(
+                    """
+                    SELECT id, title, level, period_key, progress, tag, updated_at
+                    FROM goals
+                    WHERE deleted_at = '' AND is_draft = 0 AND status = 'active'
+                    ORDER BY CASE level WHEN 'year' THEN 0 WHEN 'month' THEN 1 ELSE 2 END,
+                             period_key DESC, updated_at DESC
+                    LIMIT 6
+                    """
+                ).fetchall()
+                lvl_cn = {"year": "年目标", "month": "月目标", "week": "周目标"}
+                for r in rows:
+                    t = str(r["title"] or "目标").strip()
+                    tabs.append(
+                        {
+                            "id": r["id"],
+                            "module": "goals",
+                            "title": t,
+                            "short_title": _shorten_tab_title(t, 8),
+                            "period_key": r["period_key"] or "",
+                            "level": r["level"] or "year",
+                            "progress": int(r["progress"] or 0),
+                            "badge": lvl_cn.get(r["level"], "目标"),
+                            "status": "active",
+                            "updated_at": r["updated_at"] or "",
+                        }
+                    )
+            elif module == "today":
+                today_rows = conn.execute(
+                    "SELECT status FROM tasks WHERE deleted_at = '' AND status != 'cancelled' AND scheduled_date = ?",
+                    (today_str,),
+                ).fetchall()
+                total_t = len(today_rows)
+                done_t = sum(1 for r in today_rows if r["status"] in ("done", "deferred_done"))
+                title_today = f"今日日程 ({done_t}/{total_t})" if total_t else "今日日程（待排）"
+                tabs.append(
+                    {
+                        "id": f"day:{today_str}",
+                        "module": "today",
+                        "title": title_today,
+                        "short_title": _shorten_tab_title(title_today, 9),
+                        "period_key": today_str,
+                        "level": "day",
+                        "badge": "今日",
+                        "status": "active",
+                        "updated_at": today_str,
+                    }
+                )
+                tmr_cnt = int(
+                    conn.execute(
+                        "SELECT COUNT(*) AS c FROM tasks WHERE deleted_at = '' AND status != 'cancelled' AND scheduled_date = ?",
+                        (tomorrow_str,),
+                    ).fetchone()["c"]
+                )
+                if tmr_cnt > 0:
+                    tmr_title = f"明日预告 ({tmr_cnt} 项)"
+                    tabs.append(
+                        {
+                            "id": f"day:{tomorrow_str}",
+                            "module": "today",
+                            "title": tmr_title,
+                            "short_title": _shorten_tab_title(tmr_title, 9),
+                            "period_key": tomorrow_str,
+                            "level": "day",
+                            "badge": "明日",
+                            "status": "todo",
+                            "updated_at": tomorrow_str,
+                        }
+                    )
+                def_cnt = int(
+                    conn.execute(
+                        "SELECT COUNT(*) AS c FROM tasks WHERE deleted_at = '' AND status = 'deferred'"
+                    ).fetchone()["c"]
+                )
+                if def_cnt > 0:
+                    def_title = f"待重排顺延 ({def_cnt} 项)"
+                    tabs.append(
+                        {
+                            "id": f"deferred:{today_str}",
+                            "module": "today",
+                            "title": def_title,
+                            "short_title": _shorten_tab_title(def_title, 9),
+                            "period_key": today_str,
+                            "level": "day",
+                            "badge": "顺延",
+                            "status": "deferred",
+                            "updated_at": today_str,
+                        }
+                    )
+        return tabs
+
+    def cancel_active_run(
+        self,
+        session_id: str,
+        *,
+        run_id: str = "",
+        rollback_if_empty: bool = True,
+    ) -> Dict[str, Any]:
+        """Cancel an in-flight LLM generation for a session and optionally roll back the unanswered user message."""
+        session = self.get_session(session_id)
+        if not session:
+            raise KeyError("未找到该对话会话。")
+
+        run_entry = self._active_runs.get(session_id)
+        was_running = False
+        if run_entry and (not run_id or run_entry.get("run_id") == run_id):
+            run_entry["cancelled"] = True
+            task = run_entry.get("task")
+            if task and not task.done():
+                task.cancel()
+                was_running = True
+
+        rolled_back = False
+        rolled_back_content = ""
+        if rollback_if_empty and session.get("status") != "archived":
+            with self.db.session() as conn:
+                last_row = conn.execute(
+                    """
+                    SELECT rowid, id, role, content
+                    FROM agent_messages
+                    WHERE session_id = ?
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT 1
+                    """,
+                    (session_id,),
+                ).fetchone()
+                if last_row and last_row["role"] == "user":
+                    rolled_back_content = str(last_row["content"] or "")
+                    conn.execute("DELETE FROM agent_messages WHERE id = ?", (last_row["id"],))
+                    rolled_back = True
+                    # If no messages remain, restore generic title cleanly
+                    rem_cnt = int(
+                        conn.execute("SELECT COUNT(*) AS c FROM agent_messages WHERE session_id = ?", (session_id,)).fetchone()["c"]
+                    )
+                    if rem_cnt == 0:
+                        default_title_map = {
+                            "today": "新日程对话",
+                            "drafts": "新计划对话",
+                            "goals": "新目标对话",
+                            "reviews": "新复盘对话",
+                        }
+                        conn.execute(
+                            "UPDATE agent_sessions SET title = ?, stage = 'collecting', updated_at = ? WHERE id = ?",
+                            (default_title_map.get(session["module"], "新对话"), utc_now_iso(), session_id),
+                        )
+
+        return {
+            "ok": True,
+            "cancelled": was_running or rolled_back,
+            "rolled_back": rolled_back,
+            "rolled_back_content": rolled_back_content,
+            "session": self.get_session(session_id),
+        }
+
+    def edit_user_message(self, session_id: str, msg_id: str, content: str) -> Dict[str, Any]:
+        """Edit an existing user message and truncate all subsequent messages so the user can regenerate cleanly."""
+        clean_content = str(content or "").strip()
+        if not clean_content:
+            raise ValueError("消息内容不能为空。")
+        session = self.get_session(session_id)
+        if not session:
+            raise KeyError("未找到该对话会话。")
+        if session["status"] == "archived":
+            raise ValueError("该对话已采纳归档，无法修改历史消息。")
+
+        # Cancel any in-flight run first
+        run_entry = self._active_runs.get(session_id)
+        if run_entry:
+            run_entry["cancelled"] = True
+            t = run_entry.get("task")
+            if t and not t.done():
+                t.cancel()
+
+        now = utc_now_iso()
+        with self.db.session() as conn:
+            target = conn.execute(
+                "SELECT rowid, id, role FROM agent_messages WHERE id = ? AND session_id = ?",
+                (msg_id, session_id),
+            ).fetchone()
+            if not target or target["role"] != "user":
+                raise KeyError("未找到可编辑的用户消息。")
+            conn.execute(
+                "UPDATE agent_messages SET content = ? WHERE id = ?",
+                (clean_content, msg_id),
+            )
+            conn.execute(
+                "DELETE FROM agent_messages WHERE session_id = ? AND rowid > ?",
+                (session_id, target["rowid"]),
+            )
+            conn.execute(
+                "UPDATE agent_sessions SET questions_json = '[]', updated_at = ? WHERE id = ?",
+                (now, session_id),
+            )
+
+        return {"ok": True, "session": self.get_session(session_id)}
+
+    async def stream_message(
+        self,
+        session_id: str,
+        *,
+        content: str = "",
+        answers: Optional[List[Dict[str, Any]]] = None,
+        use_recommended: bool = False,
+        priority_keywords: Optional[List[str]] = None,
+        provider_id: Optional[str] = None,
+        retry_last: bool = False,
+        run_id: str = "",
+    ) -> AsyncIterator[str]:
+        """SSE streaming wrapper over send_message with instant run registration & cooperative cancellation."""
+        eff_run_id = (run_id or "").strip() or new_id("run")
+        yield _sse_event("ack", {"run_id": eff_run_id, "session_id": session_id})
+        yield _sse_event("status", {"text": "Clotho 正在核对日程、目标与近期负载…"})
+
+        task = asyncio.create_task(
+            self.send_message(
+                session_id,
+                content=content,
+                answers=answers,
+                use_recommended=use_recommended,
+                priority_keywords=priority_keywords,
+                provider_id=provider_id,
+                retry_last=retry_last,
+            )
+        )
+        run_entry = {"run_id": eff_run_id, "task": task, "cancelled": False}
+        self._active_runs[session_id] = run_entry
+
+        try:
+            wait_sec = 0
+            while not task.done():
+                try:
+                    await asyncio.wait_for(asyncio.shield(task), timeout=2.5)
+                except asyncio.TimeoutError:
+                    wait_sec += 2.5
+                    if wait_sec >= 5:
+                        yield _sse_event("status", {"text": "正在组织方案与时间块细节（可随时点停止取消）…"})
+                    else:
+                        yield _sse_event("status", {"text": "Clotho 正在思考回复…"})
+            result = task.result()
+            if run_entry.get("cancelled"):
+                return
+
+            # Stream the assistant's reply prose smoothly for natural reading feel
+            sess = result.get("session") or {}
+            msgs = sess.get("messages") or []
+            last_asst = next((m for m in reversed(msgs) if m.get("role") == "assistant"), None)
+            reply_text = str(last_asst.get("content") or "") if last_asst else ""
+            if reply_text:
+                step = 18
+                for i in range(0, len(reply_text), step):
+                    if run_entry.get("cancelled"):
+                        return
+                    yield _sse_event("delta", {"chunk": reply_text[i : i + step]})
+                    await asyncio.sleep(0.012)
+            yield _sse_event("done", result)
+        except asyncio.CancelledError:
+            if not task.done():
+                task.cancel()
+            return
+        except Exception as exc:
+            if not run_entry.get("cancelled"):
+                yield _sse_event("error", {"detail": str(exc)})
+        finally:
+            if self._active_runs.get(session_id) is run_entry:
+                self._active_runs.pop(session_id, None)
 
 
 agent_chat_service = AgentChatService()
