@@ -2446,9 +2446,8 @@
         ? `${Math.max(15, Number(focusTask.duration_minutes || 45))}m`
         : "";
 
-    const nowFocusBarHtml = isAgentMode
-      ? focusTask
-        ? `
+    const nowFocusBarHtml = focusTask
+      ? `
           <div class="agent-now-focus-bar" data-focus-task-id="${escapeHtml(focusTask.id)}">
             <div class="agent-focus-time-col">
               <div class="agent-focus-t-start">${escapeHtml(focusStartStr)}</div>
@@ -2481,14 +2480,16 @@
               </div>
             </div>
           </div>`
-        : `
+      : `
           <div class="agent-now-focus-bar is-calm">
             <div class="agent-now-focus-left">
               <div class="agent-now-focus-kicker">今天的状态</div>
               <div class="agent-now-focus-title">${
                 state.tasks.length
                   ? `今天的 ${doneCount} 件事都收尾啦，好好休息，或者提前把明天的排好？`
-                  : "今天还没排任务呢，点右下角小圆球，挑几个标签就能帮你排好"
+                  : isAgentMode
+                  ? "今天还没排任务呢，点右下角小圆球，挑几个标签就能帮你排好"
+                  : "今天还没排任务呢，在下方日程助手挑几个标签，或者点右上角新建一条吧"
               }</div>
             </div>
             ${
@@ -2498,8 +2499,7 @@
                    </div>`
                 : ""
             }
-          </div>`
-      : "";
+          </div>`;
 
     const container = document.getElementById("view-container");
     container.innerHTML = `
@@ -2714,13 +2714,14 @@
       );
     }
 
-    // Bind Agent Mode Floating Schedule Assistant Orb & Now-Focus Bar
+    // Bind Agent Mode Floating Schedule Assistant Orb
+    let setOrbOpen = () => {};
     if (isAgentMode) {
       const fabWrap = document.getElementById("agent-sched-fab-wrap");
       const popoverEl = document.getElementById("agent-sched-popover");
       const orbBtn = document.getElementById("agent-sched-orb-btn");
       const closePopBtn = document.getElementById("agent-sched-popover-close");
-      const setOrbOpen = (open) => {
+      setOrbOpen = (open) => {
         state.agentTodayOrbOpen = Boolean(open);
         if (fabWrap) fabWrap.classList.toggle("is-open", state.agentTodayOrbOpen);
         if (popoverEl) popoverEl.classList.toggle("hidden", !state.agentTodayOrbOpen);
@@ -2750,47 +2751,61 @@
       };
       document.addEventListener("pointerdown", window._clothoSchedOutsideHandler);
       document.addEventListener("keydown", window._clothoSchedEscHandler);
+    }
 
-      const openOrbBtn = document.getElementById("agent-focus-open-orb");
-      if (openOrbBtn) {
-        openOrbBtn.onclick = () => {
-          if (state.tasks.length) {
-            state.selectedDate = todayStr(1);
-            state.agentTodayOrbOpen = true;
-            renderTodayView();
-          } else {
-            setOrbOpen(true);
+    // Bind Top Now-Focus Ticket Bar (available in both Classic & Agent modes)
+    const openOrbBtn = document.getElementById("agent-focus-open-orb");
+    if (openOrbBtn) {
+      openOrbBtn.onclick = () => {
+        if (state.tasks.length) {
+          state.selectedDate = todayStr(1);
+          if (isAgentMode) state.agentTodayOrbOpen = true;
+          renderTodayView();
+        } else if (isAgentMode) {
+          setOrbOpen(true);
+        } else {
+          const rte = document.getElementById("today-situation-rte");
+          if (rte) {
+            rte.scrollIntoView({ behavior: "smooth", block: "center" });
+            rte.focus();
           }
+        }
+      };
+    }
+
+    if (focusTask) {
+      const startBtn = document.getElementById("agent-focus-start");
+      if (startBtn) {
+        startBtn.onclick = async () => {
+          try {
+            await request(`/api/tasks/${focusTask.id}`, {
+              method: "PATCH",
+              body: JSON.stringify({ status: "in_progress", sync_notion: true }),
+            });
+            toast(`已开始推进「${focusTask.title}」`, "success");
+            renderTodayView();
+          } catch (err) { toast(err.message, "error"); }
         };
       }
-      if (focusTask) {
-        const startBtn = document.getElementById("agent-focus-start");
-        if (startBtn) {
-          startBtn.onclick = async () => {
-            try {
-              await request(`/api/tasks/${focusTask.id}`, {
-                method: "PATCH",
-                body: JSON.stringify({ status: "in_progress", sync_notion: true }),
-              });
-              toast(`已开始推进「${focusTask.title}」`, "success");
-              renderTodayView();
-            } catch (err) { toast(err.message, "error"); }
-          };
-        }
-        const doneBtn = document.getElementById("agent-focus-done");
-        if (doneBtn) {
-          doneBtn.onclick = () => openProgressNoteModal(focusTask, "done");
-        }
-        const stuckBtn = document.getElementById("agent-focus-stuck");
-        if (stuckBtn) {
-          stuckBtn.onclick = () => {
+      const doneBtn = document.getElementById("agent-focus-done");
+      if (doneBtn) {
+        doneBtn.onclick = () => openProgressNoteModal(focusTask, "done");
+      }
+      const stuckBtn = document.getElementById("agent-focus-stuck");
+      if (stuckBtn) {
+        stuckBtn.onclick = () => {
+          const stuckText = `我在「${focusTask.title}」这里有点卡住了，帮我拆小一点，或者把后面的安排调松些。`;
+          if (isAgentMode) {
             setOrbOpen(true);
-            setRichTextContent(
-              "today-situation-rte",
-              `我在「${focusTask.title}」这里有点卡住了，帮我拆小一点，或者把后面的安排调松些。`
-            );
-          };
-        }
+          } else {
+            const rte = document.getElementById("today-situation-rte");
+            if (rte) {
+              rte.scrollIntoView({ behavior: "smooth", block: "center" });
+              rte.focus();
+            }
+          }
+          setRichTextContent("today-situation-rte", stuckText);
+        };
       }
     }
 
