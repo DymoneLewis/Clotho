@@ -1,4 +1,4 @@
-const CACHE_NAME = "clotho-v98";
+const CACHE_NAME = "clotho-v99";
 const ASSETS = [
   "/",
   "/css/tokens.css",
@@ -9,6 +9,7 @@ const ASSETS = [
   "/js/theme-boot.js",
   "/js/i18n.js",
   "/js/starfield.js",
+  "/js/local-store.js",
   "/js/api.js",
   "/js/pickers.js",
   "/js/components.js",

@@ -59,6 +59,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       id: "security_ops",
       label: "安全与数据",
       sections: [
+        { id: "storage_sync", label: "数据存储与云同步" },
         { id: "security", label: "安全与加密" },
         { id: "backup_export", label: "备份与导出" },
         { id: "scheduler_jobs", label: "后台活跃定时任务" },
@@ -79,6 +80,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     general: { group: "user", anchor: "general" },
     memories: { group: "user", anchor: "memories" },
     security_ops: { group: "security_ops", anchor: null },
+    storage_sync: { group: "security_ops", anchor: "storage_sync" },
     security: { group: "security_ops", anchor: "security" },
     backup_export: { group: "security_ops", anchor: "backup_export" },
     scheduler_jobs: { group: "security_ops", anchor: "scheduler_jobs" },
@@ -142,6 +144,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       profile: () => renderProfileSettingsTab(document.getElementById("sec-body-profile")),
       general: () => renderGeneralSettingsTab(document.getElementById("sec-body-general")),
       memories: () => renderMemoriesSettingsTab(document.getElementById("sec-body-memories")),
+      storage_sync: () => renderStorageSyncSettingsTab(document.getElementById("sec-body-storage_sync")),
       security: () => renderSecuritySettingsTab(document.getElementById("sec-body-security")),
       backup_export: () => renderBackupExportSettingsTab(document.getElementById("sec-body-backup_export")),
       scheduler_jobs: () => renderSchedulerJobsSettingsTab(document.getElementById("sec-body-scheduler_jobs")),
@@ -3391,6 +3394,187 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
         renderSettingsView();
       } catch (err) { toast(err.message, "error"); }
     };
+  }
+
+  async function renderStorageSyncSettingsTab(targetEl = null) {
+    const body = targetEl || document.getElementById("sec-body-storage_sync") || document.getElementById("settings-body");
+    if (!body) return;
+    const store = window.ClothoLocalStore;
+    if (!store || !store.isAvailable()) {
+      body.innerHTML = `<div class="card"><div class="empty-state">当前浏览器环境不支持 IndexedDB 本地存储。</div></div>`;
+      return;
+    }
+    const stats = await store.getStorageStats();
+    const isCloudSync = stats.mode === "cloud_sync";
+    const fmtBytes = (b) => {
+      const n = Number(b || 0);
+      if (n <= 0) return "< 1 KB";
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+      return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+    };
+    const lastSyncText = stats.lastSyncAt ? String(stats.lastSyncAt).replace("T", " ").slice(0, 19) : "尚未同步";
+    const persistBadge = stats.persisted
+      ? `<span class="badge badge-done">持久化已锁定</span>`
+      : `<span class="badge badge-todo">浏览器常规缓存</span>`;
+
+    body.innerHTML = `
+      <div class="card">
+        <div class="card-header">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <h3 class="card-title">本地存储引擎与云同步策略</h3>
+            ${renderInfoTip("Clotho 默认采用纯本地存储（浏览器 IndexedDB），日常读取 0ms 秒开；开启云同步后可实现电脑与手机端自动增量同步。")}
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            ${persistBadge}
+            <span class="storage-sync-meta">最近同步：${escapeHtml(lastSyncText)}</span>
+          </div>
+        </div>
+
+        <div class="storage-mode-grid">
+          <button type="button" class="storage-mode-card ${!isCloudSync ? "active" : ""}" data-storage-mode="local" id="btn-storage-mode-local">
+            <div class="storage-mode-top">
+              <span class="storage-mode-title">纯本地存储（默认）</span>
+              <span class="badge ${!isCloudSync ? "badge-done" : "badge-todo"}">${!isCloudSync ? "当前使用" : "可切换"}</span>
+            </div>
+            <div class="storage-mode-desc">数据优先写入当前设备的 IndexedDB 本地数据库，离线也能随时查阅与勾选，不自动向云端推送本地变更。</div>
+          </button>
+
+          <button type="button" class="storage-mode-card ${isCloudSync ? "active" : ""}" data-storage-mode="cloud_sync" id="btn-storage-mode-cloud">
+            <div class="storage-mode-top">
+              <span class="storage-mode-title">本地优先 + 云端增量同步</span>
+              <span class="badge ${isCloudSync ? "badge-done" : "badge-todo"}">${isCloudSync ? "当前使用" : "可选开启"}</span>
+            </div>
+            <div class="storage-mode-desc">保留本地 0ms 秒开和离线读写体验，同时自动增量同步至云端工作区，方便在 Mac / iPhone / 网页多端无缝衔接。</div>
+          </button>
+        </div>
+
+        <div class="storage-kpi-strip">
+          <div class="storage-kpi-item">
+            <span class="storage-kpi-label">本地日程</span>
+            <strong class="storage-kpi-val">${stats.counts.tasks}</strong>
+          </div>
+          <div class="storage-kpi-item">
+            <span class="storage-kpi-label">目标 / 计划草案</span>
+            <strong class="storage-kpi-val">${stats.counts.goals} / ${stats.counts.drafts}</strong>
+          </div>
+          <div class="storage-kpi-item">
+            <span class="storage-kpi-label">记忆 / 排程版本</span>
+            <strong class="storage-kpi-val">${stats.counts.memories} / ${stats.counts.schedule_versions}</strong>
+          </div>
+          <div class="storage-kpi-item">
+            <span class="storage-kpi-label">待同步队列 · 占用</span>
+            <strong class="storage-kpi-val">${stats.counts.outbox} · ${escapeHtml(fmtBytes(stats.estimatedBytes))}</strong>
+          </div>
+        </div>
+
+        <div class="storage-actions-row">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-local-pull-cloud">从云端拉取全部历史到本地</button>
+          <button type="button" class="btn btn-sm" id="btn-local-sync-delta">立即同步本地与云端</button>
+          <button type="button" class="btn btn-sm" id="btn-local-export-snap">导出本地快照 (.clotho.json)</button>
+          <button type="button" class="btn btn-sm" id="btn-local-import-snap">导入本地快照恢复</button>
+          <button type="button" class="btn btn-sm" id="btn-local-bind-folder">${stats.localFolderBound ? "已绑定本地备份目录（重选）" : "绑定本地自动备份目录"}</button>
+          <input type="file" id="inp-local-import-snap" accept=".json,.clotho.json" style="display:none" />
+        </div>
+      </div>
+    `;
+
+    body.querySelectorAll("[data-storage-mode]").forEach((btn) => {
+      btn.onclick = async () => {
+        const nextMode = btn.dataset.storageMode === "cloud_sync" ? "cloud_sync" : "local";
+        store.setStorageMode(nextMode);
+        if (nextMode === "cloud_sync") {
+          toast("已切换为「本地优先 + 云端增量同步」，正在同步变更…", "success");
+          await store.pushOutboxToCloud(request).catch(() => null);
+          await store.pullDeltaFromCloud(request).catch(() => null);
+        } else {
+          toast("已切换为「纯本地存储（默认）」", "success");
+        }
+        renderStorageSyncSettingsTab(body);
+      };
+    });
+
+    const pullBtn = body.querySelector("#btn-local-pull-cloud");
+    if (pullBtn) {
+      pullBtn.onclick = async () => {
+        pullBtn.disabled = true;
+        pullBtn.textContent = "拉取中…";
+        try {
+          const snap = await store.pullFullSnapshotFromCloud(request);
+          const cnt = snap && snap.counts ? snap.counts : {};
+          toast(`已将云端全部历史缓存到本地（日程 ${cnt.tasks || 0}、目标 ${cnt.goals || 0}、草案 ${cnt.plan_drafts || 0}）`, "success");
+          renderStorageSyncSettingsTab(body);
+        } catch (err) {
+          toast(err.message || "拉取失败", "error");
+          pullBtn.disabled = false;
+          pullBtn.textContent = "从云端拉取全部历史到本地";
+        }
+      };
+    }
+
+    const deltaBtn = body.querySelector("#btn-local-sync-delta");
+    if (deltaBtn) {
+      deltaBtn.onclick = async () => {
+        deltaBtn.disabled = true;
+        deltaBtn.textContent = "同步中…";
+        try {
+          const pushed = await store.pushOutboxToCloud(request);
+          await store.pullDeltaFromCloud(request);
+          toast(`增量同步完成（推送 ${pushed.applied || 0} 条，拉取最新云端变更成功）`, "success");
+          renderStorageSyncSettingsTab(body);
+        } catch (err) {
+          toast(err.message || "增量同步失败", "error");
+          deltaBtn.disabled = false;
+          deltaBtn.textContent = "立即同步本地与云端";
+        }
+      };
+    }
+
+    const expBtn = body.querySelector("#btn-local-export-snap");
+    if (expBtn) {
+      expBtn.onclick = async () => {
+        try {
+          await store.exportLocalSnapshotFile();
+          toast("已导出本地快照文件 (.clotho.json)", "success");
+        } catch (err) {
+          toast(err.message || "导出失败", "error");
+        }
+      };
+    }
+
+    const impBtn = body.querySelector("#btn-local-import-snap");
+    const impInput = body.querySelector("#inp-local-import-snap");
+    if (impBtn && impInput) {
+      impBtn.onclick = () => impInput.click();
+      impInput.onchange = async () => {
+        const file = impInput.files && impInput.files[0];
+        if (!file) return;
+        try {
+          const text = await file.text();
+          const parsed = JSON.parse(text);
+          await store.importLocalSnapshotObject(parsed);
+          toast("已从本地快照恢复数据到 IndexedDB", "success");
+          renderStorageSyncSettingsTab(body);
+        } catch (err) {
+          toast(err.message || "快照文件解析失败", "error");
+        } finally {
+          impInput.value = "";
+        }
+      };
+    }
+
+    const folderBtn = body.querySelector("#btn-local-bind-folder");
+    if (folderBtn) {
+      folderBtn.onclick = async () => {
+        try {
+          const name = await store.bindLocalBackupFolder();
+          toast(`已绑定本地自动备份目录：${name}，已写入最新快照`, "success");
+          renderStorageSyncSettingsTab(body);
+        } catch (err) {
+          if (err && err.name === "AbortError") return;
+          toast(err.message || "绑定目录失败", "error");
+        }
+      };
+    }
   }
 
   async function openNotificationsModal() {

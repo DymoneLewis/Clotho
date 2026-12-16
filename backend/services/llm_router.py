@@ -290,6 +290,21 @@ class LLMRouter:
 
         raise LLMError("尚未配置任何 AI 模型，请先前往「设置 → 模型管理」添加 OpenAI / Claude / Gemini / DeepSeek 等 API Key。")
 
+    def _get_pooled_http_client(self) -> httpx.AsyncClient:
+        """Return a warm, keep-alive pooled httpx.AsyncClient bound to the current running event loop."""
+        try:
+            loop_id = id(asyncio.get_running_loop())
+        except RuntimeError:
+            loop_id = 0
+        cached = getattr(self, "_http_pool", None)
+        if cached and cached[0] == loop_id and not cached[1].is_closed:
+            return cached[1]
+        client = httpx.AsyncClient(
+            limits=httpx.Limits(max_keepalive_connections=16, max_connections=40, keepalive_expiry=60.0),
+        )
+        self._http_pool = (loop_id, client)
+        return client
+
     async def _post_with_retry(
         self,
         url: str,
@@ -303,11 +318,11 @@ class LLMRouter:
     ) -> httpx.Response:
         attempts = max(1, max_retries)
         last_err: Optional[Exception] = None
+        client = self._get_pooled_http_client()
 
         for attempt in range(1, attempts + 1):
             try:
-                async with httpx.AsyncClient(timeout=timeout) as client:
-                    resp = await client.post(url, headers=headers, params=params, json=json_body)
+                resp = await client.post(url, headers=headers, params=params, json=json_body, timeout=timeout)
             except (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError) as exc:
                 last_err = TransientLLMError(f"调用 {label} 网络超时或连接中断：{exc}")
                 if attempt < attempts:

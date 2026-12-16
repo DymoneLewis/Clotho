@@ -225,14 +225,27 @@ window.ClothoAPI = (() => {
       }
     }
 
-    const resp = await fetch(path, {
-      ...options,
-      method,
-      body: finalBody,
-      headers,
-      credentials: "include",
-      cache: "no-store",
-    });
+    let resp;
+    try {
+      resp = await fetch(path, {
+        ...options,
+        method,
+        body: finalBody,
+        headers,
+        credentials: "include",
+        cache: "no-store",
+      });
+    } catch (netErr) {
+      // Offline / network-failure Local-First fallback from IndexedDB!
+      if (method === "GET" && window.ClothoLocalStore && (!options.signal || !options.signal.aborted)) {
+        const localData = await window.ClothoLocalStore.readOfflineFallback(path);
+        if (localData) return localData;
+      } else if (method !== "GET" && window.ClothoLocalStore && typeof window.ClothoLocalStore.applyOfflineMutation === "function") {
+        const localRes = await window.ClothoLocalStore.applyOfflineMutation(path, method, options.body);
+        if (localRes) return localRes;
+      }
+      throw netErr;
+    }
 
     if (resp.status === 401 && !path.includes("/api/auth/login")) {
       setToken("");
@@ -253,6 +266,9 @@ window.ClothoAPI = (() => {
     if (!resp.ok) {
       const detail = (data && data.detail) || (typeof data === "string" ? data : "请求失败");
       throw new Error(detail);
+    }
+    if (window.ClothoLocalStore && data && typeof data === "object") {
+      window.ClothoLocalStore.mirrorApiResponse(path, method, data);
     }
     if (
       window.ClothoNativeBridge &&

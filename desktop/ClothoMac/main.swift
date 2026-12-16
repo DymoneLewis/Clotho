@@ -56,13 +56,42 @@ func readDotEnvPort(projectDir: String) -> Int {
     return 8000
 }
 
-// MARK: - Server Connection Manager (Cloud-First)
+// MARK: - Server Connection Manager (Local-First SQLite Default + Optional Cloud)
 
 let DEFAULT_CLOUD_SERVER_URL = "https://clotho-server.top"
+let DESKTOP_STORAGE_MODE_KEY = "clotho_desktop_storage_mode" // "local" (default) | "cloud"
+
+enum DesktopStorageMode: String {
+    case local = "local"
+    case cloud = "cloud"
+
+    static var current: DesktopStorageMode {
+        let raw = (UserDefaults.standard.string(forKey: DESKTOP_STORAGE_MODE_KEY) ?? "local").lowercased()
+        return raw == "cloud" ? .cloud : .local
+    }
+
+    static func save(_ mode: DesktopStorageMode) {
+        UserDefaults.standard.set(mode.rawValue, forKey: DESKTOP_STORAGE_MODE_KEY)
+    }
+}
+
+func resolveDesktopLocalDataDir() -> String {
+    let fm = FileManager.default
+    if let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+        let dir = appSupport.appendingPathComponent("Clotho/data", isDirectory: true).path
+        try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        return dir
+    }
+    let fallback = (NSHomeDirectory() as NSString).appendingPathComponent(".clotho-data")
+    try? fm.createDirectory(atPath: fallback, withIntermediateDirectories: true)
+    return fallback
+}
 
 final class BackendManager {
     let projectDir: String
     let port: Int
+    let storageMode: DesktopStorageMode
+    let localDataDir: String
     let serverURLString: String
     let isRemoteCloud: Bool
     private var serverProcess: Process?
@@ -76,11 +105,20 @@ final class BackendManager {
         URL(string: "\(serverURLString)/api/health") ?? URL(string: "\(DEFAULT_CLOUD_SERVER_URL)/api/health")!
     }
 
-    init(projectDir: String) {
+    init(projectDir: String, mode: DesktopStorageMode = DesktopStorageMode.current) {
         self.projectDir = projectDir
         self.port = readDotEnvPort(projectDir: projectDir)
+        self.storageMode = mode
+        self.localDataDir = resolveDesktopLocalDataDir()
         let rawEnv = (ProcessInfo.processInfo.environment["CLOTHO_SERVER_URL"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        var resolved = rawEnv.isEmpty ? DEFAULT_CLOUD_SERVER_URL : rawEnv
+        var resolved: String
+        if !rawEnv.isEmpty {
+            resolved = rawEnv
+        } else if mode == .cloud {
+            resolved = DEFAULT_CLOUD_SERVER_URL
+        } else {
+            resolved = "http://127.0.0.1:\(self.port)"
+        }
         while resolved.hasSuffix("/") {
             resolved.removeLast()
         }
@@ -147,8 +185,8 @@ final class BackendManager {
             return
         }
 
-        // Ensure data directory and log file exist
-        let dataDir = (projectDir as NSString).appendingPathComponent("data")
+        // Ensure persistent local SQLite data directory (~/Library/Application Support/Clotho/data) and log file exist
+        let dataDir = localDataDir
         try? fm.createDirectory(atPath: dataDir, withIntermediateDirectories: true)
         let logPath = (dataDir as NSString).appendingPathComponent("desktop_server.log")
         if !fm.fileExists(atPath: logPath) {
@@ -159,13 +197,14 @@ final class BackendManager {
         proc.executableURL = URL(fileURLWithPath: uvicornPath)
         proc.arguments = [
             "backend.main:app",
-            "--host", "0.0.0.0",
+            "--host", "127.0.0.1",
             "--port", "\(port)"
         ]
         proc.currentDirectoryURL = URL(fileURLWithPath: projectDir)
 
         var env = ProcessInfo.processInfo.environment
         env["PYTHONUNBUFFERED"] = "1"
+        env["DATA_DIR"] = dataDir
         proc.environment = env
 
         if let logHandle = FileHandle(forWritingAtPath: logPath) {
@@ -254,6 +293,9 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     private var webView: WKWebView!
     private var statusItem: NSStatusItem!
     private var statusInfoMenuItem: NSMenuItem!
+    private var localModeMenuItems: [NSMenuItem] = []
+    private var cloudModeMenuItems: [NSMenuItem] = []
+    private var projectDirPath: String = ""
     private var backend: BackendManager!
     private var currentZoom: CGFloat = 1.0
     private var isQuitting: Bool = false
@@ -337,13 +379,14 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let projectDir = resolveProjectDirectory()
-        backend = BackendManager(projectDir: projectDir)
+        projectDirPath = resolveProjectDirectory()
+        backend = BackendManager(projectDir: projectDirPath, mode: DesktopStorageMode.current)
 
         setupMainMenu()
         setupStatusBarItem()
+        refreshStorageModeMenuStates()
         setupMainWindow()
-        loadSplashHTML(message: backend.isRemoteCloud ? "正在连接云端 Clotho 工作区（\(backend.baseURL.host ?? "clotho-server.top")）…" : "正在连接本地 Clotho 工作区…")
+        loadSplashHTML(message: backend.isRemoteCloud ? "正在连接云端 Clotho 工作区（\(backend.baseURL.host ?? "clotho-server.top")）…" : "正在启动纯本地 SQLite 工作区…")
         bootBackendAndLoad()
     }
 
@@ -610,7 +653,12 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         viewMenu.addItem(withTitle: "在浏览器中打开", action: #selector(openInBrowser), keyEquivalent: "b")
         viewMenu.addItem(withTitle: "复制云端访问地址", action: #selector(copyLANURL), keyEquivalent: "")
         viewMenu.addItem(NSMenuItem.separator())
-        viewMenu.addItem(withTitle: "重新连接云端服务", action: #selector(restartBackend), keyEquivalent: "")
+        let mLocal = viewMenu.addItem(withTitle: "存储模式：纯本地 SQLite（默认）", action: #selector(useLocalStorageMode), keyEquivalent: "")
+        let mCloud = viewMenu.addItem(withTitle: "存储模式：连接云端服务", action: #selector(useCloudStorageMode), keyEquivalent: "")
+        localModeMenuItems.append(mLocal)
+        cloudModeMenuItems.append(mCloud)
+        viewMenu.addItem(NSMenuItem.separator())
+        viewMenu.addItem(withTitle: "重新连接 / 重启服务", action: #selector(restartBackend), keyEquivalent: "")
         viewMenuItem.submenu = viewMenu
         mainMenu.addItem(viewMenuItem)
 
@@ -652,7 +700,12 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         menu.addItem(withTitle: "在浏览器中打开 (\(backend.baseURL.host ?? "clotho-server.top"))", action: #selector(openInBrowser), keyEquivalent: "")
         menu.addItem(withTitle: "复制访问地址", action: #selector(copyLANURL), keyEquivalent: "")
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(withTitle: "重新连接云端服务", action: #selector(restartBackend), keyEquivalent: "")
+        let sLocal = menu.addItem(withTitle: "存储模式：纯本地 SQLite（默认）", action: #selector(useLocalStorageMode), keyEquivalent: "")
+        let sCloud = menu.addItem(withTitle: "存储模式：连接云端服务", action: #selector(useCloudStorageMode), keyEquivalent: "")
+        localModeMenuItems.append(sLocal)
+        cloudModeMenuItems.append(sCloud)
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(withTitle: "重新连接 / 重启服务", action: #selector(restartBackend), keyEquivalent: "")
         menu.addItem(withTitle: "退出 Clotho", action: #selector(quitApplication), keyEquivalent: "")
         statusItem.menu = menu
     }
@@ -728,6 +781,29 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                 self?.updateStatusLabel(prevStatus)
             }
         }
+    }
+
+    private func refreshStorageModeMenuStates() {
+        let isCloud = backend.isRemoteCloud
+        localModeMenuItems.forEach { $0.state = isCloud ? .off : .on }
+        cloudModeMenuItems.forEach { $0.state = isCloud ? .on : .off }
+    }
+
+    @objc private func useLocalStorageMode() {
+        switchStorageMode(to: .local)
+    }
+
+    @objc private func useCloudStorageMode() {
+        switchStorageMode(to: .cloud)
+    }
+
+    private func switchStorageMode(to mode: DesktopStorageMode) {
+        DesktopStorageMode.save(mode)
+        backend.stopOwnedServer()
+        backend = BackendManager(projectDir: projectDirPath, mode: mode)
+        refreshStorageModeMenuStates()
+        loadSplashHTML(message: mode == .cloud ? "正在切换至云端 Clotho 服务…" : "正在切换至纯本地 SQLite 数据库（~/Library/Application Support/Clotho/data）…")
+        bootBackendAndLoad()
     }
 
     @objc private func restartBackend() {

@@ -4472,6 +4472,123 @@ def test_phase2_companion_agent_memories_versions_and_focus_clock(client: TestCl
     assert boot.json()["ok"] is True
 
 
+def test_phase3_bootstrap_and_sync_delta_push_snapshot(client):
+    """Phase 3 & 4: Merged /api/bootstrap, /api/sync/snapshot, /api/sync/delta, and LWW /api/sync/push."""
+    from datetime import date, datetime, timedelta, timezone
+
+    today_s = date.today().isoformat()
+    t_res = client.post(
+        "/api/tasks",
+        json={
+            "title": "本地优先同步测试任务",
+            "scheduled_date": today_s,
+            "start_time": "10:00",
+            "end_time": "11:00",
+            "duration_minutes": 60,
+            "priority": "P1",
+        },
+    )
+    assert t_res.status_code == 200
+    task = t_res.json()["task"]
+
+    # 1. Single-trip /api/bootstrap returns profile, settings, tasks, goals, drafts, reviews, memories, versions
+    boot = client.get(f"/api/bootstrap?date={today_s}")
+    assert boot.status_code == 200
+    bdata = boot.json()
+    assert bdata["ok"] is True
+    assert any(x["id"] == task["id"] for x in bdata["tasks"])
+    assert "settings" in bdata and "profile" in bdata and "providers" in bdata
+
+    # 2. Full snapshot for pure-local hydration
+    snap = client.get("/api/sync/snapshot")
+    assert snap.status_code == 200
+    sdata = snap.json()
+    assert sdata["ok"] is True
+    assert sdata["counts"]["tasks"] >= 1
+    assert any(x["id"] == task["id"] for x in sdata["data"]["tasks"])
+    server_t1 = sdata["server_time"]
+
+    # 3. Push LWW upsert (newer timestamp succeeds, stale timestamp skipped)
+    future_ts = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+    stale_ts = (datetime.now(timezone.utc) - timedelta(days=5)).isoformat()
+    push1 = client.post(
+        "/api/sync/push",
+        json={
+            "operations": [
+                {
+                    "entity": "task",
+                    "op": "upsert",
+                    "id": task["id"],
+                    "updated_at": future_ts,
+                    "payload": {"title": "已通过本地推送更新", "status": "done", "progress_note": "离线完成"},
+                },
+                {
+                    "entity": "memory",
+                    "op": "upsert",
+                    "id": "mem-local-sync-1",
+                    "updated_at": future_ts,
+                    "payload": {
+                        "category": "buffer",
+                        "rule_text": "游泳前热身10分钟",
+                        "structured_rule": {"keyword": "游泳", "buffer_before_min": 10},
+                        "is_active": True,
+                    },
+                },
+            ]
+        },
+    )
+    assert push1.status_code == 200
+    assert push1.json()["applied"] == 2
+    assert push1.json()["skipped"] == 0
+
+    # Stale timestamp push should be skipped by LWW guard
+    push_stale = client.post(
+        "/api/sync/push",
+        json={
+            "operations": [
+                {
+                    "entity": "task",
+                    "op": "upsert",
+                    "id": task["id"],
+                    "updated_at": stale_ts,
+                    "payload": {"title": "过期的旧标题不应覆盖"},
+                }
+            ]
+        },
+    )
+    assert push_stale.status_code == 200
+    assert push_stale.json()["skipped"] == 1
+
+    # 4. Incremental /api/sync/delta since server_t1 returns the updated task & newly pushed memory
+    delta = client.get(f"/api/sync/delta?since={server_t1}")
+    assert delta.status_code == 200
+    ddata = delta.json()["delta"]
+    updated_t = next((x for x in ddata["tasks"] if x["id"] == task["id"]), None)
+    assert updated_t is not None
+    assert updated_t["title"] == "已通过本地推送更新"
+    assert updated_t["status"] == "done"
+    assert any(m["id"] == "mem-local-sync-1" for m in ddata["user_memories"])
+
+    # 5. Soft delete sync via push
+    push_del = client.post(
+        "/api/sync/push",
+        json={
+            "operations": [
+                {
+                    "entity": "memory",
+                    "op": "delete",
+                    "id": "mem-local-sync-1",
+                    "updated_at": (datetime.now(timezone.utc) + timedelta(minutes=6)).isoformat(),
+                    "payload": {},
+                }
+            ]
+        },
+    )
+    assert push_del.status_code == 200
+    assert push_del.json()["applied"] == 1
+
+
+
 
 
 

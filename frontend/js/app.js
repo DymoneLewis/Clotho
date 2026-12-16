@@ -1332,6 +1332,17 @@
     startMobileLanHeartbeatAndInAppPush();
     syncExistingWebPushSubscriptionSilently();
     _focusClockApi.restoreActiveFocusClockIfRunning();
+    if (window.ClothoLocalStore && typeof window.ClothoLocalStore.hydrateIfEmpty === "function") {
+      window.ClothoLocalStore
+        .hydrateIfEmpty(request)
+        .then(async () => {
+          if (window.ClothoLocalStore.getStorageMode() === "cloud_sync") {
+            await window.ClothoLocalStore.pushOutboxToCloud(request).catch(() => null);
+            await window.ClothoLocalStore.pullDeltaFromCloud(request).catch(() => null);
+          }
+        })
+        .catch(() => null);
+    }
     startDayRolloverWatcher();
     // Run global status & initial view fetch IN PARALLEL instead of blocking first paint on 2 serial rounds
     await Promise.all([
@@ -2650,8 +2661,11 @@
             : ""
         }
 
+        <div id="today-schedule-stage" class="today-schedule-stage ${state.activeRescheduleReview ? "is-split-active" : ""}">
         ${
-          effectiveSchedMode === "timeline"
+          state.activeRescheduleReview
+            ? `<div id="today-split-review-slot"></div>`
+            : effectiveSchedMode === "timeline"
             ? `<div class="timeline-shell ${previewVer ? "is-ver-readonly" : ""}" id="today-task-list">
                 ${displayedTasks.length === 0 ? `<div class="empty-state">${isAgentMode ? "今天的时间轴还是空的。点右下角的小圆球，或者点下面「+ 新建一条任务」开始吧。" : "今天还没排任务呢。点下面「+ 新建一条任务」，或者去「计划拟定」让助手帮你起草一份。"}</div>` : renderScheduleTimelineHtml(displayedTasks)}
                 ${previewVer ? "" : `<button class="db-add-row tl-add-row" id="btn-db-add-row">+ 新建一条任务</button>`}
@@ -2661,6 +2675,7 @@
                 ${previewVer ? "" : `<button class="db-add-row" id="btn-db-add-row">+ 新建一条任务</button>`}
               </div>`
         }
+        </div>
       </div>
 
       ${
@@ -2957,6 +2972,9 @@
     });
 
     document.getElementById("btn-run-reschedule").onclick = handleProposeReschedule;
+    if (state.activeRescheduleReview) {
+      renderInlineSplitRescheduleReview();
+    }
     renderLatestAiJobBanner("today");
     bindTaskRowEvents();
     if (effectiveSchedMode === "timeline") {
@@ -5160,568 +5178,381 @@
   }
 
   function showRescheduleProposalModal(proposal, job = null) {
+    // Open inline Split-Pane Schedule Review (Left = Current Schedule, Right = Proposed New Schedule)
     const parseMin = (hhmm) => {
       if (!hhmm || !hhmm.includes(":")) return null;
       const [h, m] = hhmm.split(":").map(Number);
       if (Number.isNaN(h) || Number.isNaN(m)) return null;
       return h * 60 + m;
     };
-    const fmtMin = (total) => {
-      const clamped = Math.max(0, Math.min(23 * 60 + 55, Math.round(total)));
-      return `${String(Math.floor(clamped / 60)).padStart(2, "0")}:${String(clamped % 60).padStart(2, "0")}`;
-    };
+    const oldTasks = (Array.isArray(proposal.before_tasks) && proposal.before_tasks.length
+      ? proposal.before_tasks
+      : state.tasks || []
+    )
+      .filter((t) => t.status !== "cancelled")
+      .map((t) => ({ ...t }))
+      .sort((a, b) => (parseMin(a.start_time) ?? 9999) - (parseMin(b.start_time) ?? 9999));
 
-    const editableSchedule = [
-      ...(proposal.after_tasks || []).map((t) => ({ ...t, _kind: "after" })),
-      ...(proposal.new_tasks || []).filter((t) => Boolean(t.start_time)).map((t) => ({ ...t, _kind: "new" })),
+    const newSchedule = [
+      ...(proposal.after_tasks || []).map((t) => ({ ...t, _kind: "after", _key: `after:${t.id}` })),
+      ...(proposal.new_tasks || []).map((t, idx) => ({ ...t, _kind: "new", _key: `new:${idx}` })),
     ].sort((a, b) => (parseMin(a.start_time) ?? 9999) - (parseMin(b.start_time) ?? 9999));
 
-    const editableUntimedNew = (proposal.new_tasks || [])
-      .filter((t) => !t.start_time)
-      .map((t) => ({ ...t, _kind: "new" }));
-    const editableDeferred = (proposal.deferred_tasks || []).map((t) => ({ ...t }));
-    const editableDeleted = [];
-    let pendingDeleteTarget = null;
+    const deferredTasks = (proposal.deferred_tasks || []).map((t) => ({ ...t }));
 
-    const isItemAnchored = (item) => {
-      const st = item.new_status || item.status || "todo";
-      return Boolean(item.is_locked) || Boolean(item._userEdited) || st === "done" || st === "deferred_done";
+    // Default selection: select all proposed items on Right + any already-done tasks on Left
+    const selectedOldIds = new Set();
+    const selectedNewKeys = new Set(newSchedule.map((item) => item._key));
+    const selectedDeferIds = new Set(deferredTasks.map((t) => t.id).filter(Boolean));
+    oldTasks.forEach((t) => {
+      const isDone = t.status === "done" || t.status === "deferred_done";
+      const inRight = newSchedule.some((n) => n._kind === "after" && n.id === t.id) || selectedDeferIds.has(t.id);
+      if (isDone && !inRight) selectedOldIds.add(t.id);
+    });
+
+    state.activeRescheduleReview = {
+      proposal,
+      job,
+      oldTasks,
+      newSchedule,
+      deferredTasks,
+      selectedOldIds,
+      selectedNewKeys,
+      selectedDeferIds,
+      entering: true,
     };
 
-    const placeTaskWithoutDisturbingExisting = (targetItem) => {
-      const lunchS = parseMin((state.appSettings && state.appSettings.lunch_start) || "12:00") ?? 720;
-      const lunchE = parseMin((state.appSettings && state.appSettings.lunch_end) || "13:30") ?? 810;
-      const eveS = parseMin((state.appSettings && state.appSettings.evening_break_start) || "18:00");
-      const eveE = parseMin((state.appSettings && state.appSettings.evening_break_end) || "19:30");
-      const occupied = [[lunchS, lunchE]];
-      if (eveS !== null && eveE !== null && eveE > eveS) occupied.push([eveS, eveE]);
-      editableSchedule.forEach((item) => {
-        if (item === targetItem) return;
-        const s = parseMin(item.start_time);
-        const e = parseMin(item.end_time);
-        if (s !== null && e !== null && e > s) occupied.push([s, e]);
+    // Close any open jobs modal / orb popover and bring Today's schedule stage into view cleanly
+    closeModal();
+    state.agentTodayOrbOpen = false;
+    if (proposal.target_date) state.selectedDate = proposal.target_date;
+    state.previewScheduleVersionId = null;
+
+    if (state.view !== "today" || (state.interactionMode === "agent" && state.agentFlipFace.today !== "doc")) {
+      state.agentFlipFace.today = "doc";
+      switchView("today").then(() => {
+        const stg = document.getElementById("today-schedule-stage");
+        if (stg) stg.scrollIntoView({ behavior: "smooth", block: "start" });
       });
-      occupied.sort((a, b) => a[0] - b[0]);
-
-      const dur = Math.max(15, Number(targetItem.duration_minutes || 45));
-      const overlaps = (startM, endM) => occupied.some(([bs, be]) => startM < be && endM > bs);
-
-      // Keep target's existing slot if valid and non-overlapping; otherwise find earliest open gap >= window_start
-      const origS = parseMin(targetItem.start_time);
-      let cursor = origS !== null && !overlaps(origS, origS + dur) ? origS : (parseMin(proposal.window_start) ?? 570);
-      let guard = 0;
-      while (overlaps(cursor, cursor + dur) && guard < 80) {
-        guard += 1;
-        for (const [bs, be] of occupied) {
-          if (cursor < be && cursor + dur > bs) {
-            cursor = be;
-            break;
-          }
-        }
-      }
-      targetItem.start_time = fmtMin(cursor);
-      targetItem.end_time = fmtMin(cursor + dur);
-      targetItem.duration_minutes = dur;
-      editableSchedule.sort((a, b) => (parseMin(a.start_time) ?? 9999) - (parseMin(b.start_time) ?? 9999));
-    };
-
-    const reflowScheduleTimes = (movedItem = null) => {
-      const lunchS = parseMin((state.appSettings && state.appSettings.lunch_start) || "12:00") ?? 720;
-      const lunchE = parseMin((state.appSettings && state.appSettings.lunch_end) || "13:30") ?? 810;
-      const eveS = parseMin((state.appSettings && state.appSettings.evening_break_start) || "18:00");
-      const eveE = parseMin((state.appSettings && state.appSettings.evening_break_end) || "19:30");
-      const fixedBlocks = [[lunchS, lunchE]];
-      if (eveS !== null && eveE !== null && eveE > eveS) fixedBlocks.push([eveS, eveE]);
-
-      editableSchedule.forEach((item) => {
-        if (item !== movedItem && isItemAnchored(item)) {
-          const s = parseMin(item.start_time);
-          const e = parseMin(item.end_time);
-          if (s !== null && e !== null && e > s) fixedBlocks.push([s, e]);
-        }
+    } else {
+      renderTodayView().then(() => {
+        const stg = document.getElementById("today-schedule-stage");
+        if (stg) stg.scrollIntoView({ behavior: "smooth", block: "start" });
       });
-      fixedBlocks.sort((a, b) => a[0] - b[0]);
+    }
+  }
 
-      const winMin = parseMin(proposal.window_start) ?? 570;
-      const movableStarts = editableSchedule
-        .filter((item) => item === movedItem || !isItemAnchored(item))
-        .map((item) => parseMin(item.start_time))
-        .filter((v) => v !== null);
-      let cursor = movableStarts.length ? Math.min(winMin, Math.min(...movableStarts)) : winMin;
+  function renderInlineSplitRescheduleReview() {
+    const rev = state.activeRescheduleReview;
+    const slot = document.getElementById("today-split-review-slot");
+    if (!rev || !slot) return;
 
-      editableSchedule.forEach((item) => {
-        if (item !== movedItem && isItemAnchored(item)) return;
-        const dur = Math.max(10, Number(item.duration_minutes || 45));
-        let placed = false;
-        let guard = 0;
-        while (!placed && guard < 40) {
-          guard += 1;
-          placed = true;
-          for (const [bs, be] of fixedBlocks) {
-            if (cursor < be && cursor + dur > bs) {
-              cursor = be;
-              placed = false;
-              break;
+    const { proposal, job, oldTasks, newSchedule, deferredTasks, selectedOldIds, selectedNewKeys, selectedDeferIds } = rev;
+    const oldMap = Object.fromEntries(oldTasks.map((t) => [t.id, t]));
+    const newAfterIds = new Set(newSchedule.filter((n) => n._kind === "after" && selectedNewKeys.has(n._key)).map((n) => n.id));
+    const isAllOld = oldTasks.length > 0 && oldTasks.every((t) => selectedOldIds.has(t.id)) && selectedNewKeys.size === 0 && selectedDeferIds.size === 0;
+    const isAllNew = newSchedule.every((n) => selectedNewKeys.has(n._key)) && deferredTasks.every((d) => !d.id || selectedDeferIds.has(d.id));
+
+    const fmtSlot = (t) => (t.start_time && t.end_time ? `${t.start_time}–${t.end_time}` : `${t.duration_minutes || 30}m`);
+    const appliedMems = Array.isArray(proposal.applied_memories) ? proposal.applied_memories : [];
+    const totalPicked = selectedOldIds.size + selectedNewKeys.size;
+
+    slot.innerHTML = `
+      <div class="resched-split-stage ${rev.entering ? "is-entering" : ""}" id="resched-split-stage">
+        <div class="resched-split-topbar">
+          <div class="resched-split-strategy">
+            <div class="resched-split-kicker">
+              <strong>日程重排对比审阅</strong>
+              <span class="badge">${escapeHtml(proposal.window_start || "")}–${escapeHtml(proposal.window_end || "")}</span>
+              ${proposal.model_used ? `<span class="badge badge-draft">${escapeHtml(proposal.model_used)}</span>` : ""}
+            </div>
+            <div class="resched-split-rationale">${escapeHtml(proposal.rationale || "可整栏一键选旧/选新，也可在左右两栏中自由点选单条任务混搭生成新日程。")}</div>
+            ${
+              appliedMems.length
+                ? `<div class="companion-mem-strip" style="margin-top:6px">已自动套用 ${appliedMems.length} 条长期习惯：${appliedMems.map((m) => escapeHtml(m.rule_text)).join(" · ")}</div>`
+                : ""
             }
-          }
-        }
-        item.start_time = fmtMin(cursor);
-        item.end_time = fmtMin(cursor + dur);
-        item.duration_minutes = dur;
-        cursor += dur;
-      });
-    };
-
-    const warningsHtml = (proposal.warnings || []).length
-      ? `<div class="diff-box">${proposal.warnings.map((w) => "• " + escapeHtml(w)).join("\n")}</div>`
-      : "";
-
-    const jobMetaHtml = job
-      ? `<div style="font-size:12px;color:var(--text-muted);margin-bottom:10px">
-          触发时间：<strong>${escapeHtml(formatLocalHHMM(job.created_at))}</strong> · 场景：${escapeHtml(job.situation)}
-          ${job.status === "applied" ? ` <span class="badge badge-done" style="margin-left:6px">已采纳</span>` : ""}
-        </div>`
-      : "";
-
-    const isCreateMode = proposal.mode === "create";
-    openModal(`
-      <div class="card-header">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <h2 class="card-title">${isCreateMode ? "今日日程生成预览" : "智能排程方案预览"}</h2>
-          <span class="badge">${escapeHtml(proposal.window_start)}–${escapeHtml(proposal.window_end)}</span>
+          </div>
+          <div class="resched-split-quick-modes">
+            <button type="button" class="chip-btn ${isAllOld ? "active" : ""}" id="btn-split-pick-all-old">全部用旧日程</button>
+            <button type="button" class="chip-btn ${isAllNew ? "active" : ""}" id="btn-split-pick-all-new">全部用新日程</button>
+          </div>
         </div>
-        ${CLOSE_ICON_BTN}
-      </div>
-      ${jobMetaHtml}
-      <div class="notion-callout blue" style="margin-bottom:14px">
-        <div class="callout-content">
-          <div style="font-size:12px;color:var(--text-muted);margin-bottom:3px">AI 策略 · ${escapeHtml(proposal.model_used)}</div>
-          <div style="font-size:13.5px">${escapeHtml(proposal.rationale)}</div>
-        </div>
-      </div>
-      ${warningsHtml}
-      <div id="resched-modal-lists"></div>
-      <div class="form-row" style="justify-content:flex-end;margin-top:18px">
-        <button class="btn" id="m-cancel">暂不采纳</button>
-        <button class="btn btn-primary" id="m-apply-resched">${job && job.status === "applied" ? "再次应用此方案并同步 Notion" : isCreateMode ? "采纳并写入今日日程" : "采纳此方案并同步 Notion"}</button>
-      </div>
-    `, { wide: true, closeOnBackdrop: false });
 
-    let dragFromIdx = null;
-
-    const renderReschedLists = () => {
-      const host = document.getElementById("resched-modal-lists");
-      if (!host) return;
-
-      const schedRows =
-        editableSchedule
-          .map((t, idx) => {
-            const curSt = t.new_status || t.status || "todo";
-            const oldSt = t.old_status || "";
-            const isNew = t._kind === "new";
-            const kindBadge = isNew
-              ? t.kind === "urgent"
-                ? `<span class="badge badge-P0">紧急插入</span>`
-                : t.kind === "planned"
-                ? `<span class="badge badge-draft">智能新建</span>`
-                : `<span class="badge badge-interrupted">拆分续做</span>`
-              : "";
-            const stBadge =
-              oldSt && oldSt !== curSt
-                ? `<span class="badge badge-${curSt}">${TASK_STATUS_CN[oldSt] || oldSt} → ${TASK_STATUS_CN[curSt] || curSt}</span>`
-                : curSt !== "todo"
-                ? `<span class="badge badge-${curSt}">${TASK_STATUS_CN[curSt] || curSt}</span>`
-                : "";
-            const showProgressInput = !isNew && (curSt === "done" || curSt === "interrupted");
-            return `
-            <div class="comment-item resched-edit-row resched-draggable" draggable="true" data-sched-idx="${idx}">
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:180px">
-                <span class="drag-handle" title="按住上下拖拽排序，自动顺延重算时间">⋮⋮</span>
-                <span class="resched-move-btns">
-                  <button type="button" class="mini-move-btn rs-move-up" data-idx="${idx}" ${idx === 0 ? "disabled" : ""} title="上移并重算时间">↑</button>
-                  <button type="button" class="mini-move-btn rs-move-down" data-idx="${idx}" ${idx === editableSchedule.length - 1 ? "disabled" : ""} title="下移并重算时间">↓</button>
-                </span>
-                ${kindBadge}
-                <span class="badge badge-${t.priority || "P1"}">${t.priority || "P1"}</span>
-                ${stBadge}
-                <strong>${escapeHtml(t.title)}</strong>
-                ${t.is_locked ? `<span class="badge badge-P2">已锁定</span>` : ""}
-                ${t.note ? `<span style="font-size:12px;color:var(--text-muted)">· ${escapeHtml(t.note)}</span>` : ""}
+        <div class="resched-split-grid">
+          <!-- LEFT PANE: Current / Old Schedule -->
+          <div class="resched-split-pane is-old">
+            <div class="resched-pane-head">
+              <div class="resched-pane-title-wrap">
+                <span class="resched-pane-dot is-old"></span>
+                <strong>当前日程（旧版）</strong>
+                <span class="resched-pane-count">已选 ${selectedOldIds.size} / ${oldTasks.length}</span>
               </div>
-              <div class="resched-time-controls">
-                <div class="resched-time-slot" id="rs-start-${idx}"></div>
-                <span style="color:var(--text-faint);font-size:12px">–</span>
-                <div class="resched-time-slot" id="rs-end-${idx}"></div>
-                <button type="button" class="task-icon-btn danger btn-rs-delete" data-del-src="sched" data-del-idx="${idx}" title="从重排方案中删除该日程（需填写原因）" aria-label="删除日程">${TASK_ICONS.del}</button>
-              </div>
-              <div class="resched-progress-wrap">
-                <input type="text" class="resched-progress-input rs-sched-desc" data-idx="${idx}" value="${escapeHtml(t.description || "")}" placeholder="日程描述 / 执行要点（采纳后同步更新至日程）" />
-              </div>
+              <label class="resched-pane-bulk-check">
+                <input type="checkbox" id="chk-split-all-old" ${isAllOld ? "checked" : ""} />
+                <span>使用旧日程</span>
+              </label>
+            </div>
+            <div class="resched-pane-list">
               ${
-                showProgressInput
-                  ? `<div class="resched-progress-wrap">
-                      <input type="text" class="resched-progress-input rs-sched-progress" data-idx="${idx}" value="${escapeHtml(t.progress_note || "")}" placeholder="填写「${TASK_STATUS_CN[curSt]}」进展记录（用于复盘与 OKR 评估，也可采纳后补录）" />
-                    </div>`
+                oldTasks.length
+                  ? oldTasks
+                      .map((t) => {
+                        const checked = selectedOldIds.has(t.id);
+                        const replacedByNew = newAfterIds.has(t.id);
+                        const willDefer = selectedDeferIds.has(t.id);
+                        const prio = String(t.priority || "P1").toUpperCase();
+                        return `
+                          <label class="resched-pick-card ${checked ? "is-selected" : ""} ${replacedByNew ? "is-replaced" : ""}" data-old-task-id="${escapeHtml(t.id)}">
+                            <input type="checkbox" class="resched-pick-chk" data-pick-old="${escapeHtml(t.id)}" ${checked ? "checked" : ""} />
+                            <div class="resched-pick-main">
+                              <div class="resched-pick-top">
+                                <span class="resched-pick-time">${escapeHtml(fmtSlot(t))}</span>
+                                <span class="badge badge-${prio}">${escapeHtml(prio)}</span>
+                                ${t.is_locked ? `<span class="badge badge-draft">已锁定</span>` : ""}
+                                ${
+                                  checked
+                                    ? `<span class="resched-pick-state is-kept">保留旧版</span>`
+                                    : replacedByNew
+                                    ? `<span class="resched-pick-state">将用右侧新版</span>`
+                                    : willDefer
+                                    ? `<span class="resched-pick-state">将顺延</span>`
+                                    : ""
+                                }
+                              </div>
+                              <div class="resched-pick-title">${escapeHtml(splitTaskTagAndTitle(t.title || "").title)}</div>
+                            </div>
+                          </label>`;
+                      })
+                      .join("")
+                  : `<div class="empty-state" style="padding:20px">当前无旧日程（全新生成模式）</div>`
+              }
+            </div>
+          </div>
+
+          <!-- RIGHT PANE: Proposed New Schedule -->
+          <div class="resched-split-pane is-new">
+            <div class="resched-pane-head">
+              <div class="resched-pane-title-wrap">
+                <span class="resched-pane-dot is-new"></span>
+                <strong>建议新日程（重排方案）</strong>
+                <span class="resched-pane-count">已选 ${selectedNewKeys.size} / ${newSchedule.length}</span>
+              </div>
+              <label class="resched-pane-bulk-check">
+                <input type="checkbox" id="chk-split-all-new" ${isAllNew ? "checked" : ""} />
+                <span>使用新日程</span>
+              </label>
+            </div>
+            <div class="resched-pane-list">
+              ${
+                newSchedule.length
+                  ? newSchedule
+                      .map((t) => {
+                        const checked = selectedNewKeys.has(t._key);
+                        const orig = t._kind === "after" ? oldMap[t.id] : null;
+                        const timeChanged = Boolean(orig && (orig.start_time !== t.start_time || orig.end_time !== t.end_time));
+                        const prio = String(t.priority || "P1").toUpperCase();
+                        return `
+                          <label class="resched-pick-card ${checked ? "is-selected is-selected-new" : ""}" data-new-key="${escapeHtml(t._key)}">
+                            <input type="checkbox" class="resched-pick-chk" data-pick-new="${escapeHtml(t._key)}" ${checked ? "checked" : ""} />
+                            <div class="resched-pick-main">
+                              <div class="resched-pick-top">
+                                <span class="resched-pick-time ${timeChanged ? "is-changed" : ""}">${escapeHtml(fmtSlot(t))}</span>
+                                <span class="badge badge-${prio}">${escapeHtml(prio)}</span>
+                                ${t._kind === "new" ? `<span class="badge badge-approved">新增</span>` : timeChanged ? `<span class="badge badge-draft">时段调整</span>` : ""}
+                                ${checked ? `<span class="resched-pick-state is-kept">采纳新版</span>` : ""}
+                              </div>
+                              <div class="resched-pick-title">${escapeHtml(splitTaskTagAndTitle(t.title || "").title)}</div>
+                              ${t.note ? `<div class="resched-pick-note">${escapeHtml(t.note)}</div>` : ""}
+                            </div>
+                          </label>`;
+                      })
+                      .join("")
+                  : `<div class="empty-state" style="padding:20px">暂无新增或保留时段安排</div>`
+              }
+              ${
+                deferredTasks.length
+                  ? `<div class="resched-defer-box">
+                       <div class="resched-defer-head">建议顺延至明日（${selectedDeferIds.size}/${deferredTasks.length}）</div>
+                       ${deferredTasks
+                         .map((d) => {
+                           const dChecked = d.id && selectedDeferIds.has(d.id);
+                           return `
+                             <label class="resched-defer-row">
+                               <input type="checkbox" class="resched-pick-chk" data-pick-defer="${escapeHtml(d.id || "")}" ${dChecked ? "checked" : ""} />
+                               <span>${escapeHtml(d.title || "")}</span>
+                               <small>→ ${escapeHtml(d.defer_to_date || d.new_date || "明日")}</small>
+                             </label>`;
+                         })
+                         .join("")}
+                     </div>`
                   : ""
               }
-            </div>`;
-          })
-          .join("") || `<p class="empty-state">无保留任务</p>`;
-
-      const untimedRows = editableUntimedNew
-        .map(
-          (t, idx) => `
-          <div class="comment-item resched-edit-row">
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:180px">
-              <span class="badge badge-interrupted">拆分续做</span>
-              <span class="badge badge-${t.priority || "P0"}">${t.priority || "P0"}</span>
-              <strong>${escapeHtml(t.title)}</strong>
-              ${t.note ? `<span style="font-size:12px;color:var(--text-muted)">· ${escapeHtml(t.note)}</span>` : ""}
             </div>
-            <div style="display:flex;align-items:center;gap:6px">
-              <span class="badge badge-deferred">${escapeHtml(t.scheduled_date || "待排期")}</span>
-              <button type="button" class="task-icon-btn danger btn-rs-delete" data-del-src="untimed" data-del-idx="${idx}" title="删除该项（需填写原因）" aria-label="删除日程">${TASK_ICONS.del}</button>
-            </div>
-          </div>`
-        )
-        .join("");
+          </div>
+        </div>
 
-      const deferRows = editableDeferred
-        .map(
-          (t, idx) => `
-          <div class="comment-item resched-edit-row">
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1">
-              <span class="badge badge-deferred">顺延至 ${escapeHtml(t.defer_to_date || "次日")}</span>
-              <span class="badge badge-${t.priority}">${t.priority}</span>
-              <strong>${escapeHtml(t.title)}</strong>
-              <span style="color:var(--text-muted)">(${escapeHtml(t.defer_reason || "")})</span>
-            </div>
-            <div style="display:flex;align-items:center;gap:6px">
-              <button type="button" class="btn btn-sm btn-undefer-proposal" data-defer-idx="${idx}" title="取消顺延，重新排回当日日程">↩ 取消顺延</button>
-              <button type="button" class="task-icon-btn danger btn-rs-delete" data-del-src="defer" data-del-idx="${idx}" title="删除该日程（需填写原因）" aria-label="删除日程">${TASK_ICONS.del}</button>
-            </div>
-            <div class="resched-progress-wrap">
-              <input type="text" class="resched-progress-input rs-defer-progress" data-idx="${idx}" value="${escapeHtml(t.progress_note || "")}" placeholder="填写延期前进展（可选，也可采纳后补录）" />
-            </div>
-          </div>`
-        )
-        .join("");
+        <div class="resched-split-footer">
+          <div class="resched-split-summary">
+            已混搭勾选：保留旧日程 <strong>${selectedOldIds.size}</strong> 项 + 采纳新日程 <strong>${selectedNewKeys.size}</strong> 项（共 <strong>${totalPicked}</strong> 项${selectedDeferIds.size ? `，顺延 ${selectedDeferIds.size} 项` : ""}）
+          </div>
+          <div class="form-row" style="gap:8px">
+            <button type="button" class="btn btn-sm" id="btn-split-cancel">取消审阅</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-split-apply" ${totalPicked === 0 && selectedDeferIds.size === 0 ? "disabled" : ""}>✦ 采纳已选日程生成新版本</button>
+          </div>
+        </div>
+      </div>
+    `;
+    rev.entering = false;
 
-      const deletePromptHtml = pendingDeleteTarget
-        ? `
-          <div class="resched-del-panel">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
-              <strong style="font-size:13px;color:var(--danger)">删除日程「${escapeHtml(pendingDeleteTarget.title)}」· 请填写删除原因</strong>
-              <button type="button" class="btn btn-ghost btn-sm" id="rs-del-cancel">取消</button>
-            </div>
-            <div class="quick-chips" style="margin-bottom:8px">
-              ${["已取消 / 不再需要", "已合并至其他日程", "重复排期", "优先级降级放弃"]
-                .map((r) => `<button type="button" class="chip-btn rs-del-reason-chip" data-reason="${escapeHtml(r)}">${escapeHtml(r)}</button>`)
-                .join("")}
-            </div>
-            <div class="form-row">
-              <input type="text" id="rs-del-reason-input" class="input" style="flex:1;min-width:200px" placeholder="必填：输入删除该日程的具体原因（将记录于重排数据集与复盘）" />
-              <button type="button" class="btn btn-danger btn-sm" id="rs-del-confirm">确认删除</button>
-            </div>
-          </div>`
-        : "";
-
-      const deletedRows = editableDeleted
-        .map(
-          (entry, idx) => `
-          <div class="comment-item resched-edit-row" style="opacity:0.85;border-color:var(--pill-red-border)">
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1">
-              <span class="badge badge-P0">待删除</span>
-              <strong style="text-decoration:line-through;color:var(--text-muted)">${escapeHtml(entry.item.title)}</strong>
-              <span style="font-size:12px;color:var(--danger)">原因：${escapeHtml(entry.delete_reason)}</span>
-            </div>
-            <button type="button" class="btn btn-sm btn-rs-undo-del" data-undo-idx="${idx}">↩ 撤销删除</button>
-          </div>`
-        )
-        .join("");
-
-      host.innerHTML = `
-        ${deletePromptHtml}
-        <div class="field-label" style="margin-top:12px">调整后日程（支持按住 ⋮⋮ 上下拖拽或点击 ↑↓ 排序并自动重算时间，也可微调起止时刻或删除）</div>
-        <div id="rs-sortable-list">${schedRows}</div>
-        ${untimedRows ? `<div class="field-label" style="margin-top:12px">次日拆分续做 (${editableUntimedNew.length})</div>${untimedRows}` : ""}
-        ${deferRows ? `<div class="field-label" style="margin-top:14px">建议顺延任务 (${editableDeferred.length} · 支持「取消顺延」或删除)</div>${deferRows}` : ""}
-        ${deletedRows ? `<div class="field-label" style="margin-top:14px;color:var(--danger)">已标记删除的日程 (${editableDeleted.length} · 采纳后生效)</div>${deletedRows}` : ""}
-      `;
-
-      // Mount time pickers
-      editableSchedule.forEach((t, idx) => {
-        const startSlot = document.getElementById(`rs-start-${idx}`);
-        const endSlot = document.getElementById(`rs-end-${idx}`);
-        if (!startSlot || !endSlot) return;
-        const dur = Math.max(5, Number(t.duration_minutes || 45));
-        const initS = t.start_time || "09:30";
-        const initE = t.end_time || window.NotionPickers.addMinutesHM(initS, dur);
-        t.start_time = initS;
-        t.end_time = initE;
-        let ep = null;
-        const sp = window.NotionPickers.mountTimePicker(startSlot, {
-          id: `rs-start-val-${idx}`,
-          value: initS,
-          compact: true,
-          onChange: (newStart) => {
-            const curDur = Math.max(5, Number(t.duration_minutes || dur));
-            const nextEnd = window.NotionPickers.addMinutesHM(newStart, curDur);
-            t.start_time = newStart;
-            t.end_time = nextEnd;
-            t._userEdited = true;
-            if (ep) ep.setValue(nextEnd, true);
-          },
-        });
-        ep = window.NotionPickers.mountTimePicker(endSlot, {
-          id: `rs-end-val-${idx}`,
-          value: initE,
-          compact: true,
-          onChange: (newEnd) => {
-            t.end_time = newEnd;
-            t._userEdited = true;
-            const diff = window.NotionPickers.diffMinutesHM(sp.getValue(), newEnd);
-            if (diff > 0) t.duration_minutes = diff;
-          },
-        });
+    const selectAllOld = () => {
+      rev.selectedOldIds = new Set(oldTasks.map((t) => t.id));
+      rev.selectedNewKeys = new Set();
+      rev.selectedDeferIds = new Set();
+      renderInlineSplitRescheduleReview();
+    };
+    const selectAllNew = () => {
+      rev.selectedOldIds = new Set();
+      rev.selectedNewKeys = new Set(newSchedule.map((n) => n._key));
+      rev.selectedDeferIds = new Set(deferredTasks.map((d) => d.id).filter(Boolean));
+      oldTasks.forEach((t) => {
+        const isDone = t.status === "done" || t.status === "deferred_done";
+        const inRight = newSchedule.some((n) => n._kind === "after" && n.id === t.id) || rev.selectedDeferIds.has(t.id);
+        if (isDone && !inRight) rev.selectedOldIds.add(t.id);
       });
-
-      const moveItem = (from, to) => {
-        if (from === to || from < 0 || to < 0 || from >= editableSchedule.length || to >= editableSchedule.length) return;
-        const [moved] = editableSchedule.splice(from, 1);
-        editableSchedule.splice(to, 0, moved);
-        reflowScheduleTimes(moved);
-        renderReschedLists();
-      };
-
-      // Drag & Drop handlers
-      host.querySelectorAll(".resched-draggable").forEach((el) => {
-        const idx = Number(el.dataset.schedIdx);
-        el.addEventListener("dragstart", (e) => {
-          dragFromIdx = idx;
-          el.classList.add("is-dragging");
-          if (e.dataTransfer) {
-            e.dataTransfer.effectAllowed = "move";
-            e.dataTransfer.setData("text/plain", String(idx));
-          }
-        });
-        el.addEventListener("dragend", () => {
-          el.classList.remove("is-dragging");
-          host.querySelectorAll(".resched-draggable.is-drag-over").forEach((n) => n.classList.remove("is-drag-over"));
-          dragFromIdx = null;
-        });
-        el.addEventListener("dragover", (e) => {
-          e.preventDefault();
-          if (dragFromIdx !== null && dragFromIdx !== idx) {
-            el.classList.add("is-drag-over");
-          }
-        });
-        el.addEventListener("dragleave", () => {
-          el.classList.remove("is-drag-over");
-        });
-        el.addEventListener("drop", (e) => {
-          e.preventDefault();
-          el.classList.remove("is-drag-over");
-          if (dragFromIdx !== null && dragFromIdx !== idx) {
-            moveItem(dragFromIdx, idx);
-          }
-        });
-      });
-
-      // Touch-friendly up/down reorder buttons
-      host.querySelectorAll(".rs-move-up").forEach((b) => {
-        b.onclick = (e) => {
-          e.stopPropagation();
-          const idx = Number(b.dataset.idx);
-          moveItem(idx, idx - 1);
-        };
-      });
-      host.querySelectorAll(".rs-move-down").forEach((b) => {
-        b.onclick = (e) => {
-          e.stopPropagation();
-          const idx = Number(b.dataset.idx);
-          moveItem(idx, idx + 1);
-        };
-      });
-
-      // Cancel Deferral button inside proposal — preserve ALL existing tasks' manual times!
-      host.querySelectorAll(".btn-undefer-proposal").forEach((b) => {
-        b.onclick = () => {
-          const idx = Number(b.dataset.deferIdx);
-          const [restored] = editableDeferred.splice(idx, 1);
-          if (!restored) return;
-          restored._kind = "after";
-          restored.status = "todo";
-          restored.new_status = "todo";
-          restored.defer_reason = "";
-          restored.action = "";
-          restored.scheduled_date = proposal.target_date || state.selectedDate || restored.scheduled_date;
-          restored.duration_minutes = Math.max(15, Number(restored.duration_minutes || 45));
-          restored.note = "已取消顺延";
-          editableSchedule.push(restored);
-          placeTaskWithoutDisturbingExisting(restored);
-          renderReschedLists();
-          toast(`已取消「${restored.title}」的顺延，排入 ${restored.start_time}–${restored.end_time}（已保留其余日程时间）`, "success");
-        };
-      });
-
-      host.querySelectorAll(".rs-sched-desc").forEach((inp) => {
-        inp.oninput = () => {
-          const idx = Number(inp.dataset.idx);
-          if (editableSchedule[idx]) editableSchedule[idx].description = inp.value;
-        };
-      });
-
-      host.querySelectorAll(".rs-sched-progress").forEach((inp) => {
-        inp.oninput = () => {
-          const idx = Number(inp.dataset.idx);
-          if (editableSchedule[idx]) editableSchedule[idx].progress_note = inp.value;
-        };
-      });
-      host.querySelectorAll(".rs-defer-progress").forEach((inp) => {
-        inp.oninput = () => {
-          const idx = Number(inp.dataset.idx);
-          if (editableDeferred[idx]) editableDeferred[idx].progress_note = inp.value;
-        };
-      });
-
-      // Delete task from reschedule proposal (requires delete_reason)
-      host.querySelectorAll(".btn-rs-delete").forEach((btn) => {
-        btn.onclick = (e) => {
-          e.stopPropagation();
-          const src = btn.dataset.delSrc;
-          const idx = Number(btn.dataset.delIdx);
-          const arr = src === "sched" ? editableSchedule : src === "untimed" ? editableUntimedNew : editableDeferred;
-          const target = arr[idx];
-          if (!target) return;
-          pendingDeleteTarget = { src, idx, title: target.title || "未命名日程" };
-          renderReschedLists();
-          const inp = document.getElementById("rs-del-reason-input");
-          if (inp) setTimeout(() => inp.focus(), 20);
-        };
-      });
-
-      if (pendingDeleteTarget) {
-        const delInput = document.getElementById("rs-del-reason-input");
-        host.querySelectorAll(".rs-del-reason-chip").forEach((chip) => {
-          chip.onclick = () => {
-            if (delInput) {
-              delInput.value = chip.dataset.reason || "";
-              delInput.focus();
-            }
-          };
-        });
-        const cancelDelBtn = document.getElementById("rs-del-cancel");
-        if (cancelDelBtn) {
-          cancelDelBtn.onclick = () => {
-            pendingDeleteTarget = null;
-            renderReschedLists();
-          };
-        }
-        const confirmDelBtn = document.getElementById("rs-del-confirm");
-        if (confirmDelBtn) {
-          confirmDelBtn.onclick = () => {
-            const reason = (delInput?.value || "").trim();
-            if (!reason) {
-              toast("请填写删除该日程的原因", "error");
-              if (delInput) delInput.focus();
-              return;
-            }
-            const { src, idx } = pendingDeleteTarget;
-            const arr = src === "sched" ? editableSchedule : src === "untimed" ? editableUntimedNew : editableDeferred;
-            const [removed] = arr.splice(idx, 1);
-            pendingDeleteTarget = null;
-            if (removed) {
-              editableDeleted.push({ item: removed, source: src, delete_reason: reason });
-              toast(`已标记删除「${removed.title}」（原因：${reason}）`, "success");
-            }
-            renderReschedLists();
-          };
-        }
-      }
-
-      host.querySelectorAll(".btn-rs-undo-del").forEach((btn) => {
-        btn.onclick = () => {
-          const idx = Number(btn.dataset.undoIdx);
-          const [entry] = editableDeleted.splice(idx, 1);
-          if (!entry) return;
-          if (entry.source === "sched") {
-            editableSchedule.push(entry.item);
-            placeTaskWithoutDisturbingExisting(entry.item);
-          } else if (entry.source === "untimed") {
-            editableUntimedNew.push(entry.item);
-          } else {
-            editableDeferred.push(entry.item);
-          }
-          renderReschedLists();
-        };
-      });
+      renderInlineSplitRescheduleReview();
     };
 
-    renderReschedLists();
+    document.getElementById("btn-split-pick-all-old").onclick = selectAllOld;
+    document.getElementById("btn-split-pick-all-new").onclick = selectAllNew;
+    document.getElementById("chk-split-all-old").onchange = (e) => {
+      if (e.target.checked) selectAllOld();
+      else {
+        rev.selectedOldIds.clear();
+        renderInlineSplitRescheduleReview();
+      }
+    };
+    document.getElementById("chk-split-all-new").onchange = (e) => {
+      if (e.target.checked) selectAllNew();
+      else {
+        rev.selectedNewKeys.clear();
+        rev.selectedDeferIds.clear();
+        renderInlineSplitRescheduleReview();
+      }
+    };
 
-    document.getElementById("m-close").onclick = closeModal;
-    document.getElementById("m-cancel").onclick = closeModal;
-    document.getElementById("m-apply-resched").onclick = async () => {
-      if (pendingDeleteTarget) {
-        toast("请先完成或取消当前日程的删除原因填写", "error");
-        return;
-      }
-      for (const t of editableSchedule) {
-        if (t.start_time && t.end_time && window.NotionPickers.diffMinutesHM(t.start_time, t.end_time) <= 0) {
-          return toast(`任务「${t.title}」的结束时间必须晚于开始时间`, "error");
+    // Mutually-exclusive per-task cherry-pick bindings
+    slot.querySelectorAll("[data-pick-old]").forEach((chk) => {
+      chk.onchange = () => {
+        const tid = chk.dataset.pickOld;
+        if (chk.checked) {
+          rev.selectedOldIds.add(tid);
+          rev.selectedNewKeys.delete(`after:${tid}`);
+          rev.selectedDeferIds.delete(tid);
+        } else {
+          rev.selectedOldIds.delete(tid);
         }
-      }
-      const stripMeta = (item) => {
-        const copy = { ...item };
-        delete copy._kind;
-        delete copy._userEdited;
-        return copy;
+        renderInlineSplitRescheduleReview();
       };
-      const finalAfter = editableSchedule.filter((t) => t._kind === "after").map(stripMeta);
-      const finalNew = [
-        ...editableSchedule.filter((t) => t._kind === "new").map(stripMeta),
-        ...editableUntimedNew.map(stripMeta),
-      ];
-      const finalDeleted = editableDeleted.map((entry) => ({
-        id: entry.item.id || "",
-        title: entry.item.title || "",
-        scheduled_date: entry.item.scheduled_date || proposal.target_date || state.selectedDate || "",
-        delete_reason: entry.delete_reason,
-      }));
-      const applyBtn = document.getElementById("m-apply-resched");
-      applyBtn.disabled = true;
-      applyBtn.textContent = "应用中并同步 Notion…";
+    });
+    slot.querySelectorAll("[data-pick-new]").forEach((chk) => {
+      chk.onchange = () => {
+        const key = chk.dataset.pickNew;
+        const item = newSchedule.find((n) => n._key === key);
+        if (chk.checked) {
+          rev.selectedNewKeys.add(key);
+          if (item && item._kind === "after" && item.id) {
+            rev.selectedOldIds.delete(item.id);
+            rev.selectedDeferIds.delete(item.id);
+          }
+        } else {
+          rev.selectedNewKeys.delete(key);
+        }
+        renderInlineSplitRescheduleReview();
+      };
+    });
+    slot.querySelectorAll("[data-pick-defer]").forEach((chk) => {
+      chk.onchange = () => {
+        const did = chk.dataset.pickDefer;
+        if (!did) return;
+        if (chk.checked) {
+          rev.selectedDeferIds.add(did);
+          rev.selectedOldIds.delete(did);
+          rev.selectedNewKeys.delete(`after:${did}`);
+        } else {
+          rev.selectedDeferIds.delete(did);
+        }
+        renderInlineSplitRescheduleReview();
+      };
+    });
+
+    document.getElementById("btn-split-cancel").onclick = () => {
+      state.activeRescheduleReview = null;
+      renderTodayView();
+    };
+
+    document.getElementById("btn-split-apply").onclick = async () => {
+      const btn = document.getElementById("btn-split-apply");
+      btn.disabled = true;
+      btn.textContent = "正在生成新版本…";
+      const mergedAfter = [];
+      oldTasks.forEach((t) => {
+        if (rev.selectedOldIds.has(t.id)) {
+          mergedAfter.push({
+            id: t.id,
+            title: t.title,
+            description: t.description || "",
+            scheduled_date: t.scheduled_date || proposal.target_date || state.selectedDate,
+            start_time: t.start_time || "",
+            end_time: t.end_time || "",
+            duration_minutes: Number(t.duration_minutes || 30),
+            status: t.status || "todo",
+          });
+        }
+      });
+      const mergedNew = [];
+      newSchedule.forEach((n) => {
+        if (!rev.selectedNewKeys.has(n._key)) return;
+        if (n._kind === "after") {
+          mergedAfter.push({
+            id: n.id,
+            title: n.title,
+            description: n.description || "",
+            scheduled_date: n.scheduled_date || proposal.target_date || state.selectedDate,
+            start_time: n.start_time || "",
+            end_time: n.end_time || "",
+            duration_minutes: Number(n.duration_minutes || 30),
+            status: n.new_status || n.status || "todo",
+          });
+        } else {
+          mergedNew.push(n);
+        }
+      });
+      const mergedDefer = deferredTasks.filter((d) => d.id && rev.selectedDeferIds.has(d.id));
+
       try {
         const res = await request("/api/reschedule/apply", {
           method: "POST",
           body: JSON.stringify({
-            after_tasks: finalAfter,
-            deferred_tasks: editableDeferred,
-            new_tasks: finalNew,
-            deleted_tasks: finalDeleted,
+            after_tasks: mergedAfter,
+            new_tasks: mergedNew,
+            deferred_tasks: mergedDefer,
+            deleted_tasks: [],
             job_id: job ? job.id : null,
-            target_date: proposal.target_date || state.selectedDate || "",
-            situation: (job && job.situation) || proposal.situation || "",
+            target_date: proposal.target_date || state.selectedDate,
+            situation: (job && job.situation) || proposal.situation || "分栏对比混搭采纳",
             window_start: proposal.window_start || "",
             window_end: proposal.window_end || "",
-            model_used: proposal.model_used || (job && job.model_used) || "",
+            model_used: proposal.model_used || "",
           }),
         });
-        closeModal();
-        const delNote = res.deleted_count ? `、删除 ${res.deleted_count} 项` : "";
-        if (res.notion_warnings && res.notion_warnings.length) {
-          toast(`已应用新日程（更新 ${res.updated_count} 项${delNote}），但部分同步 Notion 失败：${res.notion_warnings.join("；")}`, "error");
-        } else {
-          const syncNote = res.notion_synced_count ? `，已同步 ${res.notion_synced_count} 项至 Notion` : "";
-          toast(`已采纳该重排方案（变更/新增 ${res.updated_count} 项${delNote}${syncNote}）`, "success");
-        }
-        renderTodayView();
+        state.activeRescheduleReview = null;
+        toast(`✦ 已采纳混搭日程并生成新版本（共更新 ${(res.affected_ids || []).length + mergedNew.length} 项）`, "success");
+        await renderTodayView();
       } catch (err) {
-        toast(err.message, "error");
-      } finally {
-        applyBtn.disabled = false;
-        applyBtn.textContent = job && job.status === "applied" ? "再次应用此方案并同步 Notion" : "采纳此方案并同步 Notion";
+        toast((err && err.message) || "采纳日程失败", "error");
+        btn.disabled = false;
+        btn.textContent = "✦ 采纳已选日程生成新版本";
       }
     };
   }
