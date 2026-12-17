@@ -859,8 +859,8 @@ window.ClothoStarfield = (() => {
 
   function drawBackgroundStars(now, t, dark) {
     const palette = dark ? STAR_GOLD_DARK : STAR_GOLD_LIGHT;
-    ctx.fillStyle = dark ? "#191919" : "#ffffff";
-    ctx.fillRect(0, 0, width, height);
+    // Keep particle canvas transparent so html/body theme background crossfades smoothly in sync
+    ctx.clearRect(0, 0, width, height);
 
     // Ambient micro stars
     ctx.save();
@@ -1001,9 +1001,8 @@ window.ClothoStarfield = (() => {
   }
 
   function drawBackgroundSnow(t, dark) {
-    // Crisp winter canvas matching Notion dark/light theme
-    ctx.fillStyle = dark ? "#161920" : "#f7faff";
-    ctx.fillRect(0, 0, width, height);
+    // Keep snow canvas transparent so html/body theme background crossfades smoothly in sync
+    ctx.clearRect(0, 0, width, height);
 
     const palette = dark ? SNOW_DARK : SNOW_LIGHT;
     for (let i = 0; i < bgSnowflakes.length; i++) {

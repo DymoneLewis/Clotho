@@ -477,14 +477,30 @@
     localStorage.setItem("clotho_theme_mode", normalized);
     const resolved = normalized === "system" ? (_sysDarkMq && _sysDarkMq.matches ? "dark" : "light") : normalized;
     const html = document.documentElement;
-    // Suppress multi-node color transition smearing during theme swaps (better-motion)
-    html.classList.add("theme-switching");
+    const prevResolved = html.getAttribute("data-theme");
+    const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const shouldAnimate = Boolean(animate && !reducedMotion && prevResolved && prevResolved !== resolved);
+
+    if (shouldAnimate) {
+      html.classList.remove("theme-switching");
+      html.classList.add("theme-transitioning");
+      window.clearTimeout(applyThemeMode._t);
+      applyThemeMode._t = window.setTimeout(() => html.classList.remove("theme-transitioning"), 420);
+    } else {
+      html.classList.remove("theme-transitioning");
+      html.classList.add("theme-switching");
+    }
+
     html.setAttribute("data-theme", resolved);
     html.style.colorScheme = resolved;
     html.style.backgroundColor =
       resolved === "dark" ? (state.bgEffect === "snow" ? "#151a24" : "#191919") : state.bgEffect === "snow" ? "#f6faff" : "#ffffff";
-    void html.offsetHeight;
-    requestAnimationFrame(() => html.classList.remove("theme-switching"));
+
+    if (!shouldAnimate) {
+      void html.offsetHeight;
+      requestAnimationFrame(() => html.classList.remove("theme-switching"));
+    }
+
     localStorage.setItem("clotho_theme", resolved);
     postNativeThemeMessage({
       action: "theme",

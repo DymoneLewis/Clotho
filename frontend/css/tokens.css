@@ -336,12 +336,34 @@ body.sidebar-collapsed {
   --sidebar-width: 0px;
 }
 
-/* Instant Zero-Smear Theme Switch Transition Suppression */
+/* Instant suppression ONLY for non-animated boot hydration */
 html.theme-switching,
 html.theme-switching *,
 html.theme-switching *::before,
 html.theme-switching *::after {
   transition: none !important;
+}
+
+/* Smooth Dark <-> Light Theme Crossfade Animation */
+html.theme-transitioning,
+html.theme-transitioning *,
+html.theme-transitioning *::before,
+html.theme-transitioning *::after {
+  transition:
+    background-color 0.38s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.38s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.38s cubic-bezier(0.22, 1, 0.36, 1),
+    fill 0.38s ease,
+    stroke 0.38s ease,
+    box-shadow 0.38s cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  html.theme-transitioning,
+  html.theme-transitioning *,
+  html.theme-transitioning *::before,
+  html.theme-transitioning *::after {
+    transition: none !important;
+  }
 }
 
 html {
