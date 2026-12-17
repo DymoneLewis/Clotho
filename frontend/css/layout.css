@@ -309,12 +309,12 @@ body.sidebar-collapsed .liquid-quick-btn {
 .workspace-wordmark {
   display: flex;
   align-items: center;
-  margin-bottom: 4px;
+  margin-bottom: 6px;
 }
 .workspace-wordmark-img {
-  height: 32px;
+  height: 40px;
   width: auto;
-  max-width: 132px;
+  max-width: 156px;
   object-fit: contain;
   user-select: none;
   pointer-events: none;

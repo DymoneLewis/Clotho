@@ -4165,109 +4165,14 @@ body.sidebar-collapsed .agent-workspace.is-chat-first.is-today-momentum .agent-s
   gap: 10px;
 }
 .momentum-clock {
-  position: relative;
-  display: inline-block;
-  font-family: "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
-  font-size: clamp(64px, 9.5vw, 114px);
-  font-weight: 700;
-  line-height: 1.02;
-  letter-spacing: -0.03em;
+  font-size: clamp(62px, 9.2vw, 108px);
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.045em;
   font-variant-numeric: tabular-nums;
-  color: transparent;
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.86) 0%,
-    rgba(182, 198, 220, 0.34) 44%,
-    rgba(128, 148, 178, 0.24) 55%,
-    rgba(255, 255, 255, 0.72) 100%
-  );
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-stroke: 1.3px rgba(30, 42, 62, 0.44);
-  filter:
-    drop-shadow(0 12px 24px rgba(15, 23, 42, 0.16))
-    drop-shadow(0 1px 0 rgba(255, 255, 255, 0.9));
+  color: var(--text-strong);
   user-select: none;
   transition: font-size 0.3s cubic-bezier(0.22, 1, 0.36, 1);
-}
-.momentum-clock::before {
-  content: attr(data-ch);
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  color: transparent;
-  -webkit-text-stroke: 0;
-  background: linear-gradient(
-    144deg,
-    rgba(255, 255, 255, 0.96) 0%,
-    rgba(255, 255, 255, 0.5) 20%,
-    rgba(255, 255, 255, 0) 42%,
-    rgba(255, 255, 255, 0) 74%,
-    rgba(255, 255, 255, 0.58) 100%
-  );
-  -webkit-background-clip: text;
-  background-clip: text;
-}
-.momentum-clock::after {
-  content: attr(data-ch);
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  color: transparent;
-  -webkit-text-stroke: 0;
-  transform: translate(-0.5px, -0.7px);
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.7) 0%,
-    rgba(255, 255, 255, 0) 18%,
-    rgba(255, 255, 255, 0) 86%,
-    rgba(255, 255, 255, 0.4) 100%
-  );
-  -webkit-background-clip: text;
-  background-clip: text;
-  opacity: 0.85;
-}
-html[data-theme="dark"] .momentum-clock {
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.5) 0%,
-    rgba(220, 234, 255, 0.16) 44%,
-    rgba(255, 255, 255, 0.08) 54%,
-    rgba(228, 240, 255, 0.34) 100%
-  );
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-stroke: 1.35px rgba(255, 255, 255, 0.76);
-  filter:
-    drop-shadow(0 14px 32px rgba(0, 0, 0, 0.44))
-    drop-shadow(0 0 18px rgba(255, 255, 255, 0.16));
-}
-html[data-theme="dark"] .momentum-clock::after {
-  opacity: 0.9;
-}
-html[data-bg-effect="snow"][data-theme="dark"] .momentum-clock {
-  background: linear-gradient(
-    180deg,
-    rgba(240, 250, 255, 0.56) 0%,
-    rgba(176, 222, 255, 0.19) 45%,
-    rgba(186, 230, 253, 0.1) 55%,
-    rgba(224, 244, 255, 0.4) 100%
-  );
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-stroke: 1.35px rgba(224, 244, 255, 0.82);
-}
-html[data-bg-effect="snow"][data-theme="light"] .momentum-clock {
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.92) 0%,
-    rgba(160, 200, 238, 0.36) 46%,
-    rgba(96, 146, 198, 0.24) 56%,
-    rgba(240, 249, 255, 0.78) 100%
-  );
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-stroke: 1.3px rgba(34, 72, 118, 0.46);
 }
 .momentum-greeting {
   font-size: clamp(22px, 2.8vw, 32px);
