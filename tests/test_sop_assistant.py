@@ -5032,6 +5032,90 @@ def test_v104_discard_feedback_promotion_card_suggestion(client: TestClient):
     assert all("健身" not in s["rule_text"] for s in sugs_after)
 
 
+def test_agent_reviews_generates_and_adopts_review(client: TestClient, monkeypatch):
+    """Dialogue-mode Reviews must generate & adopt a real Review (never a Plan Draft) and write back KR progress."""
+    from types import SimpleNamespace
+    from backend.services.agent_chat_service import agent_chat_service
+
+    # Seed an active goal + KR so review adoption can write back progress
+    g_res = client.post(
+        "/api/goals",
+        json={
+            "title": "色彩与体能周冲刺",
+            "level": "week",
+            "period_key": "2026-W51",
+            "tag": "画画",
+            "key_results": [
+                {"title": "完成 5 张色彩速写", "metric_name": "速写数", "criteria": "完成5张", "target_value": 5, "unit": "张", "weight": 100}
+            ],
+        },
+    )
+    assert g_res.status_code == 200, g_res.text
+    kr_id = g_res.json()["goal"]["key_results"][0]["id"]
+
+    # Create a reviews agent session
+    s_res = client.post("/api/agent/sessions", json={"module": "reviews", "level": "week", "period_key": "2026-W51"})
+    assert s_res.status_code == 200, s_res.text
+    sid = s_res.json()["session"]["id"]
+
+    drafts_before = len(client.get("/api/drafts").json()["drafts"])
+    reviews_before = len(client.get("/api/reviews").json()["reviews"])
+
+    async def fake_review_llm(messages, **kwargs):
+        payload = {
+            "intent": "ready_with_draft",
+            "reply": "这周整体节奏很稳，我帮你把复盘总结整理好了，你看看有没有要补充的？",
+            "workload_check": {"status": "ok", "estimated_weekly_hours": 10, "summary": "节奏稳健", "suggestion": "保持即可"},
+            "questions": [],
+            "draft": {
+                "level": "week",
+                "period_key": "2026-W51",
+                "title": "2026-W51 周度复盘总结",
+                "summary": "本周核心速写推进明显，晚间略有顺延。",
+                "brief_30s": {
+                    "best_win": "上午连续 3 天完成色彩速写",
+                    "main_blocker": "周四晚临时加班导致运动顺延",
+                    "next_tiny_action": "下周把运动提前到 18:30",
+                },
+                "markdown": "## 一、执行概览\n本周核心速写稳步推进。\n\n## 二、下周期建议\n提前运动时间避开晚间加班。",
+                "kr_updates": [
+                    {"kr_id": kr_id, "title": "完成 5 张色彩速写", "new_progress": 60, "evidence": "本周已完成 3 张速写"}
+                ],
+                "goal_updates": [],
+            },
+        }
+        return SimpleNamespace(content=json.dumps(payload, ensure_ascii=False), model_used="mock-review-model", provider_name="mock")
+
+    monkeypatch.setattr(agent_chat_service.llm, "chat", fake_review_llm)
+
+    msg_res = client.post(f"/api/agent/sessions/{sid}/message", json={"content": "帮我复盘一下这周的真实节奏"})
+    assert msg_res.status_code == 200, msg_res.text
+    sess = msg_res.json()["session"]
+    assert sess["draft"]["kind"] == "review"
+    assert sess["draft"]["title"] == "2026-W51 周度复盘总结"
+    assert "mode_variants" not in sess["draft"]
+
+    # Adopt the review draft -> MUST create a review in /api/reviews and NOT a plan draft in /api/drafts!
+    adopt_res = client.post(f"/api/agent/sessions/{sid}/adopt", json={"selected_mode": "normal"})
+    assert adopt_res.status_code == 200, adopt_res.text
+    adopt_body = adopt_res.json()
+    assert adopt_body["adopted_entity_type"] == "review"
+    assert adopt_body["okr_writebacks_count"] == 1
+
+    drafts_after = client.get("/api/drafts").json()["drafts"]
+    reviews_after = client.get("/api/reviews").json()["reviews"]
+    assert len(drafts_after) == drafts_before
+    assert len(reviews_after) == reviews_before + 1
+    assert reviews_after[0]["title"] == "2026-W51 周度复盘总结"
+
+    # Verify KR progress was actually written back to 60%
+    g_after = client.get("/api/goals?status=active").json()["goals"]
+    matched_g = next(g for g in g_after if g["title"] == "色彩与体能周冲刺")
+    assert matched_g["progress"] == 60
+    assert matched_g["key_results"][0]["progress"] == 60
+
+
+
 
 
 

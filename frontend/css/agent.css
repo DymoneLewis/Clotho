@@ -3608,11 +3608,50 @@ body.has-today-momentum.has-today-float-open .momentum-bottom-stack {
   -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--glass-border);
   box-shadow: var(--glass-shadow);
+  transition: opacity 0.28s ease, transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.agent-workspace.is-chat-first.is-today-momentum .agent-stage-topbar.is-welcome-hidden {
+  display: none;
+}
+.agent-workspace.is-chat-first.is-today-momentum .agent-stage-topbar.is-topbar-entering {
+  animation: clothoMomentumTopbarIn 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes clothoMomentumTopbarIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+.agent-workspace.is-chat-first.is-today-momentum.is-momentum-welcome .agent-chat-stage {
+  justify-content: center;
+}
+.agent-workspace.is-chat-first.is-today-momentum.is-momentum-welcome .agent-chat-scroll.is-momentum-scroll {
+  flex: 0 1 auto;
+  overflow: visible;
+  padding: 12px 16px 0;
+}
+.agent-workspace.is-chat-first.is-today-momentum.is-momentum-welcome .agent-composer-dock {
+  width: 100%;
+  max-width: 752px;
+  margin: 14px auto 0;
+  padding: 0 16px 28px;
 }
 .agent-workspace.is-chat-first.is-today-momentum .agent-composer-dock {
   border-top: none;
   background: transparent;
   padding: 10px 0 18px;
+}
+.momentum-hero {
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+}
+.momentum-hero.is-momentum-exiting {
+  opacity: 0;
+  transform: translate3d(0, -32px, 0);
+  pointer-events: none;
 }
 
 /* Momentum History Rail: Floating Drop-In Drawer anchored under the Topbar History Button */
@@ -3655,9 +3694,13 @@ body.sidebar-collapsed .agent-workspace.is-chat-first.is-today-momentum .agent-s
   opacity: 1;
   pointer-events: auto;
 }
+.agent-workspace.is-chat-first.is-today-momentum.is-rail-instant .agent-sessions-rail {
+  transition: none !important;
+}
 .agent-workspace.is-chat-first.is-today-momentum .agent-rail-backdrop {
   z-index: 92;
   background: transparent;
+  pointer-events: none !important;
 }
 
 /* Momentum Center Stack: Clock -> Greeting -> Question -> Quick Prompts -> Input */
@@ -3921,26 +3964,80 @@ body.has-today-float-open .agent-edge-toc {
 }
 
 /* Compact Task & Timeline Refinements inside the Floating Schedule Panel */
+.task-icon-row {
+  display: contents;
+}
 .today-float-panel .tl-time-col {
-  width: 56px;
-  flex-basis: 56px;
+  width: 76px;
+  flex-basis: 76px;
+}
+.today-float-panel .tl-gap-time {
+  white-space: nowrap;
+  font-size: 11px;
+  letter-spacing: -0.02em;
 }
 .today-float-panel .task-item {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
   padding: 10px 12px;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 7px;
+  overflow: hidden;
+  box-sizing: border-box;
 }
 .today-float-panel .task-body {
-  min-width: 170px;
-  flex: 1 1 200px;
+  min-width: 0;
+  width: 100%;
+  flex: 1 1 auto;
 }
 .today-float-panel .task-actions {
-  margin-left: auto;
+  margin-left: 0;
+  width: 100%;
+  display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+}
+.today-float-panel .task-icon-row {
+  display: flex;
+  flex: 0 0 100%;
+  width: 100%;
+  align-items: center;
   justify-content: flex-end;
+  gap: 4px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--border-secondary, var(--border));
 }
 .today-float-panel .tl-item .task-time-btn {
   display: none;
+}
+
+/* Conversational Period Review Draft Card */
+.agent-review-draft-md {
+  margin: 10px 0 6px;
+  font-size: 13.5px;
+  line-height: 1.72;
+}
+.agent-review-wb-preview {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+.agent-review-wb-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text);
+}
+.agent-review-wb-ev {
+  color: var(--text-muted);
 }
 
 /* Momentum Scope Switcher (Drafts / Goals / Reviews) & Multi-Module Float Panel Refinements */
@@ -4082,6 +4179,10 @@ body.has-today-momentum.has-today-float-open .momentum-scope-bar {
     bottom: calc(76px + env(safe-area-inset-bottom, 0px));
     width: min(304px, calc(100vw - 20px));
     max-height: none;
+  }
+  .agent-workspace.is-chat-first.is-today-momentum.is-rail-open .agent-rail-backdrop {
+    pointer-events: auto !important;
+    background: rgba(0, 0, 0, 0.22);
   }
   body.has-today-momentum .agent-edge-toc {
     left: 10px;

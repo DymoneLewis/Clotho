@@ -4389,12 +4389,14 @@
         <div class="task-actions">
           ${goalTagPill}
           <select class="task-status-select status-${t.status}" title="切换日程状态（完成 / 延期完成 / 被打断 / 延期时需记录进展）" aria-label="日程状态">${statusOpts}</select>
-          ${progressActionBtn}
-          ${t.status === "deferred" ? `<button type="button" class="task-icon-btn btn-undefer-task" title="取消顺延，恢复为待办日程" aria-label="取消顺延">${TASK_ICONS.undefer}</button>` : ""}
-          <button type="button" class="task-icon-btn btn-edit-task" title="编辑日程" aria-label="编辑日程">${TASK_ICONS.edit}</button>
-          <button type="button" class="task-icon-btn ${t.is_locked ? "is-active" : ""} btn-lock-task" title="${t.is_locked ? "解锁时段" : "锁定时段（重排不移动）"}" aria-label="${t.is_locked ? "解锁时段" : "锁定时段"}">${t.is_locked ? TASK_ICONS.lockClosed : TASK_ICONS.lockOpen}</button>
-          <button type="button" class="task-icon-btn btn-defer-task" title="顺延并记录进展" aria-label="顺延">${TASK_ICONS.defer}</button>
-          <button type="button" class="task-icon-btn danger btn-del-task" title="废弃日程" aria-label="废弃日程">${TASK_ICONS.del}</button>
+          <div class="task-icon-row">
+            ${progressActionBtn}
+            ${t.status === "deferred" ? `<button type="button" class="task-icon-btn btn-undefer-task" title="取消顺延，恢复为待办日程" aria-label="取消顺延">${TASK_ICONS.undefer}</button>` : ""}
+            <button type="button" class="task-icon-btn btn-edit-task" title="编辑日程" aria-label="编辑日程">${TASK_ICONS.edit}</button>
+            <button type="button" class="task-icon-btn ${t.is_locked ? "is-active" : ""} btn-lock-task" title="${t.is_locked ? "解锁时段" : "锁定时段（重排不移动）"}" aria-label="${t.is_locked ? "解锁时段" : "锁定时段"}">${t.is_locked ? TASK_ICONS.lockClosed : TASK_ICONS.lockOpen}</button>
+            <button type="button" class="task-icon-btn btn-defer-task" title="顺延并记录进展" aria-label="顺延">${TASK_ICONS.defer}</button>
+            <button type="button" class="task-icon-btn danger btn-del-task" title="废弃日程" aria-label="废弃日程">${TASK_ICONS.del}</button>
+          </div>
         </div>
       </div>
     `;

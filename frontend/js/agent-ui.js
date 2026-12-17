@@ -903,6 +903,84 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     `;
   }
 
+  function renderAgentReviewDraftHtml(msg, session, isLatest) {
+    const meta = msg.payload || msg.meta || {};
+    const draft = meta.draft || meta.draft_payload || null;
+    if (!draft || typeof draft !== "object" || (!draft.title && !draft.markdown && !draft.summary && !draft.brief_30s)) return "";
+    const isArchived = session && session.status === "archived";
+    const canAdopt = Boolean(isLatest && !isArchived && session && session.id);
+    const lvlLabel = LEVEL_CN[draft.level || session.level || "week"] || "周";
+    const brief = draft.brief_30s && typeof draft.brief_30s === "object" ? draft.brief_30s : {};
+    const hasBrief = Boolean(brief.best_win || brief.main_blocker || brief.next_tiny_action);
+    const updates = []
+      .concat(Array.isArray(draft.kr_updates) ? draft.kr_updates : [])
+      .concat(Array.isArray(draft.goal_updates) ? draft.goal_updates : []);
+
+    return `
+      <div class="agent-draft-card agent-review-draft-card">
+        <div class="agent-draft-head">
+          <div>
+            <div class="agent-draft-kicker">${escapeHtml(lvlLabel)}度复盘草案 · ${escapeHtml(draft.period_key || session.period_key || "")}</div>
+            <div class="agent-draft-title">${escapeHtml(draft.title || "周期复盘总结")}</div>
+            ${draft.summary ? `<div class="agent-draft-subtitle">${escapeHtml(draft.summary)}</div>` : ""}
+          </div>
+          ${isArchived ? `<span class="badge badge-approved">已保存为正式复盘</span>` : `<span class="badge badge-draft">待审阅</span>`}
+        </div>
+
+        ${
+          hasBrief
+            ? `
+          <div class="agent-review-brief-grid" style="margin:10px 0 12px">
+            ${brief.best_win ? `<div class="agent-review-brief-cell"><div class="agent-review-brief-label">做得最好的 1 件事</div><div class="agent-review-brief-val">${escapeHtml(brief.best_win)}</div></div>` : ""}
+            ${brief.main_blocker ? `<div class="agent-review-brief-cell"><div class="agent-review-brief-label">最拖节奏的 1 个原因</div><div class="agent-review-brief-val">${escapeHtml(brief.main_blocker)}</div></div>` : ""}
+            ${brief.next_tiny_action ? `<div class="agent-review-brief-cell is-action"><div class="agent-review-brief-label">下周期微调 1 个小动作</div><div class="agent-review-brief-val">${escapeHtml(brief.next_tiny_action)}</div></div>` : ""}
+          </div>`
+            : ""
+        }
+
+        ${
+          draft.markdown
+            ? `<div class="agent-review-draft-md md-body">${renderMarkdown(draft.markdown)}</div>`
+            : ""
+        }
+
+        ${
+          updates.length
+            ? `
+          <div class="agent-review-wb-preview">
+            <div class="agent-draft-kicker" style="margin-bottom:6px">拟自动回写的 OKR 进度（${updates.length} 项）</div>
+            <ul class="agent-review-wb-list">
+              ${updates
+                .map(
+                  (u) => `
+                <li>
+                  <strong>${escapeHtml(u.title || u.kr_id || u.goal_id || "目标")}</strong> → <strong>${escapeHtml(String(u.new_progress ?? 0))}%</strong>
+                  ${u.evidence ? `<span class="agent-review-wb-ev">· ${escapeHtml(u.evidence)}</span>` : ""}
+                </li>`
+                )
+                .join("")}
+            </ul>
+          </div>`
+            : ""
+        }
+
+        ${
+          canAdopt
+            ? `
+          <div class="agent-draft-footer">
+            <span class="agent-draft-hint">想补充感受或修正某条结论？直接在下面告诉我</span>
+            <div class="form-row" style="gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn btn-primary btn-sm agent-adopt-btn" data-adopt-session="${escapeHtml(session.id)}" data-adopt-mode="normal">
+                采纳并保存为正式复盘
+              </button>
+            </div>
+          </div>`
+            : ""
+        }
+      </div>
+    `;
+  }
+
   function _isAgentChallengeSkipped(sessionId) {
     if (!sessionId) return false;
     try {
@@ -1721,6 +1799,11 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     _stopMomentumClock();
     _hideTopbarHistoryBtn();
     closeTodayFloatPanel({ immediate: true });
+    if (state.agentRailOpenByModule) {
+      Object.keys(state.agentRailOpenByModule).forEach((k) => {
+        state.agentRailOpenByModule[k] = false;
+      });
+    }
     const toc = document.getElementById("agent-edge-toc");
     if (toc) toc.remove();
     const ret = document.getElementById("agent-edge-return");
@@ -2059,10 +2142,13 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     const reqOpts = signal ? { signal } : {};
     const isGoals = moduleName === "goals";
     const isDrafts = moduleName === "drafts";
+    const isReviews = moduleName === "reviews";
     const isTodayMomentum = Boolean(isChatFirst);
     const expectedView = moduleName;
     const modMeta = AGENT_MOD_META[moduleName] || AGENT_MOD_META.drafts;
     document.body.classList.toggle("has-today-momentum", isTodayMomentum);
+    state.agentRailOpenByModule = state.agentRailOpenByModule || {};
+    const isRailOpenInitial = Boolean(isTodayMomentum && state.agentRailOpenByModule[moduleName]);
 
     const isStaleMount = () => {
       if (mountSeq !== _agentMountSeq) return true;
@@ -2243,11 +2329,27 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
         try {
           wcHtml = renderAgentWorkloadCardHtml(meta.workload_check || meta.reality_check);
           qHtml = renderAgentQuestionsHtml(m, !isArchived && !inFlight && !needsRetryReply && m.id === latestQuestionMsgId);
-          const hasDraftObj = Boolean(meta.draft || meta.draft_payload);
+          const rawDraftObj = meta.draft || meta.draft_payload;
+          const hasDraftObj = Boolean(
+            rawDraftObj &&
+            typeof rawDraftObj === "object" &&
+            (
+              rawDraftObj.title ||
+              rawDraftObj.markdown ||
+              rawDraftObj.summary ||
+              rawDraftObj.brief_30s ||
+              (Array.isArray(rawDraftObj.key_results) && rawDraftObj.key_results.length) ||
+              (Array.isArray(rawDraftObj.tasks) && rawDraftObj.tasks.length)
+            )
+          );
           draftHtml = hasDraftObj
             ? isGoals
               ? renderAgentGoalDraftHtml(m, activeSession, m.id === latestDraftMsgId)
-              : renderAgentPlanDraftHtml(m, activeSession, m.id === latestDraftMsgId)
+              : isReviews
+              ? renderAgentReviewDraftHtml(m, activeSession, m.id === latestDraftMsgId)
+              : isDrafts
+              ? renderAgentPlanDraftHtml(m, activeSession, m.id === latestDraftMsgId)
+              : ""
             : "";
           compHtml = renderAgentCompanionCardHtml(meta, activeSession, isLastAsst);
           memHtml = renderDetectedMemoriesHtml(meta);
@@ -2349,7 +2451,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       </div>`;
 
     mountEl.innerHTML = `
-      <div class="agent-workspace ${isDrawer ? "is-drawer" : ""} ${isChatFirst ? "is-chat-first" : ""} ${isTodayMomentum ? "is-today-momentum" : ""} ${isTodayMomentum && showWelcome ? "is-momentum-welcome" : ""}" data-agent-module="${moduleName}" data-agent-workspace>
+      <div class="agent-workspace ${isDrawer ? "is-drawer" : ""} ${isChatFirst ? "is-chat-first" : ""} ${isTodayMomentum ? "is-today-momentum" : ""} ${isTodayMomentum && showWelcome ? "is-momentum-welcome" : ""} ${isRailOpenInitial ? "is-rail-open is-rail-instant" : ""}" data-agent-module="${moduleName}" data-agent-workspace>
         ${
           isChatFirst && !isTodayMomentum
             ? `
@@ -2409,9 +2511,9 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
 
         <section class="agent-chat-stage">
           ${
-            !showWelcome
+            !showWelcome || isTodayMomentum
               ? `
-            <div class="agent-stage-topbar">
+            <div class="agent-stage-topbar ${showWelcome ? "is-welcome-hidden" : ""}" data-agent-stage-topbar>
               <div class="agent-stage-title-wrap">
                 ${
                   !isChatFirst
@@ -2421,9 +2523,9 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                        </button>`
                     : ""
                 }
-                <span class="agent-stage-title">${escapeHtml(activeSession.title || "对话共创")}</span>
-                <span class="badge ${isArchived ? "badge-approved" : "badge-draft"}">${isArchived ? "已采纳归档" : inFlight ? "生成中…" : "讨论中"}</span>
-                ${activeSession.period_key ? `<span class="agent-stage-scope">${escapeHtml(LEVEL_CN[activeSession.level] || "")} · ${escapeHtml(activeSession.period_key)}</span>` : ""}
+                <span class="agent-stage-title" data-agent-stage-title>${escapeHtml((activeSession && activeSession.title) || modMeta.railTitle)}</span>
+                <span class="badge ${isArchived ? "badge-approved" : "badge-draft"}" data-agent-stage-badge>${isArchived ? "已采纳归档" : inFlight ? "生成中…" : "讨论中"}</span>
+                <span class="agent-stage-scope" data-agent-stage-scope>${activeSession && activeSession.period_key ? `${escapeHtml(LEVEL_CN[activeSession.level] || "")} · ${escapeHtml(activeSession.period_key)}` : ""}</span>
               </div>
               <div class="agent-stage-actions">
                 <button type="button" class="btn btn-sm" data-agent-new-btn>+ 新对话</button>
@@ -2444,7 +2546,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
             ${
               showWelcome && isTodayMomentum
                 ? `
-              <div class="momentum-hero">
+              <div class="momentum-hero" data-momentum-hero>
                 <div class="momentum-time-block">
                   <div class="momentum-clock" data-momentum-clock>${escapeHtml(_formatMomentumTime())}</div>
                   <div class="momentum-greeting" data-momentum-greeting>${escapeHtml(greeting)}，${escapeHtml(userName)}</div>
@@ -2474,9 +2576,6 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                       <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5l2 2-7.5 7.5-2.8.8.8-2.8 7.5-7.5z"/></svg>
                       <span>自定义</span>
                     </button>
-                  </div>
-                  <div class="momentum-composer-wrap">
-                    ${composerBoxHtml}
                   </div>
                 </div>
               </div>`
@@ -2547,11 +2646,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
             }
           </div>
 
-          ${
-            isTodayMomentum && showWelcome
-              ? ""
-              : `
-          <div class="agent-composer-dock">
+          <div class="agent-composer-dock" data-agent-composer-dock>
             ${
               isArchived
                 ? `
@@ -2571,11 +2666,17 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
               </div>`
                 : composerBoxHtml
             }
-          </div>`
-          }
+          </div>
         </section>
       </div>
     `;
+
+    if (isRailOpenInitial) {
+      requestAnimationFrame(() => {
+        const ws = mountEl.querySelector("[data-agent-workspace]");
+        if (ws) ws.classList.remove("is-rail-instant");
+      });
+    }
 
     if (isTodayMomentum && showWelcome) {
       _startMomentumClock(mountEl, userName);
@@ -2808,7 +2909,34 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
           if (thinkRow) thinkRow.classList.remove("hidden");
           if (chatScroll) chatScroll.scrollTop = chatScroll.scrollHeight;
         } else if (chatScroll) {
-          chatScroll.classList.remove("is-welcome");
+          _stopMomentumClock();
+          const wsEl = mountEl.querySelector("[data-agent-workspace]");
+          const dockEl = mountEl.querySelector("[data-agent-composer-dock]");
+          const topbarEl = mountEl.querySelector("[data-agent-stage-topbar]");
+          const heroEl = chatScroll.querySelector("[data-momentum-hero]");
+          const dockBeforeTop = dockEl ? dockEl.getBoundingClientRect().top : null;
+          const doAnim = Boolean(isTodayMomentum && !_prefersReducedMotion());
+
+          if (heroEl && doAnim) {
+            heroEl.classList.add("is-momentum-exiting");
+            await new Promise((resolve) => setTimeout(resolve, 175));
+          }
+
+          if (wsEl) wsEl.classList.remove("is-momentum-welcome");
+          if (topbarEl) {
+            const tEl = topbarEl.querySelector("[data-agent-stage-title]");
+            const bEl = topbarEl.querySelector("[data-agent-stage-badge]");
+            const scEl = topbarEl.querySelector("[data-agent-stage-scope]");
+            if (tEl) tEl.textContent = (activeSession && activeSession.title) || modMeta.railTitle;
+            if (bEl) bEl.textContent = "生成中…";
+            if (scEl && activeSession && activeSession.period_key) {
+              scEl.textContent = `${LEVEL_CN[activeSession.level] || ""} · ${activeSession.period_key}`;
+            }
+            topbarEl.classList.remove("is-welcome-hidden");
+            if (doAnim) topbarEl.classList.add("is-topbar-entering");
+          }
+
+          chatScroll.classList.remove("is-welcome", "is-momentum-scroll");
           chatScroll.innerHTML = `
             <div class="agent-thread" data-agent-thread>
               <div class="agent-msg agent-msg-user">
@@ -2829,6 +2957,24 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
               </div>
             </div>
           `;
+
+          if (dockEl && doAnim && dockBeforeTop !== null) {
+            const dockAfterTop = dockEl.getBoundingClientRect().top;
+            const deltaY = dockBeforeTop - dockAfterTop;
+            if (Math.abs(deltaY) > 2) {
+              dockEl.style.transition = "none";
+              dockEl.style.transform = `translate3d(0, ${deltaY.toFixed(1)}px, 0)`;
+              void dockEl.offsetHeight;
+              requestAnimationFrame(() => {
+                dockEl.style.transition = "transform 0.38s cubic-bezier(0.22, 1, 0.36, 1)";
+                dockEl.style.transform = "translate3d(0, 0, 0)";
+                setTimeout(() => {
+                  dockEl.style.transition = "";
+                  dockEl.style.transform = "";
+                }, 410);
+              });
+            }
+          }
         }
 
         await runStreamingReply(
@@ -2932,12 +3078,14 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     // Bind collapsible floating history orb / topbar history button & rail drawer toggle
     const workspaceEl = mountEl.querySelector("[data-agent-workspace]");
     const setMobileRailOpen = (open) => {
-      if (workspaceEl) workspaceEl.classList.toggle("is-rail-open", Boolean(open));
+      const next = Boolean(open);
+      state.agentRailOpenByModule[moduleName] = next;
+      if (workspaceEl) workspaceEl.classList.toggle("is-rail-open", next);
       if (isTodayMomentum) {
         const tbBtn = document.getElementById("topbar-agent-history-btn");
         if (tbBtn) {
-          tbBtn.classList.toggle("is-active", Boolean(open));
-          tbBtn.setAttribute("aria-expanded", open ? "true" : "false");
+          tbBtn.classList.toggle("is-active", next);
+          tbBtn.setAttribute("aria-expanded", next ? "true" : "false");
         }
       }
     };
@@ -2946,7 +3094,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       setMobileRailOpen(willOpen);
     };
     if (isTodayMomentum) {
-      _syncTopbarHistoryBtn(sessions.length, false, toggleRailOpen);
+      _syncTopbarHistoryBtn(sessions.length, isRailOpenInitial, toggleRailOpen);
     } else {
       _hideTopbarHistoryBtn();
     }
@@ -2959,14 +3107,13 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     const openTodayFloatFooterBtn = mountEl.querySelector("[data-agent-open-today-float]");
     if (openTodayFloatFooterBtn) {
       openTodayFloatFooterBtn.onclick = () => {
-        setMobileRailOpen(false);
         openModuleFloatPanel(moduleName);
       };
     }
 
-    // Bind new session buttons
+    // Bind new session buttons (preserve open history rail if clicked inside rail; close on narrow mobile)
     const startNewSession = () => {
-      setMobileRailOpen(false);
+      if (window.innerWidth <= 900) setMobileRailOpen(false);
       setActiveAgentSession(moduleName, null);
       rerenderSelf();
     };
@@ -3151,11 +3298,13 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
           const sid = btn.dataset.adoptSession;
           const mode = btn.dataset.adoptMode || "normal";
           const ok = await showConfirmDialog({
-            title: isGoals ? "采纳并发布正式 OKR" : "采纳方案并落盘日程",
+            title: isGoals ? "采纳并发布正式 OKR" : isReviews ? "采纳并保存正式复盘" : "采纳方案并落盘日程",
             message: isGoals
               ? "采纳后将写入正式 OKR 列表，且当前对话将立即归档锁定（不可再继续沟通）。确认采纳吗？"
+              : isReviews
+              ? "采纳后将保存为正式周期复盘（并自动回写已核实的 OKR 进度），且当前对话将归档锁定。确认保存吗？"
               : "采纳后将把当前选中节奏的任务写入正式计划与日程表，且当前对话将立即归档锁定。确认采纳吗？",
-            confirmText: "确认采纳",
+            confirmText: isReviews ? "确认保存复盘" : "确认采纳",
             danger: false,
           });
           if (!ok) return;
@@ -3169,6 +3318,8 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
             toast(
               isGoals
                 ? "已采纳为正式 OKR，本对话已归档锁定"
+                : isReviews
+                ? `已保存为正式周期复盘${res.okr_writebacks_count ? `（并回写 ${res.okr_writebacks_count} 项 OKR 进度）` : ""}，本对话已归档锁定`
                 : `已采纳落盘（写入 ${res.created_tasks_count ?? res.created_tasks ?? 0} 项日程），本对话已归档锁定`,
               "success"
             );

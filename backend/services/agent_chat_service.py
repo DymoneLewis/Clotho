@@ -14,6 +14,7 @@ from backend.services.sop_engine import (
     normalize_kr_weights,
     sop_engine,
 )
+from backend.services.sop_utils import compute_objective_progress
 
 AGENT_MODULES = ("today", "drafts", "goals", "reviews")
 
@@ -205,6 +206,7 @@ class AgentChatService:
         today_str = local_now.strftime("%Y-%m-%d")
         today_tasks: List[Dict[str, Any]] = []
         recent_reviews: List[Dict[str, Any]] = []
+        review_period_metrics: Optional[Dict[str, Any]] = None
         with self.db.session() as conn:
             active_goals = [
                 dict(r)
@@ -216,7 +218,7 @@ class AgentChatService:
                 g["key_results"] = [
                     dict(kr)
                     for kr in conn.execute(
-                        "SELECT title, metric_name, criteria, tag, weight, progress FROM key_results WHERE goal_id = ? ORDER BY sort_order ASC",
+                        "SELECT id, title, metric_name, criteria, tag, weight, progress FROM key_results WHERE goal_id = ? ORDER BY sort_order ASC",
                         (g["id"],),
                     ).fetchall()
                 ]
@@ -263,6 +265,50 @@ class AgentChatService:
                         """
                     ).fetchall()
                 ]
+                try:
+                    rev_lvl = session.get("level") if session.get("level") in ("week", "month", "year") else "week"
+                    rev_pk = session.get("period_key") or current_period_key(rev_lvl, local_now)
+                    rm = self.engine.compute_dashboard_metrics(rev_lvl, rev_pk)
+                    review_period_metrics = {
+                        "level": rev_lvl,
+                        "period_key": rev_pk,
+                        "date_range": rm.get("date_range"),
+                        "total_tasks": rm.get("total_tasks", 0),
+                        "completed_tasks": rm.get("completed_tasks", 0),
+                        "deferred_tasks": rm.get("deferred_tasks", 0),
+                        "completion_rate": rm.get("completion_rate", 0.0),
+                        "p0_total": rm.get("p0_total", 0),
+                        "p0_completed": rm.get("p0_completed", 0),
+                        "p0_rate": rm.get("p0_rate", 0.0),
+                        "focus_minutes": rm.get("focus_minutes", 0),
+                        "defer_reasons": (rm.get("defer_reasons") or [])[:10],
+                        "completed_tasks_detail": [
+                            {
+                                "title": t.get("title", ""),
+                                "priority": t.get("priority", "P1"),
+                                "status": t.get("status", ""),
+                                "goal_id": t.get("goal_id"),
+                                "scheduled_date": t.get("scheduled_date", ""),
+                                "progress_note": t.get("progress_note", ""),
+                            }
+                            for t in (rm.get("tasks") or [])
+                            if t.get("status") in ("done", "deferred_done")
+                        ][:25],
+                        "incomplete_tasks_detail": [
+                            {
+                                "title": t.get("title", ""),
+                                "priority": t.get("priority", "P1"),
+                                "status": t.get("status", ""),
+                                "scheduled_date": t.get("scheduled_date", ""),
+                                "defer_reason": t.get("defer_reason", ""),
+                                "progress_note": t.get("progress_note", ""),
+                            }
+                            for t in (rm.get("tasks") or [])
+                            if t.get("status") not in ("done", "deferred_done", "cancelled")
+                        ][:20],
+                    }
+                except Exception:
+                    review_period_metrics = None
             # Hierarchical cascading planning memory: inject parent-level approved/latest plan draft
             parent_plan: Optional[Dict[str, Any]] = None
             sess_mod = session.get("module") or ""
@@ -329,6 +375,8 @@ class AgentChatService:
             out_ctx["today_tasks"] = today_tasks
         if recent_reviews:
             out_ctx["recent_reviews"] = recent_reviews
+        if review_period_metrics:
+            out_ctx["review_period_metrics"] = review_period_metrics
         return out_ctx
 
     def _normalize_questions(self, raw_qs: Any) -> List[Dict[str, Any]]:
@@ -451,6 +499,65 @@ class AgentChatService:
             "description": str(raw_draft.get("description") or "").strip(),
             "rationale": str(raw_draft.get("rationale") or "").strip(),
             "key_results": norm_krs,
+        }
+
+    def _normalize_review_draft(self, raw_draft: Dict[str, Any], default_level: str, default_period: str) -> Dict[str, Any]:
+        lvl = str(raw_draft.get("level") or default_level or "week").strip().lower()
+        if lvl not in ("week", "month", "year"):
+            lvl = "week"
+        pk = str(raw_draft.get("period_key") or default_period).strip()
+        lvl_cn = {"week": "周度", "month": "月度", "year": "年度"}.get(lvl, "周度")
+        title = str(raw_draft.get("title") or f"{pk} {lvl_cn}复盘总结").strip()
+        summary = str(raw_draft.get("summary") or "").strip()
+        md = str(raw_draft.get("markdown") or raw_draft.get("markdown_content") or summary or "").strip()
+        raw_brief = raw_draft.get("brief_30s") if isinstance(raw_draft.get("brief_30s"), dict) else {}
+        brief_30s = {
+            "best_win": str(raw_brief.get("best_win") or raw_draft.get("best_win") or "").strip(),
+            "main_blocker": str(raw_brief.get("main_blocker") or raw_draft.get("main_blocker") or "").strip(),
+            "next_tiny_action": str(raw_brief.get("next_tiny_action") or raw_draft.get("next_tiny_action") or "").strip(),
+        }
+        kr_updates = []
+        for item in (raw_draft.get("kr_updates") or []):
+            if not isinstance(item, dict) or not str(item.get("kr_id") or "").strip():
+                continue
+            try:
+                pct = max(0, min(100, int(round(float(item.get("new_progress", 0))))))
+            except (TypeError, ValueError):
+                continue
+            kr_updates.append(
+                {
+                    "kr_id": str(item.get("kr_id") or "").strip(),
+                    "title": str(item.get("title") or "").strip(),
+                    "new_progress": pct,
+                    "evidence": str(item.get("evidence") or "").strip(),
+                }
+            )
+        goal_updates = []
+        for item in (raw_draft.get("goal_updates") or []):
+            if not isinstance(item, dict) or not str(item.get("goal_id") or "").strip():
+                continue
+            try:
+                pct = max(0, min(100, int(round(float(item.get("new_progress", 0))))))
+            except (TypeError, ValueError):
+                continue
+            goal_updates.append(
+                {
+                    "goal_id": str(item.get("goal_id") or "").strip(),
+                    "title": str(item.get("title") or "").strip(),
+                    "new_progress": pct,
+                    "evidence": str(item.get("evidence") or "").strip(),
+                }
+            )
+        return {
+            "kind": "review",
+            "level": lvl,
+            "period_key": pk,
+            "title": title,
+            "summary": summary,
+            "brief_30s": brief_30s,
+            "markdown": md,
+            "kr_updates": kr_updates,
+            "goal_updates": goal_updates,
         }
 
     def _normalize_plan_draft(self, raw_draft: Dict[str, Any], default_level: str, default_period: str) -> Dict[str, Any]:
@@ -646,8 +753,31 @@ class AgentChatService:
       }}
     ]
   }}"""
-        elif module in ("today", "reviews"):
+        elif module == "today":
             draft_schema = """  "draft": null"""
+        elif module == "reviews":
+            lvl_cn_rev = {"week": "周度", "month": "月度", "year": "年度"}.get(session["level"] or "week", "周度")
+            draft_schema = f"""  "draft": {{
+    "level": "week 或 month 或 year（默认 {session['level'] or 'week'}）",
+    "period_key": "{session['period_key']}",
+    "title": "{session['period_key']} {lvl_cn_rev}复盘总结",
+    "summary": "2句话客观复盘核心结论（严禁输出日程计划或硬核/普通/休闲三档模式）",
+    "brief_30s": {{
+      "best_win": "本周期做得最好的 1 件事（客观事实，≤36字）",
+      "main_blocker": "最拖慢节奏的 1 个原因（客观事实，≤36字；无则写无明显阻滞）",
+      "next_tiny_action": "下周期只需微调的 1 个具体小动作（≤36字）"
+    }},
+    "markdown": "完整的结构化 Markdown 周期复盘正文（包含：一、执行数据概览；二、OKR 进度评估与成果盘点；三、卡点与顺延归因；四、下周期微调建议。严禁生成计划草案或任务时间表）",
+    "kr_updates": [
+      {{
+        "kr_id": "仅填写 workspace_context.active_goals 中真实存在的 KR id；若无客观推进证据则输出空数组 []",
+        "title": "对应 KR 标题",
+        "new_progress": 50,
+        "evidence": "客观进展依据（≤30字）"
+      }}
+    ],
+    "goal_updates": []
+  }}"""
         else:
             draft_schema = f"""  "draft": {{
     "level": "day 或 week 或 month 或 year（默认 {session['level'] or 'week'}）",
@@ -776,9 +906,11 @@ class AgentChatService:
         next_title = session.get("title") or ""
 
         raw_draft = parsed.get("draft")
-        if module in ("goals", "drafts") and intent in ("ready_with_draft", "revise_draft") and isinstance(raw_draft, dict) and raw_draft:
+        if module in ("goals", "drafts", "reviews") and intent in ("ready_with_draft", "revise_draft") and isinstance(raw_draft, dict) and raw_draft:
             if module == "goals":
                 next_draft = self._normalize_goal_draft(raw_draft, next_level, next_period, ctx["existing_year_tags"])
+            elif module == "reviews":
+                next_draft = self._normalize_review_draft(raw_draft, next_level, next_period)
             else:
                 next_draft = self._normalize_plan_draft(raw_draft, next_level, next_period)
                 # Refresh Growth Profile micro-challenges tailored to this plan draft so user can claim right in chat
@@ -809,11 +941,21 @@ class AgentChatService:
             # Preserve existing stage/draft untouched
             pass
 
+        has_nonempty_next_draft = bool(
+            isinstance(next_draft, dict)
+            and (
+                next_draft.get("title")
+                or next_draft.get("markdown")
+                or next_draft.get("key_results")
+                or next_draft.get("tasks")
+                or next_draft.get("brief_30s")
+            )
+        )
         asst_payload = {
             "intent": intent,
             "questions": questions,
             "workload_check": workload_check,
-            "draft": next_draft if intent in ("ready_with_draft", "revise_draft") else None,
+            "draft": next_draft if (has_nonempty_next_draft and intent in ("ready_with_draft", "revise_draft") and module in ("goals", "drafts", "reviews")) else None,
             "detected_memories": detected_memories_general,
             "model_used": llm_res.model_used,
         }
@@ -935,6 +1077,163 @@ class AgentChatService:
             adopted_entity_id = gid
             result_meta = {"goal_id": gid, "level": lvl, "period_key": pk, "kr_count": len(krs)}
             sys_msg = f"已经把《{draft.get('title') or session['title']}》（含 {len(krs)} 条关键结果）正式定下来啦，这篇对话就先归档封存了。"
+        elif session["module"] == "reviews":
+            lvl = draft.get("level") if draft.get("level") in ("week", "month", "year") else (session.get("level") if session.get("level") in ("week", "month", "year") else "week")
+            tz_name = self.db.get_setting("timezone", "Asia/Shanghai")
+            local_now = get_local_now(tz_name)
+            pk = str(draft.get("period_key") or session.get("period_key") or current_period_key(lvl, local_now)).strip()
+            lvl_cn = {"week": "周度", "month": "月度", "year": "年度"}.get(lvl, "周度")
+            title = str(draft.get("title") or session.get("title") or f"{pk} {lvl_cn}复盘总结").strip()
+            report_md = str(draft.get("markdown") or draft.get("summary") or "").strip()
+            brief_30s = draft.get("brief_30s") if isinstance(draft.get("brief_30s"), dict) else {}
+            metrics = self.engine.compute_dashboard_metrics(lvl, pk)
+            okr_writebacks: List[Dict[str, Any]] = []
+            updated_goal_ids: List[str] = []
+            rid = new_id("rev")
+
+            with self.db.session() as conn:
+                active_goals = [dict(r) for r in conn.execute("SELECT * FROM goals WHERE deleted_at = '' AND is_draft = 0 AND status = 'active'").fetchall()]
+                goal_by_id = {g["id"]: g for g in active_goals}
+                all_krs = [dict(r) for r in conn.execute("SELECT * FROM key_results").fetchall()]
+                kr_by_id = {k["id"]: k for k in all_krs}
+                kr_by_goal: Dict[str, List[Dict[str, Any]]] = {}
+                for k in all_krs:
+                    kr_by_goal.setdefault(k["goal_id"], []).append(k)
+
+                touched_goals = set()
+                for item in (draft.get("kr_updates") or []):
+                    if not isinstance(item, dict):
+                        continue
+                    kr_id = str(item.get("kr_id") or "").strip()
+                    if kr_id not in kr_by_id:
+                        continue
+                    kr = kr_by_id[kr_id]
+                    old_pct = int(kr.get("progress") or 0)
+                    try:
+                        new_pct = max(0, min(100, int(round(float(item.get("new_progress", old_pct))))))
+                    except (TypeError, ValueError):
+                        continue
+                    if new_pct == old_pct:
+                        continue
+                    tval = float(kr.get("target_value") or 100)
+                    new_cur = round(tval * new_pct / 100.0, 2)
+                    conn.execute(
+                        "UPDATE key_results SET progress = ?, current_value = ?, updated_at = ? WHERE id = ?",
+                        (new_pct, new_cur, now, kr_id),
+                    )
+                    touched_goals.add(kr["goal_id"])
+                    okr_writebacks.append(
+                        {
+                            "type": "kr",
+                            "goal_id": kr["goal_id"],
+                            "kr_id": kr_id,
+                            "title": kr["title"],
+                            "old_progress": old_pct,
+                            "new_progress": new_pct,
+                            "new_current_value": new_cur,
+                            "unit": kr.get("unit", "%"),
+                            "evidence": str(item.get("evidence") or "").strip(),
+                        }
+                    )
+
+                for gid in touched_goals:
+                    krs_now = [dict(r) for r in conn.execute("SELECT weight, progress FROM key_results WHERE goal_id = ?", (gid,)).fetchall()]
+                    rolled = compute_objective_progress(krs_now)
+                    if rolled is not None:
+                        new_status = "completed" if rolled >= 100 else "active"
+                        conn.execute(
+                            "UPDATE goals SET progress = ?, status = CASE WHEN status IN ('paused','archived') THEN status ELSE ? END, updated_at = ? WHERE id = ?",
+                            (rolled, new_status, now, gid),
+                        )
+                        updated_goal_ids.append(gid)
+
+                for item in (draft.get("goal_updates") or []):
+                    if not isinstance(item, dict):
+                        continue
+                    gid = str(item.get("goal_id") or "").strip()
+                    if gid not in goal_by_id or kr_by_goal.get(gid):
+                        continue
+                    old_pct = int(goal_by_id[gid].get("progress") or 0)
+                    try:
+                        new_pct = max(0, min(100, int(round(float(item.get("new_progress", old_pct))))))
+                    except (TypeError, ValueError):
+                        continue
+                    if new_pct == old_pct:
+                        continue
+                    new_status = "completed" if new_pct >= 100 else "active"
+                    conn.execute(
+                        "UPDATE goals SET progress = ?, status = CASE WHEN status IN ('paused','archived') THEN status ELSE ? END, updated_at = ? WHERE id = ?",
+                        (new_pct, new_status, now, gid),
+                    )
+                    if gid not in updated_goal_ids:
+                        updated_goal_ids.append(gid)
+                    okr_writebacks.append(
+                        {
+                            "type": "goal",
+                            "goal_id": gid,
+                            "title": goal_by_id[gid]["title"],
+                            "old_progress": old_pct,
+                            "new_progress": new_pct,
+                            "evidence": str(item.get("evidence") or "").strip(),
+                        }
+                    )
+
+                if okr_writebacks and "## OKR 进度自动回写记录" not in report_md:
+                    wb_lines = ["\n\n## OKR 进度自动回写记录"]
+                    for wb in okr_writebacks:
+                        ev = f"（依据：{wb['evidence']}）" if wb.get("evidence") else ""
+                        wb_lines.append(f"- **{wb['title']}**：{wb['old_progress']}% → **{wb['new_progress']}%**{ev}")
+                    report_md += "\n".join(wb_lines)
+
+                compact_metrics = {
+                    "period_key": pk,
+                    "date_range": metrics.get("date_range"),
+                    "total_tasks": metrics.get("total_tasks", 0),
+                    "completed_tasks": metrics.get("completed_tasks", 0),
+                    "deferred_done_tasks": metrics.get("deferred_done_tasks", 0),
+                    "deferred_tasks": metrics.get("deferred_tasks", 0),
+                    "completion_rate": metrics.get("completion_rate", 0.0),
+                    "p0_total": metrics.get("p0_total", 0),
+                    "p0_completed": metrics.get("p0_completed", 0),
+                    "p0_rate": metrics.get("p0_rate", 0.0),
+                    "focus_minutes": metrics.get("focus_minutes", 0),
+                    "defer_reasons": metrics.get("defer_reasons", []),
+                    "reschedule_analytics": metrics.get("reschedule_analytics", {}),
+                    "okr_writebacks": okr_writebacks,
+                    "brief_30s": brief_30s,
+                    "source": "agent_chat",
+                }
+                conn.execute(
+                    """
+                    INSERT INTO reviews (id, title, level, period_key, completion_rate, p0_rate, total_tasks, completed_tasks, metrics_json, markdown_content, model_used, notion_page_id, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)
+                    """,
+                    (
+                        rid,
+                        title,
+                        lvl,
+                        pk,
+                        float(metrics.get("completion_rate", 0.0) or 0.0),
+                        float(metrics.get("p0_rate", 0.0) or 0.0),
+                        int(metrics.get("total_tasks", 0) or 0),
+                        int(metrics.get("completed_tasks", 0) or 0),
+                        json.dumps(compact_metrics, ensure_ascii=False),
+                        report_md,
+                        real_model_used or "AI",
+                        now,
+                    ),
+                )
+
+            adopted_entity_type = "review"
+            adopted_entity_id = rid
+            result_meta = {
+                "review_id": rid,
+                "level": lvl,
+                "period_key": pk,
+                "okr_writebacks_count": len(okr_writebacks),
+            }
+            wb_suffix = f"（并自动回写 {len(okr_writebacks)} 项 OKR 进度）" if okr_writebacks else ""
+            sys_msg = f"已经把《{title}》保存为正式周期复盘{wb_suffix}，这篇对话就先归档封存了。"
         else:
             lvl = draft.get("level") if draft.get("level") in ("day", "week", "month", "year") else "week"
             pk = str(draft.get("period_key") or session.get("period_key") or "").strip()
