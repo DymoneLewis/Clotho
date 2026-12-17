@@ -3219,7 +3219,7 @@ body.focus-zen-open .toc-rail {
   height: 100%;
   display: block;
   pointer-events: none;
-  z-index: 1;
+  z-index: 3;
 }
 .focus-zen-stage {
   position: relative;
@@ -3258,7 +3258,7 @@ body.focus-zen-open .toc-rail {
   font-weight: 550;
 }
 
-/* Liquid Glass Center Clock + Per-Digit Fluid Refraction Morph */
+/* Apple Liquid Glass Sculpted Clock Numerals + Per-Digit Fluid Refraction Morph */
 .focus-lg-clock-wrap {
   position: relative;
   display: flex;
@@ -3271,11 +3271,11 @@ body.focus-zen-open .toc-rail {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
-  font-size: clamp(74px, 12.5vw, 146px);
-  font-weight: 600;
-  line-height: 1.06;
-  letter-spacing: -0.025em;
+  font-family: "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
+  font-size: clamp(78px, 13.5vw, 156px);
+  font-weight: 700;
+  line-height: 1.04;
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
   user-select: none;
 }
@@ -3288,65 +3288,139 @@ body.focus-zen-open .toc-rail {
   overflow: visible;
 }
 .focus-lg-slot.is-digit {
-  width: 0.64em;
+  width: 0.66em;
 }
 .focus-lg-slot.is-colon {
-  width: 0.32em;
-  transform: translateY(-0.05em);
+  width: 0.34em;
+  transform: translateY(-0.055em);
 }
+/* Layer 1: Translucent Blown-Glass Core + Crisp Fresnel Rim Stroke */
 .focus-lg-char {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  color: transparent;
   background: linear-gradient(
     180deg,
-    rgba(22, 24, 32, 0.94) 0%,
-    rgba(48, 56, 72, 0.72) 52%,
-    rgba(22, 24, 32, 0.88) 100%
+    rgba(255, 255, 255, 0.86) 0%,
+    rgba(182, 198, 220, 0.34) 44%,
+    rgba(128, 148, 178, 0.24) 55%,
+    rgba(255, 255, 255, 0.72) 100%
   );
   -webkit-background-clip: text;
   background-clip: text;
-  color: transparent;
+  -webkit-text-stroke: 1.4px rgba(30, 42, 62, 0.44);
   filter:
-    drop-shadow(0 10px 24px rgba(15, 23, 42, 0.14))
-    drop-shadow(0 1px 0 rgba(255, 255, 255, 0.72));
+    drop-shadow(0 14px 26px rgba(15, 23, 42, 0.17))
+    drop-shadow(0 1px 0 rgba(255, 255, 255, 0.92));
   will-change: transform, opacity, filter;
 }
+/* Layer 2: Upper-Left Curved Specular Glass Gloss Reflection */
+.focus-lg-char::before {
+  content: attr(data-ch);
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  color: transparent;
+  -webkit-text-stroke: 0;
+  background: linear-gradient(
+    144deg,
+    rgba(255, 255, 255, 0.98) 0%,
+    rgba(255, 255, 255, 0.56) 20%,
+    rgba(255, 255, 255, 0) 42%,
+    rgba(255, 255, 255, 0) 74%,
+    rgba(255, 255, 255, 0.62) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+/* Layer 3: Optical Top-Edge Specular Rim + Subtle Bottom Caustic Shimmer */
+.focus-lg-char::after {
+  content: attr(data-ch);
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  color: transparent;
+  -webkit-text-stroke: 0;
+  transform: translate(-0.6px, -0.8px);
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.72) 0%,
+    rgba(255, 255, 255, 0) 16%,
+    rgba(255, 255, 255, 0) 86%,
+    rgba(255, 255, 255, 0.42) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  opacity: 0.85;
+}
+
+/* Dark Theme: Crystal-Clear Translucent Liquid Glass over Starry Sky / Night Snow */
 [data-theme="dark"] .focus-lg-char {
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.98) 0%,
-    rgba(218, 232, 250, 0.76) 52%,
-    rgba(255, 255, 255, 0.94) 100%
+    rgba(255, 255, 255, 0.52) 0%,
+    rgba(220, 234, 255, 0.17) 44%,
+    rgba(255, 255, 255, 0.08) 54%,
+    rgba(228, 240, 255, 0.36) 100%
   );
   -webkit-background-clip: text;
   background-clip: text;
-  color: transparent;
+  -webkit-text-stroke: 1.45px rgba(255, 255, 255, 0.78);
   filter:
-    drop-shadow(0 12px 32px rgba(0, 0, 0, 0.36))
-    drop-shadow(0 0 20px rgba(255, 255, 255, 0.16));
+    drop-shadow(0 16px 36px rgba(0, 0, 0, 0.48))
+    drop-shadow(0 0 22px rgba(255, 255, 255, 0.18));
 }
+[data-theme="dark"] .focus-lg-char::before {
+  background: linear-gradient(
+    144deg,
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(255, 255, 255, 0.38) 22%,
+    rgba(255, 255, 255, 0) 44%,
+    rgba(255, 255, 255, 0) 76%,
+    rgba(214, 232, 255, 0.52) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+[data-theme="dark"] .focus-lg-char::after {
+  opacity: 0.9;
+}
+
+/* Snow Theme Glacial Crystal Tint */
 [data-bg-effect="snow"][data-theme="light"] .focus-lg-char {
   background: linear-gradient(
     180deg,
-    rgba(26, 52, 84, 0.94) 0%,
-    rgba(64, 108, 156, 0.76) 52%,
-    rgba(26, 52, 84, 0.9) 100%
+    rgba(255, 255, 255, 0.92) 0%,
+    rgba(160, 200, 238, 0.36) 46%,
+    rgba(96, 146, 198, 0.24) 56%,
+    rgba(240, 249, 255, 0.78) 100%
   );
   -webkit-background-clip: text;
   background-clip: text;
-  color: transparent;
+  -webkit-text-stroke: 1.4px rgba(34, 72, 118, 0.46);
 }
 [data-bg-effect="snow"][data-theme="dark"] .focus-lg-char {
   background: linear-gradient(
     180deg,
-    rgba(240, 249, 255, 0.98) 0%,
-    rgba(186, 226, 255, 0.78) 54%,
-    rgba(240, 249, 255, 0.94) 100%
+    rgba(240, 250, 255, 0.58) 0%,
+    rgba(176, 222, 255, 0.2) 45%,
+    rgba(186, 230, 253, 0.1) 55%,
+    rgba(224, 244, 255, 0.42) 100%
   );
   -webkit-background-clip: text;
   background-clip: text;
-  color: transparent;
+  -webkit-text-stroke: 1.45px rgba(224, 244, 255, 0.84);
+  filter:
+    drop-shadow(0 16px 36px rgba(6, 18, 36, 0.52))
+    drop-shadow(0 0 24px rgba(186, 230, 253, 0.24));
 }
 .focus-lg-char.is-leaving {
   position: absolute;
@@ -4108,15 +4182,109 @@ body.sidebar-collapsed .agent-workspace.is-chat-first.is-today-momentum .agent-s
   gap: 10px;
 }
 .momentum-clock {
-  font-size: clamp(62px, 9.2vw, 108px);
-  font-weight: 600;
-  line-height: 1;
-  letter-spacing: -0.045em;
+  position: relative;
+  display: inline-block;
+  font-family: "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
+  font-size: clamp(64px, 9.5vw, 114px);
+  font-weight: 700;
+  line-height: 1.02;
+  letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums;
-  color: var(--text-strong);
-  text-shadow: 0 8px 32px rgba(0, 0, 0, 0.14);
+  color: transparent;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.86) 0%,
+    rgba(182, 198, 220, 0.34) 44%,
+    rgba(128, 148, 178, 0.24) 55%,
+    rgba(255, 255, 255, 0.72) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-stroke: 1.3px rgba(30, 42, 62, 0.44);
+  filter:
+    drop-shadow(0 12px 24px rgba(15, 23, 42, 0.16))
+    drop-shadow(0 1px 0 rgba(255, 255, 255, 0.9));
   user-select: none;
   transition: font-size 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.momentum-clock::before {
+  content: attr(data-ch);
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  color: transparent;
+  -webkit-text-stroke: 0;
+  background: linear-gradient(
+    144deg,
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(255, 255, 255, 0.5) 20%,
+    rgba(255, 255, 255, 0) 42%,
+    rgba(255, 255, 255, 0) 74%,
+    rgba(255, 255, 255, 0.58) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+.momentum-clock::after {
+  content: attr(data-ch);
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  color: transparent;
+  -webkit-text-stroke: 0;
+  transform: translate(-0.5px, -0.7px);
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.7) 0%,
+    rgba(255, 255, 255, 0) 18%,
+    rgba(255, 255, 255, 0) 86%,
+    rgba(255, 255, 255, 0.4) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  opacity: 0.85;
+}
+html[data-theme="dark"] .momentum-clock {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.5) 0%,
+    rgba(220, 234, 255, 0.16) 44%,
+    rgba(255, 255, 255, 0.08) 54%,
+    rgba(228, 240, 255, 0.34) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-stroke: 1.35px rgba(255, 255, 255, 0.76);
+  filter:
+    drop-shadow(0 14px 32px rgba(0, 0, 0, 0.44))
+    drop-shadow(0 0 18px rgba(255, 255, 255, 0.16));
+}
+html[data-theme="dark"] .momentum-clock::after {
+  opacity: 0.9;
+}
+html[data-bg-effect="snow"][data-theme="dark"] .momentum-clock {
+  background: linear-gradient(
+    180deg,
+    rgba(240, 250, 255, 0.56) 0%,
+    rgba(176, 222, 255, 0.19) 45%,
+    rgba(186, 230, 253, 0.1) 55%,
+    rgba(224, 244, 255, 0.4) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-stroke: 1.35px rgba(224, 244, 255, 0.82);
+}
+html[data-bg-effect="snow"][data-theme="light"] .momentum-clock {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.92) 0%,
+    rgba(160, 200, 238, 0.36) 46%,
+    rgba(96, 146, 198, 0.24) 56%,
+    rgba(240, 249, 255, 0.78) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-stroke: 1.3px rgba(34, 72, 118, 0.46);
 }
 .momentum-greeting {
   font-size: clamp(22px, 2.8vw, 32px);
@@ -4615,7 +4783,6 @@ body.has-today-momentum.has-today-float-open .momentum-scope-bar {
   }
 }
 
-html[data-theme="light"] .momentum-clock,
 html[data-theme="light"] .momentum-greeting {
   text-shadow: 0 2px 14px rgba(255, 255, 255, 0.35);
 }

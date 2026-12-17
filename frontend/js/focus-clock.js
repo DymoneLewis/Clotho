@@ -284,7 +284,7 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
           return `
             <span class="focus-lg-slot ${isColon ? "is-colon" : "is-digit"}" data-slot-idx="${idx}" data-char="${escapeHtml(ch)}">
               <span class="focus-lg-sheen" aria-hidden="true"></span>
-              <span class="focus-lg-char is-current">${escapeHtml(ch)}</span>
+              <span class="focus-lg-char is-current" data-ch="${escapeHtml(ch)}">${escapeHtml(ch)}</span>
             </span>
           `;
         })
@@ -301,7 +301,10 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
 
       if (!animate) {
         const cur = slot.querySelector(".focus-lg-char.is-current");
-        if (cur) cur.textContent = ch;
+        if (cur) {
+          cur.textContent = ch;
+          cur.setAttribute("data-ch", ch);
+        }
         return;
       }
 
@@ -319,6 +322,7 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
 
       const newEl = document.createElement("span");
       newEl.className = "focus-lg-char is-current is-entering";
+      newEl.setAttribute("data-ch", ch);
       newEl.textContent = ch;
       slot.appendChild(newEl);
 

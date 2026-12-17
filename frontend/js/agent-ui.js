@@ -262,7 +262,9 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
         _stopMomentumClock();
         return;
       }
-      clockEl.textContent = _formatMomentumTime(new Date());
+      const nowText = _formatMomentumTime(new Date());
+      clockEl.textContent = nowText;
+      clockEl.setAttribute("data-ch", nowText);
       if (greetEl) {
         greetEl.textContent = `${getTimeGreeting()}，${userName}`;
       }
@@ -2548,7 +2550,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                 ? `
               <div class="momentum-hero" data-momentum-hero>
                 <div class="momentum-time-block">
-                  <div class="momentum-clock" data-momentum-clock>${escapeHtml(_formatMomentumTime())}</div>
+                  <div class="momentum-clock" data-momentum-clock data-ch="${escapeHtml(_formatMomentumTime())}">${escapeHtml(_formatMomentumTime())}</div>
                   <div class="momentum-greeting" data-momentum-greeting>${escapeHtml(greeting)}，${escapeHtml(userName)}</div>
                 </div>
                 <p class="momentum-question">${escapeHtml(momentumQuestion)}</p>
