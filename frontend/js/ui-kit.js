@@ -1273,6 +1273,12 @@
   const BENTO_CARD_SELECTOR = [
     ".glass-panel",
     ".card",
+    ".notion-callout",
+    ".draft-composer-bar",
+    ".agent-now-focus-bar",
+    ".agent-chat-stage",
+    ".agent-history-orb",
+    ".agent-composer-box",
     ".kpi-card",
     ".goal-card",
     ".draft-card-item",
@@ -1297,19 +1303,26 @@
     ".agent-workload-card",
     ".agent-rc-kpi-card",
     ".agent-questions-wrap",
-    ".agent-now-focus-bar.is-calm",
   ].join(", ");
 
   const BENTO_NO_LIFT_SELECTOR = [
+    ".notion-callout",
+    ".draft-composer-bar",
+    ".agent-now-focus-bar",
     ".draft-doc-panel",
     ".review-detail-pane",
     ".draft-list-pane",
     ".agent-chat-stage",
+    ".agent-history-orb",
+    ".agent-composer-box",
     ".settings-toc-rail",
     ".task-item",
     ".tl-card",
     ".resched-split-pane",
   ].join(", ");
+
+  // Elements that have structural pseudo-elements or shouldn't get ::before/::after Bento overlay, only stagger
+  const BENTO_STAGGER_ONLY_SELECTOR = ".agent-history-orb, .agent-now-focus-bar:not(.is-calm)";
 
   let _globalBentoBound = false;
 
@@ -1349,7 +1362,7 @@
     });
   }
 
-  function applyViewBentoEffects(rootEl = null, { stagger = true } = {}) {
+  function applyViewBentoEffects(rootEl = null, { stagger = true, baseDelayMs = 0 } = {}) {
     initGlobalBentoEngine();
     const target = rootEl || document.getElementById("view-container");
     if (!target) return;
@@ -1363,22 +1376,31 @@
       if (el.classList.contains("bento-tile") || el.closest(".dash-bento-grid") || el.closest(".modal-dialog")) {
         continue;
       }
-      el.classList.add("clotho-bento");
-      if (el.matches(BENTO_NO_LIFT_SELECTOR)) {
-        el.classList.add("no-bento-lift");
+      if (!el.matches(BENTO_STAGGER_ONLY_SELECTOR)) {
+        el.classList.add("clotho-bento");
+        if (el.matches(BENTO_NO_LIFT_SELECTOR)) {
+          el.classList.add("no-bento-lift");
+        }
       }
       if (doStagger) {
+        // Allow children inside .agent-chat-stage (icebreaker cards / composer) to cascade after the stage itself
+        const parentStagger = el.parentElement ? el.parentElement.closest(".clotho-stagger-in") : null;
+        if (parentStagger && !parentStagger.classList.contains("agent-chat-stage")) {
+          continue;
+        }
         const stepIdx = Math.min(idx, 14);
         el.style.setProperty("--bento-i", String(stepIdx));
+        el.style.setProperty("--bento-base-delay", `${Math.max(0, Number(baseDelayMs) || 0)}ms`);
         el.classList.remove("clotho-stagger-in");
-        // Only stagger elements not already inside an animated parent card to keep rhythm crisp
-        if (!el.parentElement || !el.parentElement.closest(".clotho-stagger-in")) {
-          el.classList.add("clotho-stagger-in");
-          const clearCls = () => el.classList.remove("clotho-stagger-in");
-          el.addEventListener("animationend", clearCls, { once: true });
-          setTimeout(clearCls, 460 + stepIdx * 40 + 80);
-          idx += 1;
-        }
+        void el.offsetWidth;
+        el.classList.add("clotho-stagger-in");
+        const clearCls = () => {
+          el.classList.remove("clotho-stagger-in");
+          el.style.removeProperty("--bento-base-delay");
+        };
+        el.addEventListener("animationend", clearCls, { once: true });
+        setTimeout(clearCls, (Number(baseDelayMs) || 0) + 460 + stepIdx * 42 + 90);
+        idx += 1;
       }
     }
   }

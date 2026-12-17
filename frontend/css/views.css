@@ -5153,7 +5153,7 @@
 }
 .clotho-stagger-in {
   animation: clothoBentoDeal 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
-  animation-delay: calc(var(--bento-i, 0) * 38ms);
+  animation-delay: calc(var(--bento-base-delay, 0ms) + var(--bento-i, 0) * 40ms);
 }
 @media (prefers-reduced-motion: reduce) {
   .clotho-stagger-in {

@@ -2552,7 +2552,7 @@
       }
 
       if (!isNavStale(navCtx, viewName) && window.ClothoUI && typeof window.ClothoUI.applyViewBentoEffects === "function") {
-        window.ClothoUI.applyViewBentoEffects(container, { stagger: true });
+        window.ClothoUI.applyViewBentoEffects(container, { stagger: true, baseDelayMs: shouldVerticalPush ? 90 : 0 });
       }
 
       if (shouldVerticalPush && pushOverlay && pushGhost) {

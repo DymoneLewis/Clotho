@@ -1235,12 +1235,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     document.addEventListener("keydown", _edgeReturnEscHandler);
   }
 
-  function mountEdgeTocDom(moduleName, tabs = []) {
-    const existing = document.getElementById("agent-edge-toc");
-    if (existing) existing.remove();
-    const ret = document.getElementById("agent-edge-return");
-    if (ret) ret.remove();
-
+  function mountEdgeTocDom(moduleName, tabs = [], { animate = false } = {}) {
     const modMeta = AGENT_MOD_META[moduleName] || AGENT_MOD_META.drafts;
     const items = Array.isArray(tabs) && tabs.length
       ? tabs
@@ -1255,9 +1250,21 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
           },
         ];
 
+    const tabSig = `${moduleName}|${items.map((t) => `${t.id || ""}:${t.title || ""}:${t.progress ?? ""}`).join(";")}`;
+    const prevAside = document.getElementById("agent-edge-toc");
+    if (!animate && prevAside && prevAside.dataset.edgeSig === tabSig) {
+      return;
+    }
+    const hadEntering = Boolean(prevAside && prevAside.querySelector(".is-edge-entering"));
+    if (prevAside) prevAside.remove();
+    const ret = document.getElementById("agent-edge-return");
+    if (ret) ret.remove();
+
+    const shouldAnim = Boolean((animate || hadEntering) && !_prefersReducedMotion());
     const aside = document.createElement("aside");
     aside.id = "agent-edge-toc";
     aside.className = "agent-edge-toc";
+    aside.dataset.edgeSig = tabSig;
     aside.setAttribute("aria-label", `${modMeta.docLabel}快速翻页书签`);
     aside.innerHTML = `
       <div class="agent-edge-toc-stack">
@@ -1270,7 +1277,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
             return `
               <button
                 type="button"
-                class="agent-edge-tab ${isPrimary ? "is-primary" : ""}"
+                class="agent-edge-tab ${isPrimary ? "is-primary" : ""} ${shouldAnim ? "is-edge-entering" : ""}"
                 data-edge-idx="${idx}"
                 data-edge-id="${escapeHtml(t.id || "")}"
                 style="--edge-z:${z};--edge-i:${idx}"
@@ -1293,10 +1300,15 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
           .join("")}
       </div>
     `;
-    aside.querySelectorAll(".agent-edge-tab").forEach((btn) => {
+    aside.querySelectorAll(".agent-edge-tab").forEach((btn, idx) => {
+      if (shouldAnim) {
+        const clearEdge = () => btn.classList.remove("is-edge-entering");
+        btn.addEventListener("animationend", clearEdge, { once: true });
+        setTimeout(clearEdge, 580 + idx * 60);
+      }
       btn.onclick = () => {
-        const idx = Number(btn.dataset.edgeIdx || 0);
-        const targetTab = items[idx] || items[0];
+        const i = Number(btn.dataset.edgeIdx || 0);
+        const targetTab = items[i] || items[0];
         flipToDocFace(moduleName, targetTab);
       };
     });
@@ -1389,8 +1401,8 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     if (!container) return;
     state.agentFlipFace[moduleName] = "chat";
     const reqOpts = navCtx && navCtx.signal ? { signal: navCtx.signal } : {};
-    // Paint cached edge tabs immediately while refreshing fresh tabs in background
-    mountEdgeTocDom(moduleName, state.agentEdgeTabsByModule[moduleName] || []);
+    // Paint cached edge tabs immediately with staggered slide-in while refreshing fresh tabs silently in background
+    mountEdgeTocDom(moduleName, state.agentEdgeTabsByModule[moduleName] || [], { animate: true });
     refreshEdgeTabsForModule(moduleName, reqOpts);
     await renderAgentWorkspaceInto(container, moduleName, {
       navCtx,

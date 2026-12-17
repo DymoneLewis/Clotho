@@ -2582,6 +2582,56 @@ body.has-agent-edge-toc .view-container {
 .agent-edge-tab.is-primary {
   transform: translate3d(138px, 0, 0);
 }
+/* Staggered slide-in entrance for right-edge bookmark tabs */
+.agent-edge-tab.is-edge-entering {
+  animation: clothoEdgeTabDeal 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(80ms + var(--edge-i, 0) * 55ms);
+}
+.agent-edge-tab.is-primary.is-edge-entering {
+  animation-name: clothoEdgeTabDealPrimary;
+}
+@keyframes clothoEdgeTabDeal {
+  from {
+    opacity: 0;
+    transform: translate3d(268px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(148px, 0, 0);
+  }
+}
+@keyframes clothoEdgeTabDealPrimary {
+  from {
+    opacity: 0;
+    transform: translate3d(268px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(138px, 0, 0);
+  }
+}
+@media (max-width: 900px) {
+  .agent-edge-tab.is-edge-entering,
+  .agent-edge-tab.is-primary.is-edge-entering {
+    animation-name: clothoEdgeTabDealMobile;
+  }
+  @keyframes clothoEdgeTabDealMobile {
+    from {
+      opacity: 0;
+      transform: translate3d(0, -8px, 0) scale(0.96);
+    }
+    to {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-edge-tab.is-edge-entering,
+  .agent-edge-tab.is-primary.is-edge-entering {
+    animation: none !important;
+  }
+}
 .agent-edge-tab-notch {
   width: 3px;
   height: 24px;
