@@ -453,6 +453,27 @@ CREATE TABLE IF NOT EXISTS ai_discard_feedback (
 
 CREATE INDEX IF NOT EXISTS idx_discard_feedback_type_time ON ai_discard_feedback(target_type, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS feedback_items (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    username TEXT NOT NULL DEFAULT '',
+    display_name TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'bug' CHECK(category IN ('bug', 'feature', 'ux', 'question')),
+    module_name TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    contact TEXT NOT NULL DEFAULT '',
+    client_meta_json TEXT NOT NULL DEFAULT '{}',
+    github_repo TEXT NOT NULL DEFAULT '',
+    github_issue_number INTEGER NOT NULL DEFAULT 0,
+    github_issue_url TEXT NOT NULL DEFAULT '',
+    github_issue_state TEXT NOT NULL DEFAULT '',
+    sync_status TEXT NOT NULL DEFAULT 'pending_config',
+    sync_error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_goals_level_period ON goals(level, period_key);
 CREATE INDEX IF NOT EXISTS idx_kr_goal ON key_results(goal_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_date_status ON tasks(scheduled_date, status);
@@ -466,6 +487,7 @@ CREATE INDEX IF NOT EXISTS idx_agent_messages_sess ON agent_messages(session_id,
 CREATE INDEX IF NOT EXISTS idx_sched_ver_date ON schedule_versions(scheduled_date, version_num DESC);
 CREATE INDEX IF NOT EXISTS idx_user_memories_active ON user_memories(deleted_at, is_active, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_focus_sessions_status ON focus_sessions(status, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_feedback_items_user_created ON feedback_items(user_id, created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username);
 """
 

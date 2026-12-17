@@ -11,6 +11,7 @@
     growth: "成长档案",
     trash: "废弃箱",
     guide: "使用指南",
+    feedback: "意见反馈",
     settings: "系统设置",
   };
 

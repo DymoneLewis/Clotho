@@ -33,6 +33,8 @@ class Settings:
         self.vapid_email = os.getenv("VAPID_EMAIL", "mailto:notifications@clotho-server.top").strip()
         raw_admins = os.getenv("ADMIN_USERNAMES", "Dymone,owner")
         self.admin_usernames = {u.strip().lower() for u in raw_admins.split(",") if u.strip()} or {"dymone", "owner"}
+        self.github_feedback_repo = os.getenv("GITHUB_FEEDBACK_REPO", "DymoneLewis/Clotho").strip() or "DymoneLewis/Clotho"
+        self.github_feedback_token = os.getenv("GITHUB_FEEDBACK_TOKEN", "").strip()
 
         self.secret_key = self._load_or_create_secret_key()
         self._fernet = self._build_fernet(self.secret_key)

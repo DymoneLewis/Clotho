@@ -977,6 +977,9 @@
     syncExistingWebPushSubscriptionSilently,
   } = window.ClothoSettingsUI(_appCtx);
   const { maybeShowFirstLoginGuide, openClothoGuideModal, renderGuideView } = window.ClothoGuide(_appCtx);
+  const { renderFeedbackView } = window.ClothoFeedbackUI
+    ? window.ClothoFeedbackUI(_appCtx)
+    : { renderFeedbackView: () => {} };
 
   function renderAvatarInnerHtml(profile, sizePx = 26) {
     const p = profile || {};
@@ -2614,7 +2617,7 @@
   }
 
   // ---------- Navigation ----------
-  const VIEW_NAV_ORDER = ["today", "drafts", "goals", "dashboard", "reviews", "growth", "trash", "guide", "settings"];
+  const VIEW_NAV_ORDER = ["today", "drafts", "goals", "dashboard", "reviews", "growth", "trash", "guide", "feedback", "settings"];
   let _activeViewPushCleanup = null;
 
   function _clearActiveViewPush() {
@@ -2754,6 +2757,8 @@
         await renderTrashView(navCtx);
       } else if (viewName === "guide") {
         await renderGuideView(navCtx);
+      } else if (viewName === "feedback") {
+        await renderFeedbackView(navCtx);
       } else if (viewName === "settings") {
         await renderSettingsView(navCtx);
       }
