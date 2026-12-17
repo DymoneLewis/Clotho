@@ -284,7 +284,9 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
           return `
             <span class="focus-lg-slot ${isColon ? "is-colon" : "is-digit"}" data-slot-idx="${idx}" data-char="${escapeHtml(ch)}">
               <span class="focus-lg-sheen" aria-hidden="true"></span>
-              <span class="focus-lg-char is-current" data-ch="${escapeHtml(ch)}">${escapeHtml(ch)}</span>
+              <span class="focus-lg-glyph-wrap">
+                <span class="focus-lg-char is-current" data-ch="${escapeHtml(ch)}">${escapeHtml(ch)}</span>
+              </span>
             </span>
           `;
         })
@@ -299,8 +301,10 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
       if (prevChar === ch) return;
       slot.setAttribute("data-char", ch);
 
+      const glyphWrap = slot.querySelector(".focus-lg-glyph-wrap") || slot;
+
       if (!animate) {
-        const cur = slot.querySelector(".focus-lg-char.is-current");
+        const cur = glyphWrap.querySelector(".focus-lg-char.is-current");
         if (cur) {
           cur.textContent = ch;
           cur.setAttribute("data-ch", ch);
@@ -309,14 +313,14 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
       }
 
       // Clean any stale leaving nodes
-      slot.querySelectorAll(".focus-lg-char.is-leaving").forEach((el) => el.remove());
+      glyphWrap.querySelectorAll(".focus-lg-char.is-leaving").forEach((el) => el.remove());
 
-      const oldEl = slot.querySelector(".focus-lg-char.is-current");
+      const oldEl = glyphWrap.querySelector(".focus-lg-char.is-current");
       if (oldEl) {
         oldEl.classList.remove("is-current", "is-entering");
         oldEl.classList.add("is-leaving");
         setTimeout(() => {
-          if (oldEl.parentNode === slot) oldEl.remove();
+          if (oldEl.parentNode === glyphWrap) oldEl.remove();
         }, 460);
       }
 
@@ -324,7 +328,7 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
       newEl.className = "focus-lg-char is-current is-entering";
       newEl.setAttribute("data-ch", ch);
       newEl.textContent = ch;
-      slot.appendChild(newEl);
+      glyphWrap.appendChild(newEl);
 
       // Re-trigger Liquid Glass caustic sheen ripple on this digit slot
       slot.classList.remove("is-morphing");
@@ -642,6 +646,59 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
     overlay.setAttribute("aria-modal", "true");
     overlay.setAttribute("aria-label", "Clotho 专注时钟");
     overlay.innerHTML = `
+      <svg class="focus-lg-svg-defs" width="0" height="0" aria-hidden="true" focusable="false">
+        <defs>
+          <!-- Pure outer-only theme glows: thresholded solidMask punches 100% of glow out of settled frosted digits without amplifying faint blur fringes during morph -->
+          <filter id="focus-og-stars-dark" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB">
+            <feComponentTransfer in="SourceAlpha" result="solidMask"><feFuncA type="linear" slope="8" intercept="-2.2"/></feComponentTransfer>
+            <feGaussianBlur in="solidMask" stdDeviation="6.5" result="blur"/>
+            <feFlood flood-color="#e2c574" flood-opacity="0.42" result="tint"/>
+            <feComposite in="tint" in2="blur" operator="in" result="glow"/>
+            <feComposite in="glow" in2="solidMask" operator="out" result="outerOnly"/>
+            <feMerge><feMergeNode in="outerOnly"/><feMergeNode in="SourceGraphic"/></feMerge>
+          </filter>
+          <filter id="focus-og-stars-light" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB">
+            <feComponentTransfer in="SourceAlpha" result="solidMask"><feFuncA type="linear" slope="8" intercept="-2.2"/></feComponentTransfer>
+            <feGaussianBlur in="solidMask" stdDeviation="6" result="blur"/>
+            <feFlood flood-color="#a88332" flood-opacity="0.34" result="tint"/>
+            <feComposite in="tint" in2="blur" operator="in" result="glow"/>
+            <feComposite in="glow" in2="solidMask" operator="out" result="outerOnly"/>
+            <feMerge><feMergeNode in="outerOnly"/><feMergeNode in="SourceGraphic"/></feMerge>
+          </filter>
+          <filter id="focus-og-snow-dark" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB">
+            <feComponentTransfer in="SourceAlpha" result="solidMask"><feFuncA type="linear" slope="8" intercept="-2.2"/></feComponentTransfer>
+            <feGaussianBlur in="solidMask" stdDeviation="6.5" result="blur"/>
+            <feFlood flood-color="#8cc8ff" flood-opacity="0.38" result="tint"/>
+            <feComposite in="tint" in2="blur" operator="in" result="glow"/>
+            <feComposite in="glow" in2="solidMask" operator="out" result="outerOnly"/>
+            <feMerge><feMergeNode in="outerOnly"/><feMergeNode in="SourceGraphic"/></feMerge>
+          </filter>
+          <filter id="focus-og-snow-light" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB">
+            <feComponentTransfer in="SourceAlpha" result="solidMask"><feFuncA type="linear" slope="8" intercept="-2.2"/></feComponentTransfer>
+            <feGaussianBlur in="solidMask" stdDeviation="6" result="blur"/>
+            <feFlood flood-color="#2c74c4" flood-opacity="0.30" result="tint"/>
+            <feComposite in="tint" in2="blur" operator="in" result="glow"/>
+            <feComposite in="glow" in2="solidMask" operator="out" result="outerOnly"/>
+            <feMerge><feMergeNode in="outerOnly"/><feMergeNode in="SourceGraphic"/></feMerge>
+          </filter>
+          <filter id="focus-og-off-dark" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB">
+            <feComponentTransfer in="SourceAlpha" result="solidMask"><feFuncA type="linear" slope="8" intercept="-2.2"/></feComponentTransfer>
+            <feGaussianBlur in="solidMask" stdDeviation="6" result="blur"/>
+            <feFlood flood-color="#e6ebf2" flood-opacity="0.28" result="tint"/>
+            <feComposite in="tint" in2="blur" operator="in" result="glow"/>
+            <feComposite in="glow" in2="solidMask" operator="out" result="outerOnly"/>
+            <feMerge><feMergeNode in="outerOnly"/><feMergeNode in="SourceGraphic"/></feMerge>
+          </filter>
+          <filter id="focus-og-off-light" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB">
+            <feComponentTransfer in="SourceAlpha" result="solidMask"><feFuncA type="linear" slope="8" intercept="-2.2"/></feComponentTransfer>
+            <feGaussianBlur in="solidMask" stdDeviation="5.5" result="blur"/>
+            <feFlood flood-color="#1d2229" flood-opacity="0.22" result="tint"/>
+            <feComposite in="tint" in2="blur" operator="in" result="glow"/>
+            <feComposite in="glow" in2="solidMask" operator="out" result="outerOnly"/>
+            <feMerge><feMergeNode in="outerOnly"/><feMergeNode in="SourceGraphic"/></feMerge>
+          </filter>
+        </defs>
+      </svg>
       <canvas id="clotho-focus-canvas" class="focus-zen-canvas" aria-hidden="true"></canvas>
 
       <div class="focus-zen-stage" id="focus-zen-stage">
