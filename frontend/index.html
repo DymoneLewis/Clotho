@@ -12,13 +12,13 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg?v=6" />
   <link rel="apple-touch-icon" sizes="192x192" href="/icons/icon-192.png?v=1" />
-  <script src="/js/theme-boot.js?v=115"></script>
-  <script src="/js/i18n.js?v=115"></script>
-  <link rel="stylesheet" href="/css/tokens.css?v=115" />
-  <link rel="stylesheet" href="/css/layout.css?v=115" />
-  <link rel="stylesheet" href="/css/components.css?v=115" />
-  <link rel="stylesheet" href="/css/views.css?v=115" />
-  <link rel="stylesheet" href="/css/agent.css?v=115" />
+  <script src="/js/theme-boot.js?v=117"></script>
+  <script src="/js/i18n.js?v=117"></script>
+  <link rel="stylesheet" href="/css/tokens.css?v=117" />
+  <link rel="stylesheet" href="/css/layout.css?v=117" />
+  <link rel="stylesheet" href="/css/components.css?v=117" />
+  <link rel="stylesheet" href="/css/views.css?v=117" />
+  <link rel="stylesheet" href="/css/agent.css?v=117" />
 </head>
 <body>
   <!-- Interactive Starry Sky Dynamic Poster Background -->
@@ -149,16 +149,16 @@
             <svg class="nav-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.2h11"/><path d="M5.8 4.2V2.9a.7.7 0 0 1 .7-.7h3a.7.7 0 0 1 .7.7v1.3"/><path d="M3.8 4.2l.7 8.9a1.1 1.1 0 0 0 1.1 1h4.8a1.1 1.1 0 0 0 1.1-1l.7-8.9"/><path d="M6.6 7v4.4M9.4 7v4.4"/></svg>
             <span>废弃箱</span>
           </button>
-        </nav>
-
-        <div class="sidebar-footer">
-          <button class="nav-item sidebar-guide-nav" data-view="guide" title="查看 Clotho 使用指南">
-            <svg class="nav-svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M3.2 4.4A2.2 2.2 0 0 1 5.4 2.8h4.2a2.4 2.4 0 0 1 2.4 2.4v11.6a1.8 1.8 0 0 0-1.8-1.8H3.2V4.4Z"/>
-              <path d="M16.8 4.4A2.2 2.2 0 0 0 14.6 2.8h-2.2a2.4 2.4 0 0 0-2.4 2.4v11.6a1.8 1.8 0 0 1 1.8-1.8h5V4.4Z"/>
+          <button class="nav-item" data-view="guide" title="查看 Clotho 使用指南">
+            <svg class="nav-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.6 3.5A1.8 1.8 0 0 1 4.4 2.2h3.4a1.9 1.9 0 0 1 1.9 1.9v9.3a1.4 1.4 0 0 0-1.4-1.4H2.6V3.5Z"/>
+              <path d="M13.4 3.5A1.8 1.8 0 0 0 11.6 2.2H9.8A1.9 1.9 0 0 0 7.9 4.1v9.3a1.4 1.4 0 0 1 1.4-1.4h4.1V3.5Z"/>
             </svg>
             <span>使用指南</span>
           </button>
+        </nav>
+
+        <div class="sidebar-footer">
           <button class="sidebar-status-row" id="active-model-pill" title="点击切换内置模型">
             <span class="status-dot"></span>
             <span class="status-text" id="active-model-text">未配置模型</span>
@@ -175,7 +175,7 @@
         <button class="liquid-quick-btn" id="sidebar-settings-btn" data-view="settings" title="系统设置" aria-label="系统设置">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
         </button>
-        <button class="liquid-quick-btn" id="theme-toggle-btn" title="切换深浅色主题" aria-label="切换主题">
+        <button class="liquid-quick-btn" id="theme-toggle-btn" title="切换主题与深浅模式" aria-label="切换主题与深浅模式" aria-expanded="false" aria-haspopup="dialog">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55"><path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.5 5.5 0 1 0 7 7Z"/></svg>
         </button>
         <button class="liquid-quick-btn" id="notif-bell-btn" title="提醒与通知记录" aria-label="提醒与通知记录">
@@ -290,18 +290,18 @@
   <!-- Subtle Floating Toast (Live Region) -->
   <div id="toast-container" class="toast-container" role="status" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="/js/starfield.js?v=115"></script>
-  <script src="/js/local-store.js?v=115"></script>
-  <script src="/js/api.js?v=115"></script>
-  <script src="/js/pickers.js?v=115"></script>
-  <script src="/js/components.js?v=115"></script>
-  <script src="/js/ui-kit.js?v=115"></script>
-  <script src="/js/focus-clock.js?v=115"></script>
-  <script src="/js/agent-ui.js?v=115"></script>
-  <script src="/js/analytics-ui.js?v=115"></script>
-  <script src="/js/growth-ui.js?v=115"></script>
-  <script src="/js/settings-ui.js?v=115"></script>
-  <script src="/js/guide.js?v=115"></script>
-  <script src="/js/app.js?v=115"></script>
+  <script src="/js/starfield.js?v=117"></script>
+  <script src="/js/local-store.js?v=117"></script>
+  <script src="/js/api.js?v=117"></script>
+  <script src="/js/pickers.js?v=117"></script>
+  <script src="/js/components.js?v=117"></script>
+  <script src="/js/ui-kit.js?v=117"></script>
+  <script src="/js/focus-clock.js?v=117"></script>
+  <script src="/js/agent-ui.js?v=117"></script>
+  <script src="/js/analytics-ui.js?v=117"></script>
+  <script src="/js/growth-ui.js?v=117"></script>
+  <script src="/js/settings-ui.js?v=117"></script>
+  <script src="/js/guide.js?v=117"></script>
+  <script src="/js/app.js?v=117"></script>
 </body>
 </html>

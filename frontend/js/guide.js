@@ -1,14 +1,13 @@
-/* Clotho — Diataxis & Plain-Language Modular Handbook & First-Run Welcome (v114) */
+/* Clotho — Long-Form Editorial Blog Documentation & First-Run Welcome (v116) */
 window.ClothoGuide = function initClothoGuide(ctx) {
   const { escapeHtml } = window.ClothoAPI;
   const { openModal, closeModal } = window.ClothoUI;
   const { state, switchView } = ctx;
 
   function renderRichText(text) {
-    return escapeHtml(String(text || "")).replace(
-      /\*\*([^*]+)\*\*/g,
-      '<strong class="guide-ui-term">$1</strong>'
-    );
+    return escapeHtml(String(text || ""))
+      .replace(/\*\*([^*]+)\*\*/g, '<strong class="guide-ui-term">$1</strong>')
+      .replace(/`([^`]+)`/g, '<code class="guide-inline-code">$1</code>');
   }
 
   function getGuideUserKey() {
@@ -32,475 +31,635 @@ window.ClothoGuide = function initClothoGuide(ctx) {
     }, 360);
   }
 
-  function buildGuideModules() {
+  function renderTableHtml(table) {
+    if (!table || !Array.isArray(table.headers) || !Array.isArray(table.rows)) return "";
+    return `
+      ${table.intro ? `<p class="guide-table-intro">${renderRichText(table.intro)}</p>` : ""}
+      <div class="guide-table-wrap">
+        <table class="guide-prose-table">
+          <thead>
+            <tr>${table.headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("")}</tr>
+          </thead>
+          <tbody>
+            ${table.rows
+              .map(
+                (row) => `<tr>${row.map((cell) => `<td>${renderRichText(cell)}</td>`).join("")}</tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  function renderBlockHtml(block) {
+    if (!block) return "";
+    if (block.type === "p") {
+      return `<p class="guide-p">${renderRichText(block.text)}</p>`;
+    }
+    if (block.type === "h3") {
+      return `<h3 class="guide-h3" id="${escapeHtml(block.id || "")}">${escapeHtml(block.text)}</h3>`;
+    }
+    if (block.type === "callout") {
+      return `
+        <aside class="guide-callout">
+          ${block.title ? `<div class="guide-callout-title">${escapeHtml(block.title)}</div>` : ""}
+          <p class="guide-callout-text">${renderRichText(block.text)}</p>
+        </aside>
+      `;
+    }
+    if (block.type === "quote") {
+      return `<blockquote class="guide-quote">${renderRichText(block.text)}</blockquote>`;
+    }
+    if (block.type === "table") {
+      return renderTableHtml(block);
+    }
+    if (block.type === "ul" || block.type === "ol") {
+      const tag = block.type;
+      const cls = tag === "ol" ? "guide-ol" : "guide-ul";
+      const itemsHtml = (block.items || [])
+        .map((item) => {
+          if (typeof item === "string") {
+            return `<li>${renderRichText(item)}</li>`;
+          }
+          return `<li><strong class="guide-item-lead">${escapeHtml(item.term)}</strong>：${renderRichText(item.desc)}</li>`;
+        })
+        .join("");
+      return `
+        ${block.lead ? `<p class="guide-list-lead">${renderRichText(block.lead)}</p>` : ""}
+        <${tag} class="${cls}">${itemsHtml}</${tag}>
+      `;
+    }
+    return "";
+  }
+
+  function buildGuideChapters() {
     return [
       {
-        id: "start",
-        badge: "快速上手",
-        shortLabel: "快速上手",
-        title: "选对交互模式，接通 AI 模型",
-        subtitle: "先选顺手的操作方式，再接上 AI 模型，就能用 Clotho 规划每一天",
+        id: "guide-start",
+        tocLabel: "快速上手",
+        chapterTag: "入门篇",
+        title: "快速上手：认识两种交互模式并接通 AI 模型",
         ctaLabel: "去配置 AI 模型",
         ctaAction: () => {
           state.settingsTab = "models";
           switchView("settings");
         },
-        icon: `<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.5l1.6 4.4 4.4 1.6-4.4 1.6L10 14.5l-1.6-4.4L4 8.5l4.4-1.6L10 2.5Z"/><path d="M15.4 13.4l.7 1.9 1.9.7-1.9.7-.7 1.9-.7-1.9-1.9-.7 1.9-.7.7-1.9Z"/></svg>`,
-        sections: [
+        blocks: [
           {
-            heading: "两种模式怎么选",
-            lead: "顶栏左上角有 **传统** 与 **对话** 切换开关，系统默认进入 **传统** 模式，两种模式数据完全互通：",
-            ordered: false,
-            items: [
-              {
-                term: "对话模式",
-                desc: "像聊天一样说出想法。当你还没理清思路时，Clotho 用选择题帮你拆目标、定计划、调日程。页面右侧的书签悬停看完整标题，点一下向左翻出详情页，点 **返回会话** 或按 Esc 回到对话。",
-              },
-              {
-                term: "传统模式",
-                desc: "所有表单、时间轴、看板与文档直接展开。当你目标已经清楚、习惯自己动手细调时，这种模式信息更直观。",
-              },
+            type: "p",
+            text: "Clotho 的核心思路很朴素：先定清楚长期想做成什么，再把大目标一步步拆进年、月、周和每天的日程里，遇到临时打断就随时重排，周末用真实完成数据做复盘。你不需要先学一套复杂的方法论，只要按自己当下的状态挑一种顺手的模式就能开始。",
+          },
+          {
+            type: "h3",
+            id: "guide-start-modes",
+            text: "两种交互模式怎么选",
+          },
+          {
+            type: "p",
+            text: "系统默认进入 **传统** 模式。无论你停在哪个页面，都可以点顶栏左上角的 **传统 / 对话** 开关自由切换，两种模式读写的是同一份日程、计划、目标与复盘数据，切换不会丢失任何记录。",
+          },
+          {
+            type: "table",
+            intro: "以下对比帮助你决定当下用哪种模式更顺手：",
+            headers: ["交互模式", "页面形态", "最适合的场景"],
+            rows: [
+              [
+                "**对话模式**",
+                "日程页采用无外框的沉浸式时钟与聊天界面，计划、目标与复盘页居中对话、右侧贴边书签查阅文档",
+                "脑子里只有模糊想法、不知道怎么拆步骤，或刚起床、临时被打断想快速让 Clotho 帮你想方案",
+              ],
+              [
+                "**传统模式**",
+                "直接展开完整的表单、列表、时间轴、看板与双栏文档视图",
+                "今天要做什么已经很清楚，习惯自己直接新建、拖拽编辑、对照文档做精细调整",
+              ],
             ],
           },
           {
-            heading: "3 步接通 AI 模型",
-            lead: "使用 AI 规划和动态重排前，先按下面步骤完成配置：",
-            ordered: true,
+            type: "h3",
+            id: "guide-start-models",
+            text: "4 步接通你的 AI 模型",
+          },
+          {
+            type: "p",
+            text: "在使用 AI 拆解目标、生成三档计划草案、动态重排和周期复盘前，需要先接入至少一个大模型。Clotho 支持 OpenAI、Google Gemini、DeepSeek、Anthropic Claude、OpenRouter，以及自定义 OpenAI 兼容接口和本地 Ollama，配置弹窗里已经附带了各家获取 API 密钥的指引和直达链接。",
+          },
+          {
+            type: "ol",
+            lead: "按以下顺序完成首次模型配置：",
             items: [
-              "打开 **系统设置**，在 **AI 模型管理** 点右上角 **+ 添加模型**。",
-              "选一家常用厂商，例如 OpenAI、Google Gemini、DeepSeek、Anthropic Claude、OpenRouter，或自定义 OpenAI 兼容接口与本地 Ollama，按弹窗指引获取并填入 API 密钥后保存。",
-              "点卡片上的 **测试连通**，看到连通成功提示即可开始使用。担心单家服务拥堵时，再添一个备用模型，勾选允许自动回退并点 **保存路由配置**；就算上游 AI 暂时不可用，日程重排也会切到本地规则引擎，照样排出不撞时间的日程。",
+              "点左下角的 **系统设置** 图标，在 **系统设置** 分区下找到 **AI 模型管理**，点右上角 **+ 添加模型**。",
+              "选择你常用的模型厂商，按弹窗内指引填入 API 密钥并选好模型名称，点保存后列表中会出现对应的模型卡片。",
+              "点模型卡片上的 **测试连通**。看到连通成功提示，就说明模型已经可以正常工作。",
+              "如果担心单家服务偶发限流或拥堵，再添加一个备用模型，在下方 **分场景模型路由** 中勾选允许自动回退并点 **保存路由配置**。即便所有上游 AI 暂时都连不上，日程重排也会自动降级到本地规则引擎，照样帮你排出不撞时间的安排。",
             ],
           },
         ],
       },
       {
-        id: "today",
-        badge: "模块一",
-        shortLabel: "日程安排",
-        title: "日程安排",
-        subtitle: "管理今天的每一项任务，临时有变化时随时重排",
+        id: "guide-today",
+        tocLabel: "一、日程安排",
+        chapterTag: "模块一",
+        title: "日程安排：从早起规划到晚间收尾",
         ctaLabel: "打开日程安排",
         ctaAction: () => switchView("today"),
-        icon: `<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="14" height="13" rx="2.5"/><path d="M3 8h14M6.8 2.2v2.6M13.2 2.2v2.6"/></svg>`,
-        sections: [
+        blocks: [
           {
-            heading: "它能帮你做什么",
-            lead: "这一页汇总今天的执行清单、计时工具与重排对比：",
-            ordered: false,
+            type: "p",
+            text: "日程安排是你每天打开次数最多的工作台。很多人的计划之所以坚持不下去，并不是不够努力，而是计划太死板——早上晚起半小时、下午临时插一个会，整张清单就全乱了。Clotho 把每日执行和临时重排合在同一个模块里，让你顺着一天的真实变化随时微调。",
+          },
+          {
+            type: "h3",
+            id: "guide-today-momentum",
+            text: "对话模式下的沉浸式布局与悬浮日程面板",
+          },
+          {
+            type: "p",
+            text: "切到 **对话** 模式进入 **日程安排** 后，页面去掉了厚重的卡片边框，直接透出当前的星空、落雪或静态主题背景。页面正中是大号实时时钟与随时间变化的招呼语，下方提出今天的焦点问题，紧接着是常用快捷指令与你的输入框，打开就能直接开始聊。",
+          },
+          {
+            type: "ul",
+            lead: "配合界面左右两个轻巧入口，你可以边聊边核对日程：",
             items: [
               {
-                term: "列表与多列时间轴",
-                desc: "列表与时间轴视图随时切换。同一时段有两件事时，时间轴自动并排显示不遮挡，并标出当前时间线。",
+                term: "顶栏历史记录按钮",
+                desc: "紧靠在顶栏 **传统 / 对话** 切换开关右侧。点开后向下浮出历史会话抽屉，可以随时切回之前聊过的日程对话或点 **+ 新对话** 回到清爽的时钟首页，展开时不会晃动中间的时钟。",
               },
               {
-                term: "三种排布方式",
-                desc: "支持精确到分钟的时间块与锁定防挪动、只定上午下午晚间的松散时段，以及按每天、工作日、每周末、每周自动重复的固定日程。",
-              },
-              {
-                term: "一句话建任务与双栏重排",
-                desc: "新建任务弹窗顶部输入一句话，AI 自动帮你填好标题、时间与时长。重排时日程区一分为二，左旧右新，你可以整套选，也可以两边挑着混搭。",
-              },
-              {
-                term: "系统自检与习惯转正",
-                desc: "双栏对比顶部有可折叠的 **系统自检与记忆生效** 提示条，列出本次生效的个人习惯与冲突修正。同类废弃原因填写 2 次以上时，系统弹出卡片询问是否记成长期习惯。",
-              },
-              {
-                term: "粒子专注时钟与版本回退",
-                desc: "顶部票据卡点 **✦ 粒子专注** 可开正计时、倒计时或番茄钟，结束写一句感想自动更新进度；点 **做完了** 会撕开票据收尾。每次重排留存历史版本随时可退回，右下角悬浮球水位随今日完成度上升。",
+                term: "右侧悬浮日程面板",
+                desc: "点屏幕右侧贴边的日程书签，书签会平滑展开为一个悬浮面板，标题实时显示 **今日日程** 的已完成数与总日程数。面板默认以 **时间轴** 视图呈现，顶部按钮可一键切到 **列表** 视图，点右上角关闭图标或按 `Esc` 即可收起。你在面板里可以直接修改任务状态、填写进展、锁定或延期，状态变更后标题里的完成数会立刻同步更新。",
               },
             ],
           },
           {
-            heading: "日常怎么用",
-            lead: "按一天的执行节奏，参考以下做法：",
-            ordered: true,
+            type: "h3",
+            id: "guide-today-modes",
+            text: "三种排布方式与多列时间轴",
+          },
+          {
+            type: "p",
+            text: "并不是每一件事都需要精确到几点几分。Clotho 支持在同一天里混用三种排布方式，并且时间轴遇到同一时段重叠的多件事时会自动分列并排显示，不会互相遮挡，同时用一条实时移动的时间线标出当下所处的位置。",
+          },
+          {
+            type: "ul",
+            lead: "你可以按任务性质选择最合适的排布方式：",
             items: [
-              "早上醒来还没排日程时，在 **对话** 模式说一句今天想先做什么、几点有会，或在 **传统** 模式点选标签云图并输入变化提交，对比双栏方案后采纳。",
-              "准备开工时，点顶部票据卡的 **✦ 粒子专注** 进入计时。半路有急事插队，直接告诉 Clotho，系统会截断当前任务并把剩余部分拆分续做。",
-              "晚上收尾时，松散时段任务点 **快速结算** 勾选完成项，未完成事项点延期图标顺延到明天。",
+              {
+                term: "精确时间块与锁定",
+                desc: "适合会议、课程或需要整段专注的工作。点击锁形图标可以锁定时间块，后续 AI 动态重排时不会挪动已经锁定的安排。",
+              },
+              {
+                term: "松散时段与快速结算",
+                desc: "适合家务、阅读、零碎回复这类不想被精确时刻绑住的事。只需指定上午、下午或晚间，并列几条子待办；时段结束后点 **快速结算**，勾一勾做完的条目就能低成本更新进展。",
+              },
+              {
+                term: "周期性固定日程",
+                desc: "新建或编辑任务时选择每天、工作日、每周末或每周重复，系统会自动按周期为你生成对应日程，免去反复手动录入。",
+              },
+            ],
+          },
+          {
+            type: "h3",
+            id: "guide-today-reschedule",
+            text: "自然语言建任务、双栏重排与粒子专注时钟",
+          },
+          {
+            type: "p",
+            text: "不想逐项填表单时，在新建任务弹窗顶部直接输入一句自然语言，例如明天下午两点半开两小时评审会，AI 会自动帮你拆出标题、开始时间、时长和优先级。如果当天出现突发状况需要重排，系统会把传统日程区一分为二，左边保留原安排，右边展示新方案，你可以直接采纳整套新方案，也可以在左右两栏里按条挑着混搭。",
+          },
+          {
+            type: "p",
+            text: "双栏重排顶部有一条可折叠的 **系统自检与记忆生效** 提示条，透明列出这次排程套用了哪些个人习惯、自动修正了哪些时间冲突。如果你连续两次以上因为类似原因废弃重排建议，例如多次写明晚上不想排高强度运动，系统会弹出一条轻量确认卡，问你是否把它转正为长期习惯。",
+          },
+          {
+            type: "p",
+            text: "准备投入某一项任务时，点顶部票据卡的 **✦ 粒子专注** 开启沉浸专注时钟，可选正计时、倒计时或番茄钟。计时结束随手记一句感想，系统自动更新任务进展；点 **做完了** 会触发票据撕开收尾动效。每次重排都会留存一份日程版本快照，觉得不如旧版时可以随时退回。",
+          },
+          {
+            type: "ol",
+            lead: "按一天的节奏，推荐这样串联使用日程安排：",
+            items: [
+              "早上醒来打开 **日程安排**，在对话里发一句「我刚醒，今天想先推进画画，下午 3 点临时加了个会」，或在传统模式点选标签云图提交变化，对比方案后确认采纳。",
+              "开工时点开第一项任务的 **✦ 粒子专注** 专心推进；半路被紧急事务打断时，直接告诉 Clotho，系统会截断当前任务并把剩余部分拆分续排到后面。",
+              "随时点右侧书签展开悬浮日程面板勾选完成状态，观察达成数稳步往上走。",
+              "晚上收尾时，对松散时段任务点 **快速结算**，没做完的事项点延期图标温和顺延到明天。",
             ],
           },
         ],
       },
       {
-        id: "drafts",
-        badge: "模块二",
-        shortLabel: "计划拟定",
-        title: "计划拟定",
-        subtitle: "把年、月、周、日的计划串成一条线，一次对比三种节奏",
+        id: "guide-drafts",
+        tocLabel: "二、计划拟定",
+        chapterTag: "模块二",
+        title: "计划拟定：把年、月、周、日串成一条线",
         ctaLabel: "打开计划拟定",
         ctaAction: () => switchView("drafts"),
-        icon: `<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.8h7.5l3.5 3.5V16a1.2 1.2 0 0 1-1.2 1.2h-9.8A1.2 1.2 0 0 1 3.3 16V4a1.2 1.2 0 0 1 1.2-1.2Z"/><path d="M11.6 2.8v3.8h3.8M6.5 10.2h7M6.5 13.4h4.5"/></svg>`,
-        sections: [
+        blocks: [
           {
-            heading: "它能帮你做什么",
-            lead: "生成计划前，Clotho 会先读取上级已采纳计划、活跃目标缺口、近 7 天重排记录与长期习惯：",
-            ordered: false,
+            type: "p",
+            text: "很多人写周计划时容易拍脑袋：要么把日程塞得像机器一样满，执行两天就崩；要么忘了这个月真正该推进的核心目标。Clotho 的 **计划拟定** 模块覆盖年、月、周、日四个维度，在你起草低维度计划前，系统会自动读取你已经采纳的上级计划、活跃目标的进度缺口、本周期已过天数的真实完成情况、近 7 天动态重排记录、历史废弃原因以及长期个人习惯，从源头避免重复安排和过度透支。",
+          },
+          {
+            type: "h3",
+            id: "guide-drafts-features",
+            text: "标签云图、三档节奏对比与视图切换",
+          },
+          {
+            type: "ul",
+            lead: "拟定一份靠谱的计划时，你可以充分利用下面几项设计：",
             items: [
               {
-                term: "目标标签云图",
-                desc: "把对应周期的目标浓缩成方形标签块。进度越落后的标签块越大，按你想优先推进的顺序点选就能定调，补充输入框支持加粗、高亮与列表排版。",
+                term: "目标标签云图与富文本诉求",
+                desc: "传统模式顶部会根据对应周期的目标达成率生成方形关键词云图。进度越落后的标签，方块越大，一眼提醒你哪条主线最需要补课；按你打算优先推进的顺序点选标签块，再在下方富文本输入框用加粗、高亮或列表补充特别要求即可。",
               },
               {
-                term: "三档推进方案对比",
-                desc: "一次产出硬核、普通、休闲三套方案。点开任意一档，可查看方案节奏、预计达成时长、按期完成风险，以及用色段标出当前进度与预计增量的目标进度条。",
+                term: "硬核、普通、休闲三档方案对比",
+                desc: "每次生成计划草案都会同步给出三档节奏方案。点开任意一档卡片，可以清晰看到方案节奏说明、预计达成目标所需时长、按期达成的风险提示，以及用不同色段标出当前进度与预计增量的目标进度条，方便你按精力实情做取舍。",
               },
               {
-                term: "文档与清单互切",
-                desc: "正文右上角点 **切换成结构化任务清单** 或 **切换成计划文档**，清单按上午下午晚间、周一到周日或按周按月自动分组。",
+                term: "计划文档与结构化任务清单互切",
+                desc: "草案正文右上角提供视图切换图标，点 **切换成结构化任务清单** 或 **切换成计划文档** 即可无缝切换。任务清单会自动按周期粒度分组，日计划分上午下午晚间，周计划分周一到周日，月计划按周分组，年计划按月分组。",
               },
               {
-                term: "现实负载体检与微挑战",
-                desc: "在 **对话** 模式拟定计划时，系统先给出近 7 天真实投入体检，防止排得过满；采纳后还能顺手领一个来自 **成长档案** 的微挑战热身。",
+                term: "现实负载体检与顺手领微挑战",
+                desc: "在 **对话** 模式下起草计划时，Clotho 会先亮出你近 7 天的真实投入与完成率作为 **现实负载体检**，帮你把预期拉回地面；方案采纳落盘后，还会从 **成长档案** 同步推荐 3 个轻量微挑战，顺手领一个热身就能自动加入今日日程。",
               },
             ],
           },
           {
-            heading: "怎么制定下一周期计划",
-            lead: "以周日晚制定下周计划为例：",
-            ordered: true,
+            type: "h3",
+            id: "guide-drafts-howto",
+            text: "周日晚制定下周计划的完整流程",
+          },
+          {
+            type: "ol",
+            lead: "每周日晚花几分钟把下周节奏定下来：",
             items: [
-              "进入 **计划拟定**，先将计划周期选为周计划。",
-              "在 **对话** 模式直接说出下周重点并回答选择题，或在 **传统** 模式点选标签云图、填好特别要求后提交。",
-              "等待右上角 **AI 队列** 生成完成，横向对比硬核、普通、休闲三档的预期推进，选中最贴合状态的一档采纳。",
-              "如果方案不符合预期，点废弃并写下原因，后续生成会自动避开这类安排。",
+              "打开 **计划拟定**，先将计划周期选为周计划。",
+              "在 **对话** 模式里直接说说下周想重点推进的事以及哪几天会比较忙，回答 Clotho 提出的几道开放选择题；习惯填表的话，在 **传统** 模式依次点选标签云图并写下特别要求后提交。",
+              "生成任务会在后台运行，切去别的页面也不会中断。等右上角 **AI 队列** 提示完成后回来查看草案，依次切过硬核、普通、休闲三档卡片对比预期推进和风险说明。",
+              "选中最符合你下周精力状态的一档点采纳，日程就会正式写入对应日期。如果整版都不合心意，点废弃并写下原因，系统会记入参考记录，下次生成自动避开类似排法。",
             ],
           },
         ],
       },
       {
-        id: "goals",
-        badge: "模块三",
-        shortLabel: "目标制定",
-        title: "目标制定",
-        subtitle: "把模糊想法拆成看得见进度的年、月、周目标",
+        id: "guide-goals",
+        tocLabel: "三、目标制定",
+        chapterTag: "模块三",
+        title: "目标制定：把模糊愿望拆成看得见的进度",
         ctaLabel: "打开目标制定",
         ctaAction: () => switchView("goals"),
-        icon: `<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7.2"/><circle cx="10" cy="10" r="3.4"/><circle cx="10" cy="10" r="0.9" fill="currentColor" stroke="none"/></svg>`,
-        sections: [
+        blocks: [
           {
-            heading: "它能帮你做什么",
-            lead: "Clotho 用目标与关键结果管理长期方向，界面上写作 OKR 与 KR：",
-            ordered: false,
+            type: "p",
+            text: "「今年想变健康」「想把画画学好」这类念头之所以容易不了了之，是因为它们缺少明确的衡量标准。Clotho 用目标与关键结果的方法帮你管理年、月、周三层方向，界面上简称 OKR 与 KR：目标用来定方向，关键结果用来写清楚怎么才算做到，并给每条关键结果分配权重。",
+          },
+          {
+            type: "h3",
+            id: "guide-goals-core",
+            text: "对话共创、层级拆解与年度标签体系",
+          },
+          {
+            type: "ul",
+            lead: "不用自己对着空白表单硬凑标准格式，这个模块提供三条捷径：",
             items: [
               {
-                term: "对话共创目标",
-                desc: "不知道怎么量化时，用大白话说出愿望，例如今年想系统学画画或坚持健身，AI 会用选择题帮你明确衡量标准与每条关键结果的权重。",
+                term: "用大白话聊出量化目标",
+                desc: "在 **对话** 模式点 **+ 新建目标对话**，或在 **传统** 模式点 **AI 生成年度目标**，像平时聊天一样说出想法。AI 会把需要你拍板的地方整理成选择题，也支持自由补充，聊两三轮就能整理出带验收标准和权重的年度目标。",
               },
               {
-                term: "年度拆月度与周度归类",
-                desc: "定好年度目标后可直接拆出月度目标与关键结果。如果先写了周目标、后面才补月目标，点周目标卡片上的 **关联月度 OKR** 再点 **一键关联**，进度会自动向上汇总。",
+                term: "年度拆月度与周度一键归类",
+                desc: "年度目标确定后，可以直接从卡片拆解出对应的月度目标和关键结果。如果你某周先随手记了周目标、后面才补上月度目标，在未归类的周目标卡片上点 **关联月度 OKR**，选好对应月目标再点 **一键关联**，进度就会层层向上汇总。",
               },
               {
-                term: "年度目标标签",
-                desc: "每年最多维护 12 个精炼标签，建年目标时自动提炼，月与周目标自动复用。点顶部 **目标标签** 可改名、管理或让 AI 为历史目标补全标签，同时驱动计划云图与成长档案技能树。",
+                term: "年度 12 标签串联全系统",
+                desc: "每个年度最多维护 12 个精炼的目标标签，制定年目标时由 AI 自动提炼，制定月和周目标时自动复用现有标签。点页面顶部 **目标标签** 可以随时改名、整理或为历史老目标一键补全标签。这套标签同时驱动计划拟定的关键词云图与成长档案的一万小时技能树。",
               },
             ],
           },
           {
-            heading: "怎么搭建你的目标体系",
-            lead: "第一次梳理目标时，按从大到小的顺序操作最清晰：",
-            ordered: true,
+            type: "ol",
+            lead: "第一次搭建自己的目标体系时，按从大到小的顺序最清晰：",
             items: [
-              "进入 **目标制定**，在 **对话** 模式点 **+ 新建目标对话**，或在 **传统** 模式点 **AI 生成年度目标**，聊出 2 到 4 个年度核心目标与具体验收标准。",
-              "采纳年度目标后，在卡片上拆解出本月的重点目标，把长期方向落到这个月。",
-              "如果有尚未归类的周目标，点卡片上的 **关联月度 OKR** 把它归入对应的月度目标。",
+              "先定 2 到 4 个年度核心目标，把模糊愿望落到可衡量的关键结果上，同时顺带建好你的年度目标标签。",
+              "采纳年度目标后，立刻拆出这个月最值得先推的月度目标，避免年度愿望悬在半空。",
+              "每逢周初补充或关联本周目标，让每天日程清单里的每一项行动都能往上找到归属。",
             ],
           },
         ],
       },
       {
-        id: "dashboard",
-        badge: "模块四",
-        shortLabel: "执行看板",
-        title: "执行看板",
-        subtitle: "用直观图表汇总执行情况，看清自己真实的完成节奏",
+        id: "guide-dashboard",
+        tocLabel: "四、执行看板",
+        chapterTag: "模块四",
+        title: "执行看板：看懂自己的真实节奏与负荷",
         ctaLabel: "打开执行看板",
         ctaAction: () => switchView("dashboard"),
-        icon: `<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 16.5V10.5M7.8 16.5V6.5M12.2 16.5V8.8M16.5 16.5V4"/></svg>`,
-        sections: [
+        blocks: [
           {
-            heading: "它能帮你做什么",
-            lead: "看板中的每项数字都来自你真实的任务打卡与重排记录：",
-            ordered: false,
+            type: "p",
+            text: "执行看板不是用来给你制造打卡压力的成绩单，而是一面帮你诚实观察自己时间去向的镜子。页面上所有数字都直接来自你真实的任务打卡、专注计时和动态重排记录，支持按日、周、月、年四个时间尺度回看任意历史周期。",
+          },
+          {
+            type: "ul",
+            lead: "看板上最值得关注的四组信息如下：",
             items: [
-              {
-                term: "按日、周、月、年切换",
-                desc: "顶部可切换到任意历史周期，也能直接回到当前周期。",
-              },
               {
                 term: "核心执行指标",
-                desc: "集中展示总完成率、最高优先级任务也就是界面上标为 P0 的达成率、顺延率，以及累计专注时长。",
+                desc: "一眼呈现总完成率、最高优先级任务也就是界面上标为 P0 的达成率、顺延率，以及累计专注投入时长。总完成率偶尔不高没关系，只要 P0 达成率稳住，核心主线就在向前推。",
               },
               {
-                term: "趋势与重排归因",
-                desc: "每日趋势图同时展示完成件数与完成率曲线；下方汇总活跃目标进度，并列出本周期每一次延期、紧急插队、拆分与取消的原因。",
+                term: "每日执行趋势图",
+                desc: "在同一张图里并排展示每天完成的任务数量与完成率走势，帮你看出自己一周里哪几天精力最旺、哪几天最容易掉速。",
+              },
+              {
+                term: "当前周期活跃目标进度",
+                desc: "把本周期正在推进的目标集中列在下方，不用来回切页面就能核对目标距离终点还差多少。",
+              },
+              {
+                term: "动态重排归因明细",
+                desc: "完整记录本周期每一次调整、顺延、紧急插队、拆分与取消的原因。连续几周看下来，最常打断你的真实瓶颈会自己浮出水面。",
               },
             ],
           },
           {
-            heading: "什么时候来看看板",
-            lead: "不用每天花大量时间分析，抓准这两个节点即可：",
-            ordered: false,
-            items: [
-              {
-                term: "每晚睡前",
-                desc: "看一眼今日完成率与 P0 达成率，确认今天的核心推进是否到位。",
-              },
-              {
-                term: "周末复盘前",
-                desc: "切到周或月视图，留意哪些时段最常延期或被打断，下一周期排计划时提前留出空档。",
-              },
-            ],
+            type: "callout",
+            title: "实用建议：不用每天盯数据",
+            text: "每晚睡前花十秒看一眼今日完成率与 P0 达成率，心里有数即可；真正值得细看的是周末复盘前，切到周或月视图找出最容易顺延的时段，在下一周期排计划时主动留出缓冲。",
           },
         ],
       },
       {
-        id: "reviews",
-        badge: "模块五",
-        shortLabel: "周期复盘",
-        title: "周期复盘",
-        subtitle: "用真实执行数据生成周、月、年复盘，并自动更新目标进度",
+        id: "guide-reviews",
+        tocLabel: "五、周期复盘",
+        chapterTag: "模块五",
+        title: "周期复盘：用客观数据沉淀经验并回写目标",
         ctaLabel: "打开周期复盘",
         ctaAction: () => switchView("reviews"),
-        icon: `<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="2.8" width="13" height="14.4" rx="2"/><path d="M6.6 6.8h6.8M6.6 10h6.8M6.6 13.2h4.2"/></svg>`,
-        sections: [
+        blocks: [
           {
-            heading: "它能帮你做什么",
-            lead: "复盘基于本周期已完成任务、专注记录与重排事件客观生成：",
-            ordered: false,
+            type: "p",
+            text: "自己写周报或复盘最容易流于形式——凭模糊记忆写几句「下周要更努力」，既没看到真实进展，也改不掉老毛病。Clotho 的 **周期复盘** 会把本周期实际完成的任务、专注时长记录、未完成与顺延明细全部汇总给 AI，生成有据可查的周、月、年复盘报告，并自动把真实成果回写到对应的关键结果进度中。",
+          },
+          {
+            type: "h3",
+            id: "guide-reviews-views",
+            text: "图表模式、纯文本模式与 30 秒速览",
+          },
+          {
+            type: "ul",
+            lead: "复盘报告默认以易读的组件形式呈现，同时保留完整文本与快捷衔接：",
             items: [
               {
-                term: "图表与纯文本双视图",
-                desc: "默认以图表模式呈现核心数据、目标评估与自动回写折叠卡；展开卡片能看到完整标题、进度条变化与回写依据，也可随时切到纯文本阅读。",
+                term: "图表与纯文本双模式",
+                desc: "默认开启图表模式，用可视化图表呈现核心数据，并用可展开的折叠卡片展示每条目标的评估结果与自动回写变化；点开卡片能看完整标题、进度条增长区间和回写依据。如果你习惯一口气通读全文或复制归档，顶部按钮可随时切回纯文本模式。",
               },
               {
-                term: "自动回写目标进度",
-                desc: "复盘完成后，系统按真实成果把最新进度同步回对应的关键结果，减少手动核对。",
+                term: "对话模式专属 30 秒速览",
+                desc: "在 **对话** 模式下查看复盘时，顶部会额外提炼出一张 **30 秒速览** 卡片，只保留做得最好的 1 件事、最拖节奏的 1 个原因和下周期只需微调的 1 个小动作。点卡片上的 **带着这条去聊下周计划**，系统会直接把复盘结论带进下周期的计划对话里。",
               },
               {
-                term: "30 秒速览衔接下周",
-                desc: "在 **对话** 模式下，复盘顶部额外展示 **30 秒速览**，提炼做得最好的 1 件事、最拖节奏的 1 个原因和下周期 1 个小动作；点 **带着这条去聊下周计划** 直接开启下一轮规划。",
-              },
-              {
-                term: "后台定时复盘",
-                desc: "可在 **系统设置** 的 **定时规划与复盘** 里设好自动生成周期，到点自动出报告。",
+                term: "定时自动复盘",
+                desc: "如果你不想每周手动触发，可以前往 **系统设置** 下的 **定时规划与复盘**，设好固定时间由系统后台自动生成并回写进度。",
               },
             ],
           },
           {
-            heading: "怎么完成一次周期复盘",
-            lead: "每周末或月末按下面 3 步收尾：",
-            ordered: true,
+            type: "ol",
+            lead: "每周末或月末按以下 3 步收尾最省心：",
             items: [
-              "进入 **周期复盘**，选好要总结的周、月或年周期并提交生成，右上角 **AI 队列** 会在后台运行。",
-              "报告生成后，在图表模式下核对目标评估卡片里的自动回写进度是否符合实际情况。",
-              "如正在使用 **对话** 模式，点顶部 **带着这条去聊下周计划**，把复盘结论直接带去排下一周期。",
+              "进入 **周期复盘**，选好要总结的周、月或年周期并触发生成，右上角 **AI 队列** 会在后台完成计算。",
+              "报告生成后，在图表模式下扫一眼核心数据，并点开目标评估卡片确认自动回写的进度是否贴合你的真实体感。",
+              "如果正在使用 **对话** 模式，直接点顶部 **带着这条去聊下周计划**，顺手开启下一周期规划，把复盘结论落进新一周的日程。",
             ],
           },
         ],
       },
       {
-        id: "growth",
-        badge: "模块六",
-        shortLabel: "成长档案",
-        title: "成长档案",
-        subtitle: "按一万小时定律记录你在每个领域的真实积累，没有断签惩罚",
+        id: "guide-growth",
+        tocLabel: "六、成长档案",
+        chapterTag: "模块六",
+        title: "成长档案：基于一万小时定律的长期积累",
         ctaLabel: "打开成长档案",
         ctaAction: () => switchView("growth"),
-        icon: `<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.6l2 4.6 5 .5-3.8 3.4 1.1 4.9L10 13.4 5.7 16l1.1-4.9L3 7.7l5-.5 2-4.6Z"/></svg>`,
-        sections: [
+        blocks: [
           {
-            heading: "它能帮你做什么",
-            lead: "这里只奖励真实的专注时长与目标推进，全部记录仅保存在你的本地工作区：",
-            ordered: false,
+            type: "p",
+            text: "成长档案记录你在每个长期方向上实打实投入的时间与突破。Clotho 不做连续打卡焦虑和断签惩罚，哪怕中间忙了一周停下来，之前攒下的每一小时专注和每一次目标推进依然算数，且全部成长与成就记录仅保存在你自己的本地工作区中。",
+          },
+          {
+            type: "h3",
+            id: "guide-growth-tree",
+            text: "一万小时 6 阶技能树与现实阶段校准",
+          },
+          {
+            type: "p",
+            text: "系统会自动按照你的年度目标标签生成对应的技能分支。每完成与该标签关联的日程和专注计时，累计小时数与节点进度就会实时增长。点页面上的 **AI 校准全部现实阶段**，AI 会结合你当前的累计投入与完成内容，告诉你自己大概处于该真实行业的什么阶段，以及迈向下一阶段还差多少积累。",
+          },
+          {
+            type: "table",
+            intro: "每条目标标签分支遵循以下 6 个一万小时定律阶段里程碑：",
+            headers: ["成长阶梯", "累计专注门槛", "阶段意义"],
+            rows: [
+              ["第 1 阶", "2 小时", "破冰起步，完成从零到一的真实尝试"],
+              ["第 2 阶", "15 小时", "跨过新鲜期，建立初步手感与固定节奏"],
+              ["第 3 阶", "200 小时", "形成稳定方法与可复现的基础产出"],
+              ["第 4 阶", "1000 小时", "具备扎实的专业熟练度，能独立应对复杂任务"],
+              ["第 5 阶", "3500 小时", "进入深度精进期，形成鲜明的个人风格与判断力"],
+              ["第 6 阶", "10000 小时", "一万小时殿堂，长期主义沉淀出的领域标杆"],
+            ],
+          },
+          {
+            type: "h3",
+            id: "guide-growth-ach",
+            text: "个人成就图鉴、传奇契约与周期微挑战",
+          },
+          {
+            type: "ul",
+            lead: "除了技能树，页面里还有三种陪伴式正向反馈：",
             items: [
               {
-                term: "一万小时 6 阶技能树",
-                desc: "按你的年度目标标签生成技能分支，依次跨越 2 小时、15 小时、200 小时、1000 小时、3500 小时与 10000 小时六个阶段。点 **AI 校准全部现实阶段** 可查看对应行业阶段与下一阶段差值。",
+                term: "纯本地个人成就图鉴",
+                desc: "按由易到难的顺序排列，记录你在单领域专注时长、晨间专注、周期复盘等维度跨越的里程碑，全部属于你的个人本地空间。",
               },
               {
-                term: "个人成就与传奇契约",
-                desc: "本地成就图鉴按由易到难排列。点 **+ 立下传奇契约** 可自定义长期大挑战，最多同时进行 3 个，兑现后点亮专属纪念徽章。",
+                term: "个人传奇契约",
+                desc: "点 **+ 立下传奇契约** 可以为自己定下一件今年最想兑现的大事，例如完成一千张速写或跑完半程马拉松。最多同时进行 3 个契约，兑现后会自动铸造一枚专属纪念徽章。",
               },
               {
                 term: "计划配套微挑战",
-                desc: "每次生成计划后配套 3 个贴合当下目标的轻量小挑战，可按需领取、换一个或跳过，领取后自动加入今日日程。",
-              },
-            ],
-          },
-          {
-            heading: "什么时候打开成长档案",
-            lead: "把它当成长期积累的进度相册：",
-            ordered: false,
-            items: [
-              {
-                term: "感觉推进变慢时",
-                desc: "进来查看各条分支已经累计的真实小时数与现实阶段定位，确认自己一直在稳步向前。",
-              },
-              {
-                term: "想找一点小动力时",
-                desc: "随手领一个微挑战热身，或立下一份属于自己的年度传奇契约。",
+                desc: "每次生成计划后，系统会配套 3 个贴合当下目标的小挑战。你可以按需领取、换一个或跳过；领取后会自动加进今日日程，完成后自动结算经验值。",
               },
             ],
           },
         ],
       },
       {
-        id: "trash",
-        badge: "模块七",
-        shortLabel: "废弃箱",
-        title: "废弃箱",
-        subtitle: "删掉的内容先在这里暂存，默认保留 14 天，随时无损找回",
+        id: "guide-trash",
+        tocLabel: "七、废弃箱",
+        chapterTag: "模块七",
+        title: "废弃箱：14 天无损恢复与避坑沉淀",
         ctaLabel: "打开废弃箱",
         ctaAction: () => switchView("trash"),
-        icon: `<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5.5h13M7.5 5.5V4a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.5M5.2 5.5l.8 10.4a1.3 1.3 0 0 0 1.3 1.1h5.4a1.3 1.3 0 0 0 1.3-1.1l.8-10.4"/></svg>`,
-        sections: [
+        blocks: [
           {
-            heading: "它能帮你做什么",
-            lead: "删除操作都会先移入这里，不会立刻丢失数据：",
-            ordered: false,
+            type: "p",
+            text: "在 Clotho 中，绝大多数删除操作都不是直接销毁，而是先转入废弃态。这样你在大刀阔斧整理旧目标、清理冗余任务或推倒重做计划草案时，永远有后悔药可吃。",
+          },
+          {
+            type: "ul",
+            lead: "废弃箱为你提供三层保护与复用能力：",
             items: [
               {
                 term: "覆盖 5 类核心数据",
-                desc: "日程任务、目标 OKR、计划草案、复盘报告与目标标签删除后统一暂存在废弃箱。",
+                desc: "日程任务、目标 OKR、计划草案、复盘报告与目标标签删除后统一进入废弃箱，支持按类型筛选并点开预览完整内容。",
               },
               {
-                term: "自定义保留时长",
-                desc: "默认保留 14 天，可在页面顶部调整为 1 至 90 天；到期自动清理，也支持手动彻底清空。",
+                term: "自定义安全保留期",
+                desc: "默认安全保留 14 天，你可以在废弃箱页面顶部随时改为 1 至 90 天。保留期内可随时一键无损还原回原位；到期后系统自动清理，也可以手动彻底清空。",
               },
               {
-                term: "沉淀 AI 废弃原因",
-                desc: "废弃 AI 计划草案或重排方案时填写的原因会被记录下来，后续排程时自动参考，少踩重复的坑。",
+                term: "AI 废弃原因沉淀",
+                desc: "废弃 AI 生成的计划草案或动态重排方案时，弹窗会请你简短写下废弃原因。这些原因会自动记录下来，后续 AI 再帮你排计划和重排时会主动参考，少踩重复的坑。",
               },
-            ],
-          },
-          {
-            heading: "怎么找回误删内容",
-            lead: "发现误删后，按下面两步还原：",
-            ordered: true,
-            items: [
-              "从左侧导航进入 **废弃箱**，按数据类型筛选找到对应记录。",
-              "点开预览确认内容无误，点还原按钮即可无损放回原处。",
             ],
           },
         ],
       },
       {
-        id: "settings",
-        badge: "模块八",
-        shortLabel: "系统设置",
-        title: "系统设置",
-        subtitle: "按系统设置、用户信息、安全与数据三大分区整理，右侧配有目录可快速跳转",
+        id: "guide-settings",
+        tocLabel: "八、系统设置",
+        chapterTag: "模块八",
+        title: "系统设置：三栏配置全景指南",
         ctaLabel: "打开系统设置",
         ctaAction: () => {
           state.settingsTab = "system";
           switchView("settings");
         },
-        icon: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>`,
-        sections: [
+        blocks: [
           {
-            heading: "系统设置",
-            lead: "管理 AI 引擎、界面外观与外部联动：",
-            ordered: false,
+            type: "p",
+            text: "所有工作区配置按 **系统设置**、**用户信息**、**安全与数据** 三个大类整理，每个分区右侧都配有悬浮目录，点一下就能跳到对应配置块，不用上下翻找。",
+          },
+          {
+            type: "h3",
+            id: "guide-settings-system",
+            text: "第一栏：系统设置",
+          },
+          {
+            type: "ul",
+            lead: "管理 AI 引擎、外观样式、外部工具联动与定时自动化：",
             items: [
               {
                 term: "AI 模型管理",
-                desc: "添加多家大模型、测试连通、指定主力模型与分场景路由回退。",
+                desc: "添加多家大模型、测试连通、切换默认主力模型，以及为规划复盘和突发重排分别指定路由与自动回退。",
               },
               {
                 term: "主题与外观",
-                desc: "切换浅色、深色或跟随系统，选择星空、落雪或关闭动态背景，调节液态玻璃开关与透明度，切换简中、繁中、英语、日语。",
+                desc: "切换浅色、深色或跟随系统，选择星空、落雪或关闭动态背景，独立开关液态玻璃效果并调节透明度，切换简体中文、繁体中文、英语与日语。平时想快速换主题，也可以直接点左下角主题图标，展开 3 行 2 列的卡片一键切换星空、落雪、静态各自的深浅色模式。",
               },
               {
                 term: "生态联动",
-                desc: "接入 Notion、Obsidian 与苹果日历，每项联动内置折叠教程，左侧栏底部实时显示已联动的系统。",
+                desc: "按需打通 Notion、Obsidian 与苹果日历，每张联动卡片里都内置了折叠式接入教程。配置好后，左侧栏底部会实时显示当前已经联动的三方系统，编辑日程时也可以自由勾选本次要同步到哪些应用。",
               },
               {
                 term: "定时规划与复盘",
-                desc: "设置每周自动生成计划草案和自动复盘的固定时间。",
+                desc: "设置每周自动生成计划草案与自动生成复盘报告的固定时间，省去手动触发。",
               },
               {
                 term: "双端推送提醒",
-                desc: "开启浏览器系统推送或填写 Bark 推送地址，并发送测试提醒验证。",
+                desc: "开启浏览器本机推送或填写 Bark 推送地址，并点击发送测试提醒验证手机与电脑是否能正常收到通知。",
               },
             ],
           },
           {
-            heading: "用户信息",
-            lead: "管理个人账号、日常作息与长期偏好：",
-            ordered: false,
+            type: "h3",
+            id: "guide-settings-user",
+            text: "第二栏：用户信息",
+          },
+          {
+            type: "ul",
+            lead: "管理个人资料、日常作息边界与长期排程记忆：",
             items: [
               {
                 term: "个人信息与账号",
-                desc: "修改头像、显示昵称与登录密码，自定义 Clotho 的沟通风格与规划原则。",
+                desc: "修改头像、显示昵称与登录密码，自定义 Clotho 的沟通风格和规划原则，也可以随时一键恢复系统推荐人设。",
               },
               {
                 term: "作息、时区与同步",
-                desc: "设置所在时区、每天开工与收工时间、午休与晚休时段，以及自动拉取最新数据的频率。",
+                desc: "通过下拉菜单选择所在时区，配置每天开工与收工时间、午休与晚休时段，以及自动拉取最新数据的频率。",
               },
               {
                 term: "个人规划记忆",
-                desc: "管理 Clotho 记住的路程缓冲、精力时段、最小时间块与作息禁忌。对话中提过一次的长期规则会自动记入，也支持从历史记录归纳或手动增删启停。",
+                desc: "集中查看、编辑、新增或停用 Clotho 记住的路程缓冲、精力时段、最小连续时间块与作息禁忌。你在对话中提过一次的长期规律，例如每次去健身来回各有 15 分钟路程，会自动记住并由排程内核严格执行；也支持从历史数据一键归纳总结。",
               },
             ],
           },
           {
-            heading: "安全与数据",
-            lead: "掌控本地存储、端到端加密与数据备份：",
-            ordered: false,
+            type: "h3",
+            id: "guide-settings-security",
+            text: "第三栏：安全与数据",
+          },
+          {
+            type: "ul",
+            lead: "把隐私与数据主权握在自己手里：",
             items: [
               {
                 term: "数据存储与云同步",
-                desc: "默认纯本地存储，数据保存在本机浏览器与本地数据库中，需要多端同步时可按需开启云端增量同步。",
+                desc: "默认采用纯本地存储，数据保存在本机浏览器与本地数据库中；需要电脑和手机多端互通时，可以手动开启云端增量同步。",
               },
               {
                 term: "安全与加密",
-                desc: "配置个人密钥，独立开关网络传输加密与数据库落盘加密。",
+                desc: "设置个人自定义密钥，独立开关网络传输加密与数据库落盘加密。",
               },
               {
                 term: "备份与导出",
-                desc: "开启定时自动备份，或导出可直接导入 Notion 与 Obsidian 的标准化数据包。",
+                desc: "配置定时自动备份，或一键导出可直接导入 Notion 与 Obsidian 的标准化压缩包，随时带走全量数据。",
               },
               {
-                term: "定时任务与日志",
-                desc: "查看后台活跃定时任务的运行状态；管理员账号可额外查看系统运行日志。",
+                term: "后台活跃定时任务与运行日志",
+                desc: "查看当前运行中的后台定时任务状态；管理员账号还可以额外查看系统运行日志用于排查问题。",
               },
             ],
           },
         ],
       },
       {
-        id: "tips",
-        badge: "效率技巧",
-        shortLabel: "效率技巧",
-        title: "全局效率小技巧",
-        subtitle: "四个平时很顺手的小操作，帮你省下反复点选的时间",
+        id: "guide-tips",
+        tocLabel: "九、效率技巧",
+        chapterTag: "进阶篇",
+        title: "日常顺手效率技巧",
         ctaLabel: "回到日程安排",
         ctaAction: () => switchView("today"),
-        icon: `<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M11.2 2.5L4.8 11h5l-1 6.5L15.2 9h-5l1-6.5Z"/></svg>`,
-        sections: [
+        blocks: [
           {
-            heading: "顺手技巧",
-            lead: "这些快捷入口在各个页面都能随时用：",
-            ordered: false,
+            type: "p",
+            text: "下面五个小入口藏在各个页面的边角，顺手用起来能省下不少重复操作：",
+          },
+          {
+            type: "ul",
             items: [
               {
                 term: "右上角 AI 队列",
-                desc: "计划生成、目标提炼、日程重排和周期复盘都在后台运行，切到别的页面不会中断。点右上角 **AI 队列** 随时查看进展、采纳结果或重试失败任务。",
+                desc: "计划草案生成、目标提炼、日程重排和周期复盘全部在后台异步运行，提交后可以放心切去别的页面做事。随时点右上角 **AI 队列** 查看任务进度、采纳结果或一键重试失败任务。",
               },
               {
                 term: "自定义对话快捷按钮",
-                desc: "在 **对话** 模式欢迎页点 **自定义快捷按钮**，按日、周、月、年存好最常说的话，下次点一下直接发送。",
+                desc: "在对话模式欢迎页点 **自定义** 或 **自定义快捷按钮**，可以按日、周、月、年维度保存自己最常发给 Clotho 的指令，下次点一下直接发送。",
               },
               {
-                term: "按 Esc 回到会话",
-                desc: "在 **对话** 模式翻到右侧详情页看文档时，按键盘 Esc 键直接滑回聊天区。",
+                term: "左下角 3 行 2 列主题速切卡",
+                desc: "点左下角主题按钮会平滑展开一张 3 行 2 列的主题卡片，直接点选星空、落雪、静态各自的深色或浅色模式，不用专门跑去系统设置里翻找。",
               },
               {
-                term: "收起左侧栏腾出画布",
-                desc: "点左侧导航顶部的收起图标，侧栏会缩成左上角悬浮图标，再点一次随时展开。",
+                term: "善用 Esc 键随时收起与返回",
+                desc: "打开右侧悬浮日程面板、主题卡片、弹窗，或在对话模式翻到右侧详情页看文档时，按键盘 `Esc` 键即可快速收起或滑回会话；AI 生成回复中途按 `Esc` 也能立即停止并把刚发的话回填进输入框修改。",
+              },
+              {
+                term: "收起左侧栏获得宽阔画布",
+                desc: "点左侧导航顶部的收起图标，侧栏会折成左上角悬浮图标，左下角四个快捷按钮会竖排收在下方，把更多空间留给阅读和专注。",
               },
             ],
           },
@@ -509,113 +668,89 @@ window.ClothoGuide = function initClothoGuide(ctx) {
     ];
   }
 
-  function renderSectionItems(sec) {
-    const tag = sec.ordered ? "ol" : "ul";
-    const cls = sec.ordered ? "guide-sec-steps" : "guide-sec-list";
-    const rows = (sec.items || [])
-      .map((item) => {
-        if (typeof item === "string") {
-          return `<li>${renderRichText(item)}</li>`;
+  function mountGuideToc(chapters) {
+    const tocMount = document.getElementById("guide-toc-mount");
+    if (!tocMount || !window.ClothoComponents || typeof window.ClothoComponents.mountTocRail !== "function") {
+      return;
+    }
+    const items = [];
+    (chapters || []).forEach((ch) => {
+      items.push({ id: ch.id, label: ch.tocLabel || ch.title, level: 1 });
+      (ch.blocks || []).forEach((b) => {
+        if (b.type === "h3" && b.id) {
+          items.push({ id: b.id, label: b.text, level: 2 });
         }
-        return `<li><strong class="guide-sec-item-term">${escapeHtml(item.term)}</strong>：${renderRichText(item.desc)}</li>`;
-      })
-      .join("");
-    return `<${tag} class="${cls}">${rows}</${tag}>`;
+      });
+    });
+    window.ClothoComponents.mountTocRail(tocMount, {
+      key: "guide-toc",
+      title: "指南目录",
+      offsetTop: 88,
+      isActiveView: () => state.view === "guide",
+      items,
+    });
   }
 
   function renderGuideView() {
-    const modules = buildGuideModules();
+    const chapters = buildGuideChapters();
     const container = document.getElementById("view-container");
     if (!container) return;
 
-    const renderModulesHtml = (filterId) => {
-      const list = filterId === "all" ? modules : modules.filter((m) => m.id === filterId);
-      return list
-        .map((mod) => {
-          const secCount = (mod.sections || []).length;
-          const colClass = secCount === 1 ? " cols-1" : secCount === 3 ? " cols-3" : "";
-          return `
-        <section class="guide-mod-card glass-panel" id="guide-mod-${escapeHtml(mod.id)}">
-          <div class="guide-mod-head">
-            <div class="guide-mod-head-left">
-              <span class="guide-mod-icon" aria-hidden="true">${mod.icon}</span>
-              <div>
-                <div class="guide-mod-title-row">
-                  <h2 class="guide-mod-title">${escapeHtml(mod.title)}</h2>
-                  <span class="badge badge-draft">${escapeHtml(mod.badge)}</span>
-                </div>
-                <p class="guide-mod-sub">${escapeHtml(mod.subtitle)}</p>
-              </div>
+    const chaptersHtml = chapters
+      .map(
+        (ch, idx) => `
+        <section class="guide-chapter" id="${escapeHtml(ch.id)}" aria-labelledby="${escapeHtml(ch.id)}-title">
+          ${idx > 0 ? `<hr class="guide-chapter-divider" />` : ""}
+          <div class="guide-chapter-head">
+            <div class="guide-chapter-title-block">
+              <span class="guide-chapter-kicker">${escapeHtml(ch.chapterTag)}</span>
+              <h2 class="guide-h2" id="${escapeHtml(ch.id)}-title">${escapeHtml(ch.title)}</h2>
             </div>
-            <button type="button" class="btn btn-sm guide-mod-cta" data-guide-cta="${escapeHtml(mod.id)}">${escapeHtml(mod.ctaLabel)} →</button>
+            <button type="button" class="btn btn-sm guide-chapter-cta" data-guide-cta="${escapeHtml(ch.id)}">${escapeHtml(ch.ctaLabel)} →</button>
           </div>
-          <div class="guide-mod-sections${colClass}">
-            ${mod.sections
-              .map(
-                (sec) => `
-              <div class="guide-sec-box">
-                <h3 class="guide-sec-heading">${escapeHtml(sec.heading)}</h3>
-                ${sec.lead ? `<p class="guide-sec-lead">${renderRichText(sec.lead)}</p>` : ""}
-                ${renderSectionItems(sec)}
-              </div>`
-              )
-              .join("")}
+          <div class="guide-chapter-body">
+            ${(ch.blocks || []).map(renderBlockHtml).join("")}
           </div>
-        </section>`;
-        })
-        .join("");
-    };
+        </section>`
+      )
+      .join("");
 
     container.innerHTML = `
-      <div class="notion-page-header">
-        <div class="notion-page-title-row">
-          <div>
-            <h1 class="page-title">Clotho 使用指南</h1>
-            <p class="page-sub">面向日常使用 Clotho 规划目标与日程的你。第一次打开，先按顶部 3 步完成初始配置；平时遇到具体操作，按下方模块直接查阅。</p>
+      <div class="doc-with-toc guide-blog-layout">
+        <article class="glass-panel doc-main-col guide-blog-article">
+          <header class="guide-article-header">
+            <div class="guide-article-kicker">CLOTHO 使用手册</div>
+            <h1 class="guide-article-title">Clotho 使用指南</h1>
+            <p class="guide-article-lead">把想法，织进每一天的日程。这篇指南面向日常使用 Clotho 规划目标与安排日程的你：初次打开建议先按入门篇完成 AI 模型接入，日常遇到具体场景时可直接通过右侧目录跳到对应章节查阅。</p>
+            <div class="guide-article-meta">
+              <span>覆盖 8 大核心模块</span>
+              <span aria-hidden="true">·</span>
+              <span>包含完整步骤与日常示例</span>
+              <span aria-hidden="true">·</span>
+              <span>传统与对话模式通用</span>
+            </div>
+            <div class="guide-article-actions">
+              <button type="button" class="btn btn-primary btn-sm" data-qs-action="models">先去接入 AI 模型 →</button>
+              <button type="button" class="btn btn-sm" data-qs-action="goals">定下今年核心目标</button>
+              <button type="button" class="btn btn-sm" data-qs-action="today">回到今日日程</button>
+            </div>
+          </header>
+
+          <div class="guide-article-content">
+            ${chaptersHtml}
           </div>
-        </div>
-      </div>
-
-      <div class="guide-quickstart-strip" aria-label="新手三步上手">
-        <button type="button" class="guide-qs-pill" data-qs-action="models">
-          <span class="guide-qs-num">01</span>
-          <span class="guide-qs-copy"><strong>接通 AI 模型</strong><small>填好密钥并测试连通，一个连不上时可自动切备用</small></span>
-        </button>
-        <button type="button" class="guide-qs-pill" data-qs-action="goals">
-          <span class="guide-qs-num">02</span>
-          <span class="guide-qs-copy"><strong>定下今年目标</strong><small>用大白话说出想做的事，拆成能衡量进度的关键结果</small></span>
-        </button>
-        <button type="button" class="guide-qs-pill" data-qs-action="today">
-          <span class="guide-qs-num">03</span>
-          <span class="guide-qs-copy"><strong>排好今天日程</strong><small>选好今日安排，临时有变随时双栏对比重排</small></span>
-        </button>
-      </div>
-
-      <div class="guide-filter-bar" id="guide-filter-bar" role="tablist" aria-label="按模块筛选使用指南">
-        <button type="button" class="chip-btn active" data-guide-filter="all" role="tab" aria-selected="true">全部模块</button>
-        ${modules
-          .map(
-            (m) =>
-              `<button type="button" class="chip-btn" data-guide-filter="${escapeHtml(m.id)}" role="tab" aria-selected="false">${escapeHtml(m.shortLabel || m.title)}</button>`
-          )
-          .join("")}
-      </div>
-
-      <div class="guide-handbook-list" id="guide-handbook-list">
-        ${renderModulesHtml("all")}
+        </article>
+        <div id="guide-toc-mount" class="cc-toc-mount"></div>
       </div>
     `;
 
-    const bindCtas = () => {
-      const byId = Object.fromEntries(modules.map((m) => [m.id, m]));
-      container.querySelectorAll("[data-guide-cta]").forEach((btn) => {
-        btn.onclick = () => {
-          const target = byId[btn.dataset.guideCta];
-          if (target && typeof target.ctaAction === "function") target.ctaAction();
-        };
-      });
-    };
-    bindCtas();
+    const byId = Object.fromEntries(chapters.map((c) => [c.id, c]));
+    container.querySelectorAll("[data-guide-cta]").forEach((btn) => {
+      btn.onclick = () => {
+        const target = byId[btn.dataset.guideCta];
+        if (target && typeof target.ctaAction === "function") target.ctaAction();
+      };
+    });
 
     container.querySelectorAll("[data-qs-action]").forEach((btn) => {
       btn.onclick = () => {
@@ -631,24 +766,7 @@ window.ClothoGuide = function initClothoGuide(ctx) {
       };
     });
 
-    container.querySelectorAll("#guide-filter-bar [data-guide-filter]").forEach((btn) => {
-      btn.onclick = () => {
-        const fid = btn.dataset.guideFilter || "all";
-        container.querySelectorAll("#guide-filter-bar [data-guide-filter]").forEach((b) => {
-          const isAct = b === btn;
-          b.classList.toggle("active", isAct);
-          b.setAttribute("aria-selected", isAct ? "true" : "false");
-        });
-        const listEl = document.getElementById("guide-handbook-list");
-        if (listEl) {
-          listEl.innerHTML = renderModulesHtml(fid);
-          bindCtas();
-          if (window.ClothoUI && typeof window.ClothoUI.applyViewBentoEffects === "function") {
-            window.ClothoUI.applyViewBentoEffects(listEl, { stagger: true });
-          }
-        }
-      };
-    });
+    mountGuideToc(chapters);
   }
 
   function openClothoGuideModal({ isFirstLogin = false } = {}) {
@@ -668,7 +786,7 @@ window.ClothoGuide = function initClothoGuide(ctx) {
         </div>
         <div class="guide-sec-box">
           <div class="guide-sec-heading">3. 排好今天并随时微调</div>
-          <p class="guide-card-desc">${renderRichText("进入 **日程安排** 开始第一项任务，临时有变随时让 Clotho 双栏重排；周末打开 **周期复盘**，系统按真实完成情况自动更新目标进度。")}</p>
+          <p class="guide-card-desc">${renderRichText("进入 **日程安排** 开始第一项任务，临时有变随时让 Clotho 重排；周末打开 **周期复盘**，系统按真实完成情况自动更新目标进度。")}</p>
         </div>
       </div>
       <div class="guide-footer-bar">

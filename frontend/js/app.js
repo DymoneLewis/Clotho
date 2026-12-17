@@ -510,23 +510,29 @@
     });
     const btn = document.getElementById("theme-toggle-btn");
     if (btn) {
-      const modeLabel = normalized === "system" ? `跟随系统（当前${resolved === "dark" ? "深色" : "浅色"}）` : resolved === "dark" ? "深色模式" : "浅色模式";
-      btn.title = `主题：${modeLabel}（点击快速切换）`;
+      const bgLabel = state.bgEffect === "snow" ? "落雪" : state.bgEffect === "off" ? "静态" : "星空";
+      const modeLabel = resolved === "dark" ? "深色" : "浅色";
+      btn.title = `当前：${bgLabel} · ${modeLabel}（点击展开主题选择卡片）`;
     }
+    syncThemePickerCardState();
   }
 
-  function applyBackgroundEffect(effect = "stars") {
+  function applyBackgroundEffect(effect = "stars", { animate = false } = {}) {
     const normalized = effect === "snow" || effect === "off" ? effect : "stars";
     state.bgEffect = normalized;
     localStorage.setItem("clotho_bg_effect", normalized);
     const html = document.documentElement;
-    html.classList.add("theme-switching");
+    if (!animate) {
+      html.classList.add("theme-switching");
+    }
     html.setAttribute("data-bg-effect", normalized);
     const resolved = html.getAttribute("data-theme") === "dark" ? "dark" : "light";
     html.style.backgroundColor =
       resolved === "dark" ? (normalized === "snow" ? "#151a24" : "#191919") : normalized === "snow" ? "#f6faff" : "#ffffff";
-    void html.offsetHeight;
-    requestAnimationFrame(() => html.classList.remove("theme-switching"));
+    if (!animate) {
+      void html.offsetHeight;
+      requestAnimationFrame(() => html.classList.remove("theme-switching"));
+    }
     postNativeThemeMessage({
       action: "theme",
       mode: state.themeMode || "system",
@@ -537,6 +543,13 @@
       window.ClothoStarfield.setMode(normalized);
     }
     syncTimelineThemeIcons();
+    const btn = document.getElementById("theme-toggle-btn");
+    if (btn) {
+      const bgLabel = normalized === "snow" ? "落雪" : normalized === "off" ? "静态" : "星空";
+      const modeLabel = resolved === "dark" ? "深色" : "浅色";
+      btn.title = `当前：${bgLabel} · ${modeLabel}（点击展开主题选择卡片）`;
+    }
+    syncThemePickerCardState();
   }
 
   function applyInteractionMode(mode = "traditional") {
@@ -609,7 +622,8 @@
     const savedOpacity = parseFloat(localStorage.getItem("clotho_glass_opacity") || "0.58");
     applyLiquidGlassOpacity(Number.isFinite(savedOpacity) ? savedOpacity : 0.58);
 
-    const savedBgEffect = localStorage.getItem("clotho_bg_effect") === "snow" ? "snow" : "stars";
+    const rawBgEffect = localStorage.getItem("clotho_bg_effect");
+    const savedBgEffect = rawBgEffect === "snow" || rawBgEffect === "off" ? rawBgEffect : "stars";
     applyBackgroundEffect(savedBgEffect);
 
     const savedInteractionMode = localStorage.getItem("clotho_interaction_mode") === "agent" ? "agent" : "traditional";
@@ -622,34 +636,190 @@
     }
   }
 
-  function toggleTheme() {
-    const curResolved = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
-    const nextMode = curResolved === "dark" ? "light" : "dark";
-    applyThemeMode(nextMode, { animate: true });
-    // Quietly sync appearance config if logged in
+  function selectThemeAndBackground(nextBg, nextMode) {
+    const bgNorm = nextBg === "snow" || nextBg === "off" ? nextBg : "stars";
+    const modeNorm = nextMode === "dark" ? "dark" : "light";
+    const html = document.documentElement;
+    const prevResolved = html.getAttribute("data-theme");
+    const prevBg = html.getAttribute("data-bg-effect") || state.bgEffect || "stars";
+    const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!reducedMotion && (prevResolved !== modeNorm || prevBg !== bgNorm)) {
+      html.classList.remove("theme-switching");
+      html.classList.add("theme-transitioning");
+      window.clearTimeout(applyThemeMode._t);
+      applyThemeMode._t = window.setTimeout(() => html.classList.remove("theme-transitioning"), 420);
+    }
+    applyBackgroundEffect(bgNorm, { animate: true });
+    applyThemeMode(modeNorm, { animate: true });
     if (state.userProfile) {
       if (!state.appSettings) state.appSettings = {};
-      state.appSettings.appearance_config = Object.assign({}, state.appSettings.appearance_config || {}, {
-        theme_mode: nextMode,
+      const mergedCfg = Object.assign({}, state.appSettings.appearance_config || {}, {
+        theme_mode: modeNorm,
         liquid_glass_opacity: state.glassOpacity,
-        bg_effect: state.bgEffect || "stars",
+        bg_effect: bgNorm,
         interaction_mode: state.interactionMode || "traditional",
       });
+      state.appSettings.appearance_config = mergedCfg;
       request("/api/settings", {
         method: "PUT",
-        body: JSON.stringify({
-          appearance_config: {
-            theme_mode: nextMode,
-            liquid_glass_opacity: state.glassOpacity,
-            bg_effect: state.bgEffect || "stars",
-            interaction_mode: state.interactionMode || "traditional",
-          },
-        }),
+        body: JSON.stringify({ appearance_config: mergedCfg }),
       }).catch(() => null);
     }
-    if (state.view === "settings" && state.settingsTab === "appearance") {
+    if (state.view === "settings" && state.settingsTab === "system") {
       renderAppearanceSettingsTab();
     }
+  }
+
+  let _themePickerCloseTimer = null;
+
+  function syncThemePickerCardState() {
+    const card = document.getElementById("theme-picker-card");
+    if (!card) return;
+    const resolvedTheme = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+    const resolvedBg = state.bgEffect || document.documentElement.getAttribute("data-bg-effect") || "stars";
+    card.querySelectorAll("[data-theme-pick-bg][data-theme-pick-mode]").forEach((btn) => {
+      const isAct = btn.dataset.themePickBg === resolvedBg && btn.dataset.themePickMode === resolvedTheme;
+      btn.classList.toggle("is-active", isAct);
+      btn.setAttribute("aria-pressed", isAct ? "true" : "false");
+    });
+  }
+
+  function closeThemePickerCard({ immediate = false } = {}) {
+    if (_themePickerCloseTimer) {
+      clearTimeout(_themePickerCloseTimer);
+      _themePickerCloseTimer = null;
+    }
+    const trigger = document.getElementById("theme-toggle-btn");
+    const card = document.getElementById("theme-picker-card");
+    const backdrop = document.getElementById("theme-picker-backdrop");
+    if (trigger) {
+      trigger.classList.remove("is-morph-open");
+      trigger.setAttribute("aria-expanded", "false");
+    }
+    if (!card && !backdrop) return;
+    if (immediate || (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches)) {
+      if (card) card.remove();
+      if (backdrop) backdrop.remove();
+      return;
+    }
+    if (card) card.classList.remove("is-open");
+    if (backdrop) backdrop.classList.remove("is-open");
+    _themePickerCloseTimer = setTimeout(() => {
+      if (card && !card.classList.contains("is-open")) card.remove();
+      if (backdrop && !backdrop.classList.contains("is-open")) backdrop.remove();
+      _themePickerCloseTimer = null;
+    }, 300);
+  }
+
+  function openThemePickerCard() {
+    const existing = document.getElementById("theme-picker-card");
+    if (existing && existing.classList.contains("is-open")) {
+      closeThemePickerCard();
+      return;
+    }
+    if (_themePickerCloseTimer) {
+      clearTimeout(_themePickerCloseTimer);
+      _themePickerCloseTimer = null;
+    }
+    const trigger = document.getElementById("theme-toggle-btn");
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const isCollapsed = document.body.classList.contains("sidebar-collapsed");
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 800;
+    const cardW = Math.min(332, vw - 24);
+    const openDownward = isCollapsed && rect.top < vh * 0.48;
+
+    let backdrop = document.getElementById("theme-picker-backdrop");
+    if (!backdrop) {
+      backdrop = document.createElement("div");
+      backdrop.id = "theme-picker-backdrop";
+      backdrop.className = "theme-picker-backdrop";
+      backdrop.setAttribute("aria-hidden", "true");
+      backdrop.onclick = () => closeThemePickerCard();
+      document.body.appendChild(backdrop);
+    }
+
+    let card = document.getElementById("theme-picker-card");
+    if (card) card.remove();
+
+    const moonSvg = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M13 9.7A5.3 5.3 0 0 1 6.3 3a5.3 5.3 0 1 0 6.7 6.7Z"/></svg>`;
+    const sunSvg = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="2.8"/><path d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/></svg>`;
+    const options = [
+      { bg: "stars", mode: "dark", title: "星空 · 深色", icon: FOUR_POINT_STAR_SVG(14), modeIcon: moonSvg, swatch: "swatch-stars-dark" },
+      { bg: "stars", mode: "light", title: "星空 · 浅色", icon: FOUR_POINT_STAR_SVG(14), modeIcon: sunSvg, swatch: "swatch-stars-light" },
+      { bg: "snow", mode: "dark", title: "落雪 · 深色", icon: SNOWFLAKE_NODE_SVG(14), modeIcon: moonSvg, swatch: "swatch-snow-dark" },
+      { bg: "snow", mode: "light", title: "落雪 · 浅色", icon: SNOWFLAKE_NODE_SVG(14), modeIcon: sunSvg, swatch: "swatch-snow-light" },
+      { bg: "off", mode: "dark", title: "静态 · 深色", icon: MINIMAL_NODE_SVG(14), modeIcon: moonSvg, swatch: "swatch-off-dark" },
+      { bg: "off", mode: "light", title: "静态 · 浅色", icon: MINIMAL_NODE_SVG(14), modeIcon: sunSvg, swatch: "swatch-off-light" },
+    ];
+
+    card = document.createElement("div");
+    card.id = "theme-picker-card";
+    card.className = `theme-picker-card ${openDownward ? "origin-top-left" : "origin-bottom-left"}`;
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-label", "选择主题与深浅模式");
+    card.style.width = `${cardW}px`;
+
+    const clampedLeft = Math.max(12, Math.min(rect.left, vw - cardW - 12));
+    card.style.left = `${Math.round(clampedLeft)}px`;
+    if (openDownward) {
+      card.style.top = `${Math.round(rect.top)}px`;
+      card.style.bottom = "auto";
+    } else {
+      card.style.bottom = `${Math.max(12, Math.round(vh - rect.bottom))}px`;
+      card.style.top = "auto";
+    }
+
+    card.innerHTML = `
+      <div class="theme-picker-head">
+        <span class="theme-picker-title">外观主题</span>
+        <button type="button" class="modal-close-btn theme-picker-close" id="btn-theme-picker-close" aria-label="收起主题选择卡片" title="收起">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="theme-picker-grid" role="group" aria-label="星空、落雪与静态主题的深浅色模式">
+        ${options
+          .map(
+            (opt) => `
+          <button
+            type="button"
+            class="theme-picker-opt"
+            data-theme-pick-bg="${opt.bg}"
+            data-theme-pick-mode="${opt.mode}"
+            aria-pressed="false"
+          >
+            <span class="theme-picker-swatch ${opt.swatch}" aria-hidden="true">${opt.icon}</span>
+            <span class="theme-picker-opt-copy">
+              <span class="theme-picker-opt-label">${opt.title}</span>
+            </span>
+            <span class="theme-picker-mode-glyph" aria-hidden="true">${opt.modeIcon}</span>
+          </button>`
+          )
+          .join("")}
+      </div>
+    `;
+    document.body.appendChild(card);
+    syncThemePickerCardState();
+
+    card.querySelectorAll("[data-theme-pick-bg][data-theme-pick-mode]").forEach((btn) => {
+      btn.onclick = () => {
+        selectThemeAndBackground(btn.dataset.themePickBg, btn.dataset.themePickMode);
+      };
+    });
+    const closeBtn = card.querySelector("#btn-theme-picker-close");
+    if (closeBtn) closeBtn.onclick = () => closeThemePickerCard();
+
+    trigger.classList.add("is-morph-open");
+    trigger.setAttribute("aria-expanded", "true");
+    requestAnimationFrame(() => {
+      backdrop.classList.add("is-open");
+      card.classList.add("is-open");
+    });
+  }
+
+  function toggleTheme() {
+    openThemePickerCard();
   }
 
   const FOUR_POINT_STAR_SVG = (px) =>
@@ -8573,13 +8743,14 @@
     });
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
+        closeThemePickerCard();
         if (document.body.classList.contains("mobile-nav-open")) setMobileNavOpen(false);
         closeModelSwitcher();
       }
     });
-    document.getElementById("theme-toggle-btn").onclick = () => {
+    document.getElementById("theme-toggle-btn").onclick = (e) => {
+      e.stopPropagation();
       toggleTheme();
-      if (isMobileViewport()) setMobileNavOpen(false);
     };
     document.getElementById("notif-bell-btn").onclick = () => {
       if (isMobileViewport()) setMobileNavOpen(false);
