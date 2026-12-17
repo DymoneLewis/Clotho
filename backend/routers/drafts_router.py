@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from backend.auth import require_auth
@@ -266,13 +266,85 @@ async def approve_draft(draft_id: str, payload: Optional[DraftApproveRequest] = 
     return result
 
 
-@router.delete("/drafts/{draft_id}")
-def delete_draft(draft_id: str):
+class DiscardReasonRequest(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=1000)
+
+
+@router.post("/drafts/{draft_id}/discard")
+def discard_draft_with_reason(draft_id: str, payload: DiscardReasonRequest):
+    from backend.services.discard_feedback_service import record_discard_feedback
+
+    reason = (payload.reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="请填写废弃原因，以便后续 AI 生成计划时参考改进。")
+
     now = utc_now_iso()
     with _db_mod.db.session() as conn:
-        cur = conn.execute("UPDATE plan_drafts SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at = ''", (now, now, draft_id))
-        if cur.rowcount == 0:
+        row = conn.execute(
+            "SELECT id, title, level, period_key, user_focus FROM plan_drafts WHERE id = ? AND deleted_at = ''",
+            (draft_id,),
+        ).fetchone()
+        if not row:
             raise HTTPException(status_code=404, detail="未找到计划草案。")
-    return {"ok": True, "deprecated": True, "retention_days": trash_service.get_retention_days()}
+        ver = conn.execute(
+            "SELECT summary, model_used FROM draft_versions WHERE draft_id = ? ORDER BY version DESC LIMIT 1",
+            (draft_id,),
+        ).fetchone()
+        conn.execute(
+            "UPDATE plan_drafts SET deleted_at = ?, discard_reason = ?, updated_at = ? WHERE id = ?",
+            (now, reason, now, draft_id),
+        )
+
+    fb = record_discard_feedback(
+        target_type="plan_draft",
+        reason=reason,
+        target_id=draft_id,
+        target_title=str(row["title"] or ""),
+        level=str(row["level"] or ""),
+        period_key=str(row["period_key"] or ""),
+        context_summary=str((ver["summary"] if ver else "") or row["user_focus"] or "")[:360],
+        model_used=str((ver["model_used"] if ver else "") or ""),
+    )
+    return {
+        "ok": True,
+        "deprecated": True,
+        "retention_days": trash_service.get_retention_days(),
+        "feedback": fb,
+    }
+
+
+@router.delete("/drafts/{draft_id}")
+def delete_draft(draft_id: str, reason: Optional[str] = Query(default=None)):
+    now = utc_now_iso()
+    clean_reason = (reason or "").strip()
+    with _db_mod.db.session() as conn:
+        row = conn.execute(
+            "SELECT id, title, level, period_key, user_focus FROM plan_drafts WHERE id = ? AND deleted_at = ''",
+            (draft_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="未找到计划草案。")
+        ver = conn.execute(
+            "SELECT summary, model_used FROM draft_versions WHERE draft_id = ? ORDER BY version DESC LIMIT 1",
+            (draft_id,),
+        ).fetchone()
+        conn.execute(
+            "UPDATE plan_drafts SET deleted_at = ?, discard_reason = ?, updated_at = ? WHERE id = ?",
+            (now, clean_reason, now, draft_id),
+        )
+    fb = None
+    if clean_reason:
+        from backend.services.discard_feedback_service import record_discard_feedback
+        fb = record_discard_feedback(
+            target_type="plan_draft",
+            reason=clean_reason,
+            target_id=draft_id,
+            target_title=str(row["title"] or ""),
+            level=str(row["level"] or ""),
+            period_key=str(row["period_key"] or ""),
+            context_summary=str((ver["summary"] if ver else "") or row["user_focus"] or "")[:360],
+            model_used=str((ver["model_used"] if ver else "") or ""),
+        )
+    return {"ok": True, "deprecated": True, "retention_days": trash_service.get_retention_days(), "feedback": fb}
 
 

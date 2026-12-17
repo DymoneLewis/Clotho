@@ -557,6 +557,14 @@ class AgentChatService:
         ctx = self._gather_agent_context(session)
         if active_memories_ctx:
             ctx["user_long_term_memories"] = active_memories_ctx
+        try:
+            from backend.services.discard_feedback_service import get_discard_feedback_for_prompt
+            fb_type = "reschedule" if module == "today" else "plan_draft" if module == "drafts" else None
+            discard_fb = get_discard_feedback_for_prompt(target_type=fb_type, limit=8)
+            if discard_fb:
+                ctx["recent_discard_feedback"] = discard_fb
+        except Exception:
+            pass
         history_msgs = [
             {"role": m["role"], "content": m["content"][:1200]}
             for m in history_source[-10:]

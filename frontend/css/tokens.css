@@ -66,6 +66,17 @@
   --gold-border: rgba(180, 142, 58, 0.52);
   --gold-glow: rgba(212, 180, 104, 0.36);
 
+  /* Timeline Semantic Tokens (Stars default -> overridden by Snow & Static/Off modes) */
+  --tl-accent: var(--gold);
+  --tl-accent-ink: var(--gold-ink);
+  --tl-accent-bg: var(--gold-bg);
+  --tl-accent-border: var(--gold-border);
+  --tl-accent-glow: var(--gold-glow);
+  --tl-card-bg: var(--surface);
+  --tl-card-border: var(--border);
+  --tl-axis-line: var(--border);
+  --tl-gap-bg: var(--surface-subtle);
+
   /* Spacing, Type Scale, Z-Index & Motion Tokens (DESIGN-TOKENS.json v2.0) */
   --space-1: 4px;
   --space-2: 8px;
@@ -235,6 +246,15 @@
   --glass-bg-subtle: rgba(232, 242, 253, 0.54);
   --glass-border: rgba(208, 226, 248, 0.88);
   --glass-shadow: 0 10px 32px rgba(24, 52, 92, 0.075), 0 1px 3px rgba(24, 52, 92, 0.05), 0 0 0 0.5px rgba(42, 78, 128, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 -1px 0 rgba(214, 232, 252, 0.42);
+  --tl-accent: #2c74c4;
+  --tl-accent-ink: #f7fbff;
+  --tl-accent-bg: rgba(204, 230, 255, 0.56);
+  --tl-accent-border: rgba(44, 116, 196, 0.36);
+  --tl-accent-glow: rgba(74, 148, 228, 0.30);
+  --tl-card-bg: rgba(247, 251, 255, 0.86);
+  --tl-card-border: rgba(132, 176, 228, 0.36);
+  --tl-axis-line: rgba(110, 158, 214, 0.34);
+  --tl-gap-bg: rgba(232, 242, 253, 0.72);
 }
 
 [data-theme="dark"][data-bg-effect="snow"] {
@@ -269,6 +289,39 @@
   --glass-bg-subtle: rgba(176, 208, 248, 0.085);
   --glass-border: rgba(186, 216, 255, 0.22);
   --glass-shadow: 0 12px 38px rgba(4, 10, 22, 0.52), 0 1px 3px rgba(4, 10, 22, 0.36), 0 0 0 0.5px rgba(186, 216, 255, 0.12), inset 0 1px 0 rgba(218, 236, 255, 0.2), inset 0 -1px 0 rgba(186, 216, 255, 0.06);
+  --tl-accent: #8cc8ff;
+  --tl-accent-ink: #0f1a2b;
+  --tl-accent-bg: rgba(76, 146, 226, 0.18);
+  --tl-accent-border: rgba(140, 200, 255, 0.38);
+  --tl-accent-glow: rgba(140, 200, 255, 0.34);
+  --tl-card-bg: rgba(28, 38, 54, 0.84);
+  --tl-card-border: rgba(154, 196, 246, 0.22);
+  --tl-axis-line: rgba(154, 196, 246, 0.24);
+  --tl-gap-bg: rgba(31, 43, 62, 0.74);
+}
+
+/* Static / No Dynamic Background Theme: Crisp Monochrome Minimalist Timeline */
+[data-bg-effect="off"] {
+  --tl-accent: #1d2229;
+  --tl-accent-ink: #ffffff;
+  --tl-accent-bg: rgba(24, 28, 34, 0.048);
+  --tl-accent-border: rgba(24, 28, 34, 0.26);
+  --tl-accent-glow: rgba(24, 28, 34, 0.10);
+  --tl-card-bg: #ffffff;
+  --tl-card-border: rgba(60, 60, 67, 0.14);
+  --tl-axis-line: rgba(60, 60, 67, 0.18);
+  --tl-gap-bg: #f5f5f7;
+}
+[data-theme="dark"][data-bg-effect="off"] {
+  --tl-accent: #e6ebf2;
+  --tl-accent-ink: #15171b;
+  --tl-accent-bg: rgba(255, 255, 255, 0.07);
+  --tl-accent-border: rgba(255, 255, 255, 0.28);
+  --tl-accent-glow: rgba(255, 255, 255, 0.12);
+  --tl-card-bg: #222326;
+  --tl-card-border: rgba(255, 255, 255, 0.12);
+  --tl-axis-line: rgba(255, 255, 255, 0.16);
+  --tl-gap-bg: #282a2e;
 }
 
 html.is-macos-desktop {
@@ -419,6 +472,8 @@ html[data-bg-effect="snow"][data-liquid-glass="off"] {
   --glass-shadow: 0 2px 10px rgba(24, 52, 92, 0.06);
   --glass-shadow-hover: 0 6px 18px rgba(24, 52, 92, 0.10);
   --glass-shadow-float: 0 12px 28px rgba(24, 52, 92, 0.15);
+  --tl-card-bg: #f9fcff;
+  --tl-accent-bg: #e2f0ff;
 }
 html[data-theme="dark"][data-bg-effect="snow"][data-liquid-glass="off"] {
   --bg: #121822;
@@ -433,6 +488,8 @@ html[data-theme="dark"][data-bg-effect="snow"][data-liquid-glass="off"] {
   --glass-shadow: 0 4px 16px rgba(4, 10, 22, 0.36);
   --glass-shadow-hover: 0 8px 24px rgba(4, 10, 22, 0.46);
   --glass-shadow-float: 0 14px 36px rgba(4, 10, 22, 0.56);
+  --tl-card-bg: #1b2536;
+  --tl-accent-bg: #22344e;
 }
 
 

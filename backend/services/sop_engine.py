@@ -420,6 +420,11 @@ class SOPEngine(GoalsMixin, DraftsMixin, RescheduleMixin, ReviewsMixin):
             end_date=today_iso,
             limit=15,
         )
+        try:
+            from backend.services.discard_feedback_service import get_discard_feedback_for_prompt
+            recent_discard_feedback = get_discard_feedback_for_prompt(target_type="plan_draft", limit=10)
+        except Exception:
+            recent_discard_feedback = []
 
         return {
             "now": now.strftime("%Y-%m-%d %H:%M (%A)"),
@@ -442,6 +447,7 @@ class SOPEngine(GoalsMixin, DraftsMixin, RescheduleMixin, ReviewsMixin):
             "existing_target_tasks": existing_target_tasks,
             "same_day_ddl_tasks": same_day_ddl_tasks,
             "recent_7d_reschedule_dataset": recent_7d_reschedule_dataset,
+            "recent_discard_feedback": recent_discard_feedback,
             "matched_okrs": matched_okrs,
             "active_goals": active_goals,
             "open_or_deferred_tasks": open_tasks,

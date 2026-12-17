@@ -177,6 +177,126 @@ def get_reschedule_job(job_id: str):
     return {"job": job}
 
 
+class RescheduleDiscardRequest(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=1000)
+    job_id: str = ""
+    target_date: str = ""
+    situation: str = ""
+    model_used: str = ""
+
+
+@router.post("/reschedule/jobs/{job_id}/discard")
+def discard_reschedule_job(job_id: str, payload: RescheduleDiscardRequest):
+    from backend.services.discard_feedback_service import record_discard_feedback
+
+    reason = (payload.reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="请填写废弃原因，以便后续 AI 重排日程时参考改进。")
+    now = utc_now_iso()
+    with _db_mod.db.session() as conn:
+        row = conn.execute(
+            "SELECT id, target_date, situation, model_used FROM reschedule_jobs WHERE id = ? AND deleted_at = ''",
+            (job_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="未找到该重排任务。")
+        conn.execute(
+            "UPDATE reschedule_jobs SET deleted_at = ?, discard_reason = ?, updated_at = ? WHERE id = ?",
+            (now, reason, now, job_id),
+        )
+    fb = record_discard_feedback(
+        target_type="reschedule",
+        reason=reason,
+        target_id=job_id,
+        target_title=f"{row['target_date']} 重排方案",
+        level="day",
+        period_key=str(row["target_date"] or ""),
+        context_summary=str(row["situation"] or "")[:360],
+        model_used=str(row["model_used"] or ""),
+    )
+    return {"ok": True, "discarded": True, "feedback": fb}
+
+
+@router.post("/reschedule/discard")
+def discard_reschedule_proposal(payload: RescheduleDiscardRequest):
+    from backend.services.discard_feedback_service import record_discard_feedback
+
+    reason = (payload.reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="请填写废弃原因，以便后续 AI 重排日程时参考改进。")
+    jid = (payload.job_id or "").strip()
+    now = utc_now_iso()
+    tdate = (payload.target_date or "").strip()
+    sit = (payload.situation or "").strip()
+    mused = (payload.model_used or "").strip()
+    if jid:
+        with _db_mod.db.session() as conn:
+            row = conn.execute(
+                "SELECT id, target_date, situation, model_used FROM reschedule_jobs WHERE id = ?",
+                (jid,),
+            ).fetchone()
+            if row:
+                tdate = tdate or str(row["target_date"] or "")
+                sit = sit or str(row["situation"] or "")
+                mused = mused or str(row["model_used"] or "")
+                conn.execute(
+                    "UPDATE reschedule_jobs SET deleted_at = ?, discard_reason = ?, updated_at = ? WHERE id = ?",
+                    (now, reason, now, jid),
+                )
+    fb = record_discard_feedback(
+        target_type="reschedule",
+        reason=reason,
+        target_id=jid,
+        target_title=f"{tdate or '今日'} 重排方案",
+        level="day",
+        period_key=tdate,
+        context_summary=sit[:360],
+        model_used=mused,
+    )
+    return {"ok": True, "discarded": True, "feedback": fb}
+
+
+class GenericDiscardFeedbackRequest(BaseModel):
+    target_type: str = Field(..., pattern="^(plan_draft|reschedule)$")
+    reason: str = Field(..., min_length=1, max_length=1000)
+    target_id: str = ""
+    target_title: str = ""
+    level: str = ""
+    period_key: str = ""
+    context_summary: str = ""
+    model_used: str = ""
+
+
+@router.post("/ai/discard-feedback")
+def create_ai_discard_feedback(payload: GenericDiscardFeedbackRequest):
+    from backend.services.discard_feedback_service import record_discard_feedback
+
+    reason = (payload.reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="请填写废弃原因。")
+    fb = record_discard_feedback(
+        target_type=payload.target_type,
+        reason=reason,
+        target_id=payload.target_id,
+        target_title=payload.target_title,
+        level=payload.level,
+        period_key=payload.period_key,
+        context_summary=payload.context_summary,
+        model_used=payload.model_used,
+    )
+    return {"ok": True, "feedback": fb}
+
+
+@router.get("/ai/discard-feedback")
+def get_ai_discard_feedback(
+    target_type: Optional[str] = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+):
+    from backend.services.discard_feedback_service import list_discard_feedback
+
+    return {"feedback": list_discard_feedback(target_type=target_type, limit=limit)}
+
+
 @router.delete("/reschedule/jobs/{job_id}")
 def delete_reschedule_job(job_id: str):
     with _db_mod.db.session() as conn:

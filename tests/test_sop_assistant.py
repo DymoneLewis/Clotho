@@ -4588,6 +4588,94 @@ def test_phase3_bootstrap_and_sync_delta_push_snapshot(client):
     assert push_del.json()["applied"] == 1
 
 
+def test_v100_discard_reason_dataset_and_prompt_feedback(client):
+    """v100: Discarding AI plan drafts & reschedule jobs requires a reason, persists to dataset, and feeds future AI prompts."""
+    import json
+    from datetime import date
+    from unittest.mock import AsyncMock, patch
+    from backend.database import db, utc_now_iso
+    from backend.services.llm_router import LLMResponse
+    from backend.services.sop_engine import sop_engine
+
+    today_s = date.today().isoformat()
+    now = utc_now_iso()
+
+    # Seed a plan draft & a completed reschedule job
+    with db.session() as conn:
+        conn.execute(
+            """
+            INSERT INTO plan_drafts (id, title, level, period_key, status, current_version, notion_page_id, created_at, updated_at)
+            VALUES ('drf_disc_1', '测试待废弃周计划', 'week', '2026-W51', 'draft', 1, '', ?, ?)
+            """,
+            (now, now),
+        )
+        conn.execute(
+            """
+            INSERT INTO draft_versions (id, draft_id, version, summary, diff_notes, markdown_content, structured_json, model_used, created_at)
+            VALUES ('ver_disc_1', 'drf_disc_1', 1, '高强度周计划', 'v1', '# Plan', '{}', 'gemini/gemini-2.5-flash', ?)
+            """,
+            (now,),
+        )
+        conn.execute(
+            """
+            INSERT INTO reschedule_jobs (id, target_date, situation, new_start_time, work_end_time, status, progress, step, error, model_used, proposal_json, applied_at, created_at, updated_at)
+            VALUES ('rjob_disc_1', ?, '上午临时加会', '10:30', '22:00', 'done', 100, '完成', '', 'gemini/gemini-2.5-flash', '{"summary":"test"}', '', ?, ?)
+            """,
+            (today_s, now, now),
+        )
+
+    # 1. Empty reason must be rejected
+    bad_d = client.post("/api/drafts/drf_disc_1/discard", json={"reason": "   "})
+    assert bad_d.status_code == 400
+    bad_r = client.post("/api/reschedule/jobs/rjob_disc_1/discard", json={"reason": "  "})
+    assert bad_r.status_code == 400
+
+    # 2. Discard draft with reason -> soft-deleted + recorded in ai_discard_feedback
+    ok_d = client.post("/api/drafts/drf_disc_1/discard", json={"reason": "每天排得太满，晚上需要留出 1 小时放空"})
+    assert ok_d.status_code == 200
+    assert ok_d.json()["deprecated"] is True
+    assert ok_d.json()["feedback"]["target_type"] == "plan_draft"
+
+    # 3. Discard reschedule job with reason -> hidden from active list + recorded in dataset
+    ok_r = client.post("/api/reschedule/jobs/rjob_disc_1/discard", json={"reason": "不要把我晚上的健身顺延掉"})
+    assert ok_r.status_code == 200
+    assert ok_r.json()["discarded"] is True
+    jobs_after = client.get(f"/api/reschedule/jobs?target_date={today_s}").json()["jobs"]
+    assert all(j["id"] != "rjob_disc_1" for j in jobs_after)
+
+    # 4. Verify dataset API returns both feedback entries
+    fb_all = client.get("/api/ai/discard-feedback").json()["feedback"]
+    reasons = [f["reason"] for f in fb_all]
+    assert "每天排得太满，晚上需要留出 1 小时放空" in reasons
+    assert "不要把我晚上的健身顺延掉" in reasons
+
+    # 5. Verify plan context injects plan_draft discard feedback
+    ctx = sop_engine._gather_planning_context("week", "2026-W51")
+    assert any("留出 1 小时放空" in x["discard_reason"] for x in ctx.get("recent_discard_feedback", []))
+
+    # 6. Verify reschedule LLM prompt injects reschedule discard feedback
+    captured_msgs = []
+
+    async def fake_chat(messages, **kwargs):
+        captured_msgs.extend(messages)
+        return LLMResponse(
+            json.dumps({"rationale": "ok", "in_progress_updates": [], "new_tasks": [], "kept_tasks": [], "deferred_tasks": []}),
+            "gemini/gemini-2.5-flash",
+            "Gem",
+            "gemini",
+            20,
+            {},
+        )
+
+    with patch("backend.services.llm_router.llm_router.chat", AsyncMock(side_effect=fake_chat)):
+        res = client.post("/api/reschedule/propose", json={"situation": "下午需要开 30 分钟同步会", "target_date": today_s})
+        assert res.status_code == 200
+
+    user_msgs = [m["content"] for m in captured_msgs if m["role"] == "user"]
+    assert any("不要把我晚上的健身顺延掉" in c for c in user_msgs)
+
+
+
 
 
 

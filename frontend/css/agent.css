@@ -2511,30 +2511,241 @@ body.agent-drawer-open {
 }
 
 @media (max-width: 900px) {
+  /* Full-width, viewport-fitted chat workspace with zero overlap with bottom tabbar */
   .agent-workspace.is-chat-first {
-    height: calc(100dvh - 142px);
-    min-height: 440px;
+    max-width: 100%;
+    width: 100%;
+    margin: 0;
+    height: calc(100dvh - 142px - env(safe-area-inset-bottom, 0px));
+    min-height: 400px;
   }
+  body.has-agent-edge-toc .agent-workspace.is-chat-first {
+    margin-top: 46px;
+    height: calc(100dvh - 188px - env(safe-area-inset-bottom, 0px));
+  }
+  .agent-workspace.is-chat-first .agent-chat-stage {
+    min-height: 0;
+    max-height: 100%;
+    height: 100%;
+    border-radius: 16px;
+  }
+  .agent-workspace.is-chat-first .agent-sessions-rail {
+    width: min(300px, 86vw);
+    max-height: 100%;
+    height: 100%;
+    border-radius: 16px;
+  }
+  .agent-workspace.is-chat-first .agent-mobile-history-bar {
+    padding: 8px 12px 0;
+    gap: 8px;
+  }
+
+  /* Transform Right-Edge Vertical Folder Stack into Top Horizontal Scrollable Pill Dock on Mobile */
   .agent-edge-toc {
-    top: auto;
-    bottom: 92px;
+    position: fixed;
+    top: 62px;
+    left: 12px;
+    right: 12px;
+    bottom: auto;
     transform: none;
+    padding: 0;
+    z-index: 84;
+    pointer-events: auto;
+  }
+  .agent-edge-toc-stack {
+    flex-direction: row;
+    align-items: center;
+    gap: 7px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding: 2px 2px 4px;
+  }
+  .agent-edge-toc-stack::-webkit-scrollbar {
+    display: none;
   }
   .agent-edge-tab,
   .agent-edge-tab.is-primary {
-    width: 96px;
-    min-height: 44px;
-    padding: 7px 9px 7px 10px;
+    width: auto !important;
+    min-width: 0;
+    max-width: 230px;
+    min-height: 34px;
+    margin-top: 0;
+    padding: 6px 12px 6px 10px;
+    border-radius: 999px;
+    border-right: 1px solid var(--glass-border, var(--border));
+    flex-shrink: 0;
+    align-items: center;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
   }
-  .agent-edge-return-tab {
-    right: 0;
-    left: auto;
-    top: auto;
-    bottom: 92px;
+  .agent-edge-tab:hover,
+  .agent-edge-tab:focus-visible {
+    width: auto !important;
     transform: none;
   }
-  .agent-edge-return-tab:hover {
-    transform: translateX(-2px);
+  .agent-edge-tab-notch {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    margin-right: 7px;
+  }
+  .agent-edge-tab-content {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+  }
+  .agent-edge-tab-badge {
+    font-size: 10.5px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+  }
+  .agent-edge-tab-period,
+  .agent-edge-tab-full,
+  .agent-edge-tab-cta,
+  .agent-edge-tab:hover .agent-edge-tab-full,
+  .agent-edge-tab:hover .agent-edge-tab-cta,
+  .agent-edge-tab:focus-visible .agent-edge-tab-full,
+  .agent-edge-tab:focus-visible .agent-edge-tab-cta {
+    display: none !important;
+  }
+  .agent-edge-tab:hover .agent-edge-tab-short,
+  .agent-edge-tab:focus-visible .agent-edge-tab-short {
+    display: block !important;
+  }
+  .agent-edge-tab-short {
+    font-size: 12px;
+    max-width: 148px;
+  }
+
+  /* Flipped Document Page: sleek top-right Return-to-Chat pill (zero bottom overlap) */
+  .agent-edge-return-tab {
+    position: fixed;
+    top: 62px;
+    right: 12px;
+    left: auto;
+    bottom: auto;
+    transform: none;
+    padding: 7px 13px;
+    border-radius: 999px;
+    border-right: 1px solid var(--glass-border, var(--border));
+    font-size: 12px;
+    z-index: 84;
+  }
+  .agent-edge-return-tab:hover,
+  .agent-edge-return-tab:focus-visible {
+    padding-left: 13px;
+    transform: none;
+  }
+  body.has-agent-edge-return .view-container {
+    padding-top: 44px;
+  }
+
+  /* Chat Stage, Welcome Hero, Thread & Composer Polish for Mobile */
+  .agent-stage-topbar {
+    padding: 9px 12px;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .agent-stage-title {
+    max-width: 100%;
+    font-size: 13.5px;
+  }
+  .agent-chat-scroll {
+    padding: 12px 11px;
+  }
+  .agent-chat-scroll.is-welcome {
+    align-items: flex-start;
+    padding-top: 16px;
+  }
+  .agent-welcome-hero {
+    padding: 4px 0 8px;
+  }
+  .agent-welcome-logo-wrap {
+    width: 48px;
+    height: 48px;
+    border-radius: 14px;
+    margin-bottom: 10px;
+  }
+  .agent-welcome-logo {
+    width: 30px;
+    height: 30px;
+  }
+  .agent-welcome-title {
+    font-size: 18px;
+    margin-bottom: 6px;
+  }
+  .agent-welcome-sub {
+    font-size: 12.5px;
+    margin-bottom: 14px;
+  }
+  .agent-scope-bar {
+    margin-bottom: 14px;
+    padding: 4px 8px;
+    max-width: 100%;
+  }
+  .agent-icebreaker-grid {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .agent-icebreaker-card {
+    padding: 10px 12px;
+  }
+  .agent-thread {
+    gap: 14px;
+  }
+  .agent-msg {
+    gap: 8px;
+  }
+  .agent-avatar-mark {
+    width: 24px;
+    height: 24px;
+    border-radius: 8px;
+  }
+  .agent-msg-bubble.user-bubble {
+    max-width: 88%;
+    padding: 9px 12px;
+    font-size: 13.5px;
+  }
+  .agent-msg-prose {
+    font-size: 13.5px;
+  }
+  .agent-msg-edit-btn {
+    opacity: 0.72;
+    transform: none;
+  }
+  .agent-composer-dock {
+    padding: 8px 10px 10px;
+  }
+  .agent-composer-box {
+    border-radius: 14px;
+    padding: 8px 10px;
+  }
+  .agent-composer-actions {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .agent-draft-footer {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .agent-draft-footer .form-row {
+    justify-content: flex-end;
+  }
+  .agent-memory-pill {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+  .focus-zen-hud-top {
+    padding: 12px 14px;
+    gap: 8px;
+  }
+  .focus-zen-hud-bottom {
+    flex-wrap: wrap;
+    padding: 14px 12px max(18px, env(safe-area-inset-bottom));
   }
 }
 

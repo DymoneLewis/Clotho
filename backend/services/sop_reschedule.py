@@ -63,6 +63,12 @@ class RescheduleMixin:
         now_hm = now.strftime("%H:%M")
         tomorrow_str = (datetime.strptime(day_str, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
 
+        try:
+            from backend.services.discard_feedback_service import get_discard_feedback_for_prompt
+            recent_discard_feedback = get_discard_feedback_for_prompt(target_type="reschedule", limit=10)
+        except Exception:
+            recent_discard_feedback = []
+
         if is_fresh_mode:
             with self.db.session() as conn:
                 active_goals = [
@@ -85,6 +91,7 @@ class RescheduleMixin:
 2. 所有新建任务写入 `new_tasks`（`kind: "planned"`，明确标注 `priority` 为 `P0`/`P1`/`P2`、具体 `start_time`/`end_time`、`duration_minutes` 与简洁可执行的 `description`）。
 3. 严禁与 `locked_events` 时间重叠；尽量尊重午休 `{lunch_start}~{lunch_end}` 与晚休 `{evening_break_start}~{evening_break_end}`，把高价值 P0 任务排在精力最佳时段。
 4. 仅当用户明确说明某事项有固定不可移动时间（如会议/外出/预约）时才将 `is_locked` 设为 `true`，普通任务设 `false`。
+5. 务必参考 `recent_discard_feedback`（用户以往废弃重排方案时写下的原因），避开用户明确不喜欢的排程习惯。
 
 请严格输出一个合法 JSON 对象：
 {{
@@ -121,6 +128,7 @@ class RescheduleMixin:
                         for t in done_tasks
                     ],
                     "active_goals": active_goals,
+                    "recent_discard_feedback": recent_discard_feedback,
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -148,6 +156,7 @@ class RescheduleMixin:
 5. **通用约束**：
    - 绝对不能移动 `locked_events`（已锁定事件）。
    - 优先保障 P0 任务在可用时间窗 `[{win_start}, {win_end}]` 内完成；尽量尊重午休 `{lunch_start}~{lunch_end}` 与晚休 `{evening_break_start}~{evening_break_end}`；时间不够时果断将低优任务放入 `deferred_tasks`。
+   - 必须参考 `recent_discard_feedback` 中用户过往废弃重排方案的原因，避免重复犯同样的错误。
 
 请严格输出一个合法 JSON 对象：
 {{
@@ -214,6 +223,7 @@ class RescheduleMixin:
                         {"id": t["id"], "title": t["title"], "status": t["status"], "start_time": t["start_time"], "end_time": t["end_time"]}
                         for t in done_tasks
                     ],
+                    "recent_discard_feedback": recent_discard_feedback,
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -909,7 +919,7 @@ class RescheduleMixin:
                 rows = conn.execute(
                     """
                     SELECT * FROM reschedule_jobs
-                    WHERE target_date = ?
+                    WHERE target_date = ? AND deleted_at = ''
                     ORDER BY created_at DESC
                     LIMIT ?
                     """,
@@ -919,6 +929,7 @@ class RescheduleMixin:
                 rows = conn.execute(
                     """
                     SELECT * FROM reschedule_jobs
+                    WHERE deleted_at = ''
                     ORDER BY CASE WHEN status IN ('pending', 'running') THEN 0 ELSE 1 END, created_at DESC
                     LIMIT ?
                     """,

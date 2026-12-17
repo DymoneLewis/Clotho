@@ -5,6 +5,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     LEVEL_CN,
     PACING_MODE_META,
     showConfirmDialog,
+    showDiscardReasonDialog,
     toast,
     getTimeGreeting,
     defaultPeriodForAgentLevel,
@@ -203,7 +204,8 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
             isLatestMsg && session
               ? `<div class="agent-draft-footer">
                    <span class="agent-draft-hint">确认后会存为新版本，随时仍可回滚</span>
-                   <button type="button" class="btn btn-primary btn-sm" data-comp-confirm-resched="${escapeHtml(session.id)}">确认并应用重排</button>
+                   <button type="button" class="btn btn-danger btn-sm" data-comp-discard-resched="${escapeHtml(session.id)}">废弃此方案</button>
+                  <button type="button" class="btn btn-primary btn-sm" data-comp-confirm-resched="${escapeHtml(session.id)}">确认并应用重排</button>
                  </div>`
               : ""
           }
@@ -562,9 +564,14 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
             ? `
           <div class="agent-draft-footer">
             <span class="agent-draft-hint">想调松一点、换个时间？直接在下面告诉我</span>
-            <button type="button" class="btn btn-primary btn-sm agent-adopt-btn" data-adopt-session="${escapeHtml(session.id)}" data-adopt-mode="${escapeHtml(resolvedMode)}">
-              采用「${escapeHtml(modeLabel)}」写入日程
-            </button>
+            <div class="form-row" style="gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn btn-danger btn-sm agent-discard-draft-btn" data-discard-session="${escapeHtml(session.id)}" data-discard-title="${escapeHtml(draft.title || session.title || "AI 计划草案")}" data-discard-period="${escapeHtml(draft.period_key || session.period_key || "")}">
+                废弃草案
+              </button>
+              <button type="button" class="btn btn-primary btn-sm agent-adopt-btn" data-adopt-session="${escapeHtml(session.id)}" data-adopt-mode="${escapeHtml(resolvedMode)}">
+                采用「${escapeHtml(modeLabel)}」写入日程
+              </button>
+            </div>
           </div>`
             : ""
         }
@@ -848,6 +855,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     if (toc) toc.remove();
     const ret = document.getElementById("agent-edge-return");
     if (ret) ret.remove();
+    document.body.classList.remove("has-agent-edge-toc", "has-agent-edge-return");
     if (_edgeReturnEscHandler) {
       document.removeEventListener("keydown", _edgeReturnEscHandler);
       _edgeReturnEscHandler = null;
@@ -895,6 +903,8 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     `;
     btn.onclick = () => flipToChatFace(moduleName);
     document.body.appendChild(btn);
+    document.body.classList.add("has-agent-edge-return");
+    document.body.classList.remove("has-agent-edge-toc");
 
     _edgeReturnEscHandler = (e) => {
       if (e.key !== "Escape") return;
@@ -971,6 +981,8 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       };
     });
     document.body.appendChild(aside);
+    document.body.classList.add("has-agent-edge-toc");
+    document.body.classList.remove("has-agent-edge-return");
   }
 
   async function refreshEdgeTabsForModule(moduleName, reqOpts = {}) {
@@ -2173,6 +2185,77 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
         } catch (err) {
           toast((err && err.message) || "撤销失败", "error");
           btn.disabled = false;
+        }
+      };
+    });
+
+    mountEl.querySelectorAll(".agent-discard-draft-btn").forEach((btn) => {
+      btn.onclick = async () => {
+        const sid = btn.dataset.discardSession;
+        const dtitle = btn.dataset.discardTitle || "AI 计划草案";
+        const dperiod = btn.dataset.discardPeriod || "";
+        const resDlg = await showDiscardReasonDialog({
+          title: "废弃 AI 计划草案",
+          message: `草案「${dtitle}」不会写入日程，你的原因将沉淀到 AI 参考数据集。`,
+          quickReasons: [
+            "计划密度太高、不够现实",
+            "任务拆解太碎或太空泛",
+            "偏离当前阶段重点目标",
+            "三档节奏方案都不符合当下状态",
+          ],
+          confirmText: "确认废弃并记录原因",
+        });
+        if (!resDlg || !resDlg.confirmed) return;
+        try {
+          await request("/api/ai/discard-feedback", {
+            method: "POST",
+            body: JSON.stringify({
+              target_type: "plan_draft",
+              target_id: sid || "",
+              target_title: dtitle,
+              period_key: dperiod,
+              reason: resDlg.reason,
+            }),
+          });
+          toast("已废弃草案，废弃原因已记录供后续 AI 生成参考", "success");
+          btn.disabled = true;
+          btn.textContent = "已废弃";
+        } catch (err) {
+          toast((err && err.message) || "记录废弃原因失败", "error");
+        }
+      };
+    });
+
+    mountEl.querySelectorAll("[data-comp-discard-resched]").forEach((btn) => {
+      btn.onclick = async () => {
+        const sid = btn.dataset.compDiscardResched;
+        const resDlg = await showDiscardReasonDialog({
+          title: "废弃此重排建议",
+          message: "废弃后不会写入日程，你的原因将沉淀到 AI 优化数据集。",
+          quickReasons: [
+            "时间排得太紧、缓冲不足",
+            "误挪了我不想动的任务时段",
+            "把重要任务错误顺延了",
+            "维持现有安排即可",
+          ],
+          confirmText: "确认废弃并记录原因",
+        });
+        if (!resDlg || !resDlg.confirmed) return;
+        try {
+          await request("/api/reschedule/discard", {
+            method: "POST",
+            body: JSON.stringify({
+              reason: resDlg.reason,
+              job_id: "",
+              target_date: state.selectedDate || "",
+              situation: `伴随式对话重排 (${sid || ""})`,
+            }),
+          });
+          toast("已废弃本次重排建议，原因已记录供后续 AI 参考", "success");
+          btn.disabled = true;
+          btn.textContent = "已废弃";
+        } catch (err) {
+          toast((err && err.message) || "废弃失败", "error");
         }
       };
     });

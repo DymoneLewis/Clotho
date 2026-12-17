@@ -309,10 +309,10 @@ select.select::picker-icon,
   margin-bottom: 8px;
 }
 .tl-allday-list .task-item {
-  border: 1px solid var(--border-secondary);
+  border: 1px solid var(--tl-card-border, var(--border-secondary));
   border-radius: 10px;
   margin-bottom: 6px;
-  background: var(--surface-subtle);
+  background: var(--tl-card-bg, var(--surface-subtle));
 }
 .tl-track {
   position: relative;
@@ -371,7 +371,7 @@ select.select::picker-icon,
   left: 50%;
   width: 2px;
   transform: translateX(-50%);
-  background: var(--border);
+  background: var(--tl-axis-line, var(--border));
 }
 .tl-item:first-child .tl-axis-col::before {
   top: 18px;
@@ -394,14 +394,14 @@ select.select::picker-icon,
 }
 .tl-node.status-in_progress,
 .tl-item.is-now-slot .tl-node {
-  color: var(--gold);
-  filter: drop-shadow(0 0 6px var(--gold-glow));
+  color: var(--tl-accent, var(--gold));
+  filter: drop-shadow(0 0 6px var(--tl-accent-glow, var(--gold-glow)));
 }
 .tl-node.status-done {
   color: var(--success);
 }
 .tl-node.status-deferred_done {
-  color: var(--gold);
+  color: var(--tl-accent, var(--gold));
 }
 .tl-node.status-interrupted {
   color: #ff9500;
@@ -411,25 +411,31 @@ select.select::picker-icon,
 }
 .tl-node.is-pulsing {
   transform: scale(1.12);
-  filter: drop-shadow(0 0 8px var(--gold-glow));
+  filter: drop-shadow(0 0 8px var(--tl-accent-glow, var(--gold-glow)));
+}
+[data-bg-effect="off"] .tl-node.status-in_progress,
+[data-bg-effect="off"] .tl-item.is-now-slot .tl-node,
+[data-bg-effect="off"] .tl-node.is-pulsing,
+[data-bg-effect="off"] .tl-now-axis-dot {
+  filter: none;
 }
 .tl-card-col {
   padding: 4px 0 10px;
   min-width: 0;
 }
 .tl-card-col .task-item {
-  border: 1px solid var(--border);
+  border: 1px solid var(--tl-card-border, var(--border));
   border-radius: 12px;
   padding: 11px 12px;
-  background: var(--surface);
+  background: var(--tl-card-bg, var(--surface));
   box-shadow: var(--shadow-card);
 }
 .tl-item.is-now-slot .tl-card-col .task-item,
 .tl-item.status-in_progress .tl-card-col .task-item,
 .tl-item .task-item.is-in-progress {
   position: relative;
-  background: var(--gold-bg);
-  border-color: var(--gold-border);
+  background: var(--tl-accent-bg, var(--gold-bg));
+  border-color: var(--tl-accent-border, var(--gold-border));
   overflow: hidden;
 }
 .tl-item.is-now-slot .tl-card-col .task-item::after {
@@ -439,7 +445,7 @@ select.select::picker-icon,
   right: 0;
   width: 3px;
   height: var(--now-pct, 0%);
-  background: var(--gold);
+  background: var(--tl-accent, var(--gold));
   border-radius: 0 12px 2px 0;
   opacity: 0.85;
   pointer-events: none;
@@ -474,8 +480,8 @@ select.select::picker-icon,
   align-items: center;
   justify-content: center;
   transform: translate(-50%, -50%);
-  color: var(--gold);
-  filter: drop-shadow(0 0 6px var(--gold-glow));
+  color: var(--tl-accent, var(--gold));
+  filter: drop-shadow(0 0 6px var(--tl-accent-glow, var(--gold-glow)));
 }
 .tl-now-hairline {
   position: absolute;
@@ -484,7 +490,16 @@ select.select::picker-icon,
   top: 0;
   height: 1.5px;
   transform: translateY(-50%);
-  background: var(--gold-border);
+  background: var(--tl-accent-border, var(--gold-border));
+}
+[data-bg-effect="snow"] .tl-now-hairline {
+  background: linear-gradient(90deg, var(--tl-accent) 0%, var(--tl-accent-border) 100%);
+  box-shadow: 0 0 6px var(--tl-accent-glow);
+}
+[data-bg-effect="off"] .tl-now-hairline {
+  height: 1.5px;
+  background: var(--tl-accent-border);
+  box-shadow: none;
 }
 .tl-now-right-tag {
   position: absolute;
@@ -499,19 +514,22 @@ select.select::picker-icon,
   height: 0;
   border-top: 5px solid transparent;
   border-bottom: 5px solid transparent;
-  border-right: 6px solid var(--gold);
+  border-right: 6px solid var(--tl-accent, var(--gold));
   margin-right: -1px;
 }
 .tl-now-badge {
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: var(--gold-ink);
-  background: var(--gold);
+  color: var(--tl-accent-ink, var(--gold-ink));
+  background: var(--tl-accent, var(--gold));
   padding: 2px 8px;
   border-radius: 999px;
   white-space: nowrap;
-  box-shadow: 0 2px 10px var(--gold-glow);
+  box-shadow: 0 2px 10px var(--tl-accent-glow, var(--gold-glow));
+}
+[data-bg-effect="off"] .tl-now-badge {
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
 }
 
 /* Free Gap / Lunch Break Row */
@@ -544,7 +562,8 @@ select.select::picker-icon,
   margin: 3px 0;
   padding: 5px 12px;
   border-radius: 9px;
-  border: 1px dashed var(--border);
+  border: 1px dashed var(--tl-axis-line, var(--border));
+  background: var(--tl-gap-bg, transparent);
   font-size: 12px;
   color: var(--text-faint);
   transition: border-color 0.5s ease, background-color 0.5s ease, color 0.5s ease;
@@ -3493,5 +3512,30 @@ html[data-liquid-glass="off"] .dash-period-popover {
     display: block;
   }
 }
+
+/* Discard Reason Quick-Select Chips inside Confirm Modal */
+.discard-reason-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.discard-reason-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, color 0.16s ease, background-color 0.16s ease;
+}
+.discard-reason-chip:hover {
+  border-color: var(--text-strong);
+  color: var(--text-strong);
+  background: var(--surface-hover);
+}
+
 
 

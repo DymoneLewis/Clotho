@@ -199,7 +199,8 @@ class DraftsMixin:
 2. **精确到日时间块**：确保所有 `start_time` / `end_time` 精确、不重叠，并尊重作息、午休与晚休（{context['work_start']}~{context['work_end']}，午休 {context['lunch_start']}~{context['lunch_end']}，晚休 {context['evening_break_start']}~{context['evening_break_end']}）。
 3. **紧扣 OKR 缺口与用户点选优先级**：优先推进用户点选的高优关键词与当周/当月高权重 KR。
 4. **同日 DDL 严禁重复排重（保留 DDL 进展要求）**：仔细检查 `same_day_ddl_tasks` 和 `existing_target_tasks`！若当天已有某事务的 DDL 或高度相似的日程，**绝对不要为同一件事生成两条相似日程**——应只输出一条正常带起止时间块的日程，通过 `merge_ddl_task_id` 关联原 DDL，并在 `description` 中完整保留原 DDL 要求的交付标准与既有进展。
-5. **参考近 1 周动态重排数据自校准排期**：重点分析 `recent_7d_reschedule_dataset`，自适应控制缓冲。"""
+5. **参考近 1 周动态重排数据自校准排期**：重点分析 `recent_7d_reschedule_dataset`，自适应控制缓冲。
+6. **严防重蹈历史废弃反馈（`recent_discard_feedback`）**：仔细阅读用户过往废弃计划草案时填写的真实原因，避免重复同类排期/节奏/粒度问题。"""
             section3_title = "## 三、今日精确时间块排期（含起止时间与优先级）"
         else:
             task_schema_block = f"""  "tasks": [
@@ -219,7 +220,8 @@ class DraftsMixin:
             granularity_rules = f"""1. **必须参考高维度上级计划与已度过日期的实际进展**：重点阅读 `parent_plan`（上级{parent_cn}）、`elapsed_progress` 与 `prior_sibling_plans`，明确本周期应承接的上级拆解目标与待补齐缺口。
 2. **严禁精确到某天几点几分**：{level_cn}计划只定**目标、交付物、优先级与截止日期（due_date）**，所有任务的 `start_time` 和 `end_time` 必须为空字符串 `""`，只需设定合理的 `due_date`（落在 `{range_desc}` 范围内）。
 3. **紧扣 OKR 高权重 KR 与用户点选优先级**：Markdown 与任务清单都要清晰列出每项交付物的截止日期与验收标准。
-4. **参考近 1 周动态重排数据控制排期负荷**：检查 `recent_7d_reschedule_dataset`，自适应留出弹性冗余。"""
+4. **参考近 1 周动态重排数据控制排期负荷**：检查 `recent_7d_reschedule_dataset`，自适应留出弹性冗余。
+5. **参考用户历史废弃反馈（`recent_discard_feedback`）**：仔细避开用户曾明确废弃草案的排期痛点与雷区。"""
             section3_title = f"## 三、本周期关键交付物与截止日期清单（仅定截止日，不排具体时段）"
 
         system_prompt = f"""{self._get_persona()}

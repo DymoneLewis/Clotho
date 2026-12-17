@@ -450,6 +450,21 @@ CREATE TABLE IF NOT EXISTS focus_sessions (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS ai_discard_feedback (
+    id TEXT PRIMARY KEY,
+    target_type TEXT NOT NULL CHECK(target_type IN ('plan_draft', 'reschedule')),
+    target_id TEXT NOT NULL DEFAULT '',
+    target_title TEXT NOT NULL DEFAULT '',
+    level TEXT NOT NULL DEFAULT '',
+    period_key TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL,
+    context_summary TEXT NOT NULL DEFAULT '',
+    model_used TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_discard_feedback_type_time ON ai_discard_feedback(target_type, created_at DESC);
+
 CREATE INDEX IF NOT EXISTS idx_goals_level_period ON goals(level, period_key);
 CREATE INDEX IF NOT EXISTS idx_kr_goal ON key_results(goal_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_date_status ON tasks(scheduled_date, status);
@@ -778,10 +793,19 @@ class Database:
                 ("gen_progress", "INTEGER NOT NULL DEFAULT 100"),
                 ("gen_error", "TEXT NOT NULL DEFAULT ''"),
                 ("user_focus", "TEXT NOT NULL DEFAULT ''"),
+                ("discard_reason", "TEXT NOT NULL DEFAULT ''"),
             ]
             for col_name, col_def in draft_migrations:
                 if col_name not in draft_cols:
                     conn.execute(f"ALTER TABLE plan_drafts ADD COLUMN {col_name} {col_def}")
+
+            rjob_cols = {row["name"] for row in conn.execute("PRAGMA table_info(reschedule_jobs)").fetchall()}
+            for col_name, col_def in (
+                ("deleted_at", "TEXT NOT NULL DEFAULT ''"),
+                ("discard_reason", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if col_name not in rjob_cols:
+                    conn.execute(f"ALTER TABLE reschedule_jobs ADD COLUMN {col_name} {col_def}")
 
             task_cols = {row["name"] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
             task_migrations = [

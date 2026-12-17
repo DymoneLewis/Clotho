@@ -169,6 +169,106 @@
     });
   }
 
+  function showDiscardReasonDialog({
+    title = "确认废弃并记录原因",
+    message = "",
+    detail = "填写的废弃原因会沉淀到你的个人优化数据集，后续 AI 生成计划草案或重排日程时将优先参考避坑。",
+    placeholder = "请简述为什么废弃这份 AI 方案（例如：排期太满缓冲不够、任务拆解过细、误挪了固定事项等）",
+    quickReasons = [
+      "节奏过密、缓冲时间不足",
+      "任务拆解粒度不符合预期",
+      "与实际固定安排冲突",
+      "优先级排序不准确",
+    ],
+    confirmText = "确认废弃并记录原因",
+    cancelText = "取消",
+  } = {}) {
+    return new Promise((resolve) => {
+      const prev = document.getElementById("clotho-confirm-overlay");
+      if (prev) prev.remove();
+
+      const prevFocus = document.activeElement;
+      const overlay = document.createElement("div");
+      overlay.id = "clotho-confirm-overlay";
+      overlay.className = "confirm-overlay";
+      overlay.setAttribute("role", "alertdialog");
+      overlay.setAttribute("aria-modal", "true");
+      overlay.setAttribute("aria-labelledby", "clotho-discard-title");
+      overlay.innerHTML = `
+        <div class="confirm-dialog" style="max-width:480px">
+          <h3 class="confirm-title" id="clotho-discard-title">${escapeHtml(title)}</h3>
+          ${message ? `<p class="confirm-message">${escapeHtml(message)}</p>` : ""}
+          ${detail ? `<div class="confirm-detail">${escapeHtml(detail)}</div>` : ""}
+          ${
+            Array.isArray(quickReasons) && quickReasons.length
+              ? `<div class="discard-reason-chips">
+                   ${quickReasons
+                     .map((r) => `<button type="button" class="discard-reason-chip" data-quick-reason="${escapeHtml(r)}">${escapeHtml(r)}</button>`)
+                     .join("")}
+                 </div>`
+              : ""
+          }
+          <div class="form-group" style="margin-top:10px">
+            <label class="field-label" for="clotho-discard-reason-input">废弃原因 *</label>
+            <textarea id="clotho-discard-reason-input" class="textarea" rows="3" placeholder="${escapeHtml(placeholder)}" required></textarea>
+            <div class="form-error hidden" id="clotho-discard-err" style="margin-top:4px">请先填写废弃原因再确认。</div>
+          </div>
+          <div class="confirm-actions">
+            <button type="button" class="btn btn-sm" id="clotho-discard-cancel">${escapeHtml(cancelText)}</button>
+            <button type="button" class="btn btn-sm btn-danger-solid" id="clotho-discard-ok">${escapeHtml(confirmText)}</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(overlay);
+      const appShell = document.getElementById("app-shell");
+      if (appShell) appShell.inert = true;
+
+      const ta = overlay.querySelector("#clotho-discard-reason-input");
+      const errEl = overlay.querySelector("#clotho-discard-err");
+
+      overlay.querySelectorAll("[data-quick-reason]").forEach((chip) => {
+        chip.onclick = () => {
+          const val = chip.dataset.quickReason || "";
+          const cur = ta.value.trim();
+          if (!cur) ta.value = val;
+          else if (!cur.includes(val)) ta.value = `${cur}；${val}`;
+          errEl.classList.add("hidden");
+          ta.focus();
+        };
+      });
+
+      const cleanup = (result) => {
+        document.removeEventListener("keydown", onKey);
+        overlay.remove();
+        const modalOpen = !document.getElementById("modal-overlay")?.classList.contains("hidden");
+        if (appShell && !modalOpen) appShell.inert = false;
+        if (prevFocus && typeof prevFocus.focus === "function" && document.contains(prevFocus)) {
+          prevFocus.focus();
+        }
+        resolve(result);
+      };
+      const onKey = (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          cleanup(null);
+        }
+      };
+      document.addEventListener("keydown", onKey);
+      overlay.onclick = (e) => { if (e.target === overlay) cleanup(null); };
+      overlay.querySelector("#clotho-discard-cancel").onclick = () => cleanup(null);
+      overlay.querySelector("#clotho-discard-ok").onclick = () => {
+        const reason = ta.value.trim();
+        if (!reason) {
+          errEl.classList.remove("hidden");
+          ta.focus();
+          return;
+        }
+        cleanup({ confirmed: true, reason });
+      };
+      if (ta) ta.focus();
+    });
+  }
+
   async function copyText(text) {
     if (navigator.clipboard && window.isSecureContext) {
       await navigator.clipboard.writeText(text);
@@ -1181,6 +1281,7 @@
     splitTaskTagAndTitle,
     swapPanePreservingScroll,
     showConfirmDialog,
+    showDiscardReasonDialog,
     copyText,
     toast,
     openModal,

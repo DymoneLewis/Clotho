@@ -13,6 +13,7 @@
     splitTaskTagAndTitle,
     swapPanePreservingScroll,
     showConfirmDialog,
+    showDiscardReasonDialog,
     copyText,
     toast,
     openModal,
@@ -519,6 +520,7 @@
     if (window.ClothoStarfield && typeof window.ClothoStarfield.setMode === "function") {
       window.ClothoStarfield.setMode(normalized);
     }
+    syncTimelineThemeIcons();
   }
 
   function applyInteractionMode(mode = "traditional") {
@@ -636,6 +638,41 @@
 
   const FOUR_POINT_STAR_SVG = (px) =>
     `<svg width="${px}" height="${px}" viewBox="0 0 24 24" fill="currentColor" style="display:block;flex-shrink:0" aria-hidden="true"><path d="M12 2.2C12.85 7.45 16.55 11.15 21.8 12C16.55 12.85 12.85 16.55 12 21.8C11.15 16.55 7.45 12.85 2.2 12C7.45 11.15 11.15 7.45 12 2.2Z"/></svg>`;
+
+  const SNOWFLAKE_NODE_SVG = (px) =>
+    `<svg width="${px}" height="${px}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex-shrink:0" aria-hidden="true"><path d="M12 2.5v19M3.8 7.25l16.4 9.5M20.2 7.25l-16.4 9.5"/><path d="M9.6 4.8L12 7l2.4-2.2M9.6 19.2L12 17l2.4 2.2M5.2 10.6L7.6 9.5l-.6-2.7M18.8 13.4L16.4 14.5l.6 2.7M18.8 10.6L16.4 9.5l.6-2.7M5.2 13.4L7.6 14.5l-.6 2.7"/></svg>`;
+
+  const SNOW_CRYSTAL_SVG = (px) =>
+    `<svg width="${px}" height="${px}" viewBox="0 0 16 16" fill="currentColor" style="display:block;flex-shrink:0" aria-hidden="true"><path d="M8 1.5L13.5 8L8 14.5L2.5 8Z"/></svg>`;
+
+  const MINIMAL_NODE_SVG = (px) =>
+    `<svg width="${px}" height="${px}" viewBox="0 0 16 16" fill="none" style="display:block;flex-shrink:0" aria-hidden="true"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.8" fill="var(--bg)"/><circle cx="8" cy="8" r="2.6" fill="currentColor"/></svg>`;
+
+  const MINIMAL_GAP_SVG = (px) =>
+    `<svg width="${px}" height="${px}" viewBox="0 0 12 12" fill="none" style="display:block;flex-shrink:0" aria-hidden="true"><circle cx="6" cy="6" r="2.6" fill="currentColor"/></svg>`;
+
+  function renderTimelineMarkerSvg(px, variant = "node") {
+    const mode = state.bgEffect || document.documentElement.getAttribute("data-bg-effect") || "stars";
+    if (mode === "snow") {
+      return variant === "gap" ? SNOW_CRYSTAL_SVG(px) : SNOWFLAKE_NODE_SVG(px);
+    }
+    if (mode === "off") {
+      return variant === "gap" ? MINIMAL_GAP_SVG(px) : MINIMAL_NODE_SVG(px);
+    }
+    return FOUR_POINT_STAR_SVG(px);
+  }
+
+  function syncTimelineThemeIcons() {
+    document.querySelectorAll(".tl-node").forEach((el) => {
+      el.innerHTML = renderTimelineMarkerSvg(16, "node");
+    });
+    document.querySelectorAll(".tl-now-axis-dot").forEach((el) => {
+      el.innerHTML = renderTimelineMarkerSvg(14, "now");
+    });
+    document.querySelectorAll(".tl-gap-dot").forEach((el) => {
+      el.innerHTML = renderTimelineMarkerSvg(10, "gap");
+    });
+  }
 
   // ---------- Modular Feature Views & UI Registration ----------
   const _focusClockApi = window.ClothoFocusClock
@@ -1791,6 +1828,8 @@
           dismissKey,
           primaryLabel: status === "done" && cand.proposal ? (cand.proposal.mode === "create" ? "预览并写入日程" : "查看与采纳") : "",
           onPrimary: status === "done" && cand.proposal ? () => showRescheduleProposalModal(cand.proposal, cand) : null,
+          discardLabel: status === "done" && cand.proposal ? "废弃方案" : "",
+          onDiscard: status === "done" && cand.proposal ? () => discardRescheduleWithReason(cand.proposal, cand) : null,
           onRetry: status === "failed" ? () => retryRescheduleJob(cand) : null,
         });
       }
@@ -1912,10 +1951,11 @@
             </div>
             ${item.error ? `<div class="toast-error-msg" style="margin-top:8px;margin-bottom:6px">${escapeHtml(item.error)}</div>` : ""}
             ${
-              item.error || item.primaryLabel || item.onRetry
+              item.error || item.primaryLabel || item.onRetry || item.onDiscard
                 ? `
               <div class="form-row" style="justify-content:flex-end;margin-top:8px">
                 ${item.error ? `<button type="button" class="btn btn-sm latest-copy-err" data-card-idx="${idx}">复制报错</button>` : ""}
+                ${item.onDiscard ? `<button type="button" class="btn btn-danger btn-sm latest-discard-btn" data-card-idx="${idx}">${escapeHtml(item.discardLabel || "废弃")}</button>` : ""}
                 ${item.onRetry ? `<button type="button" class="btn btn-primary btn-sm latest-retry-btn" data-card-idx="${idx}">↻ 重试任务</button>` : ""}
                 ${item.primaryLabel && item.onPrimary ? `<button type="button" class="btn ${item.onRetry ? "" : "btn-primary"} btn-sm latest-primary-btn" data-card-idx="${idx}">${escapeHtml(item.primaryLabel)}</button>` : ""}
               </div>`
@@ -1960,6 +2000,12 @@
       const it = items[Number(pBtn.dataset.cardIdx)];
       if (!it || !it.onPrimary) return;
       pBtn.onclick = it.onPrimary;
+    });
+
+    slot.querySelectorAll(".latest-discard-btn").forEach((dBtn) => {
+      const it = items[Number(dBtn.dataset.cardIdx)];
+      if (!it || !it.onDiscard) return;
+      dBtn.onclick = it.onDiscard;
     });
   }
 
@@ -2221,6 +2267,12 @@
     });
     document.querySelectorAll(".job-del-rsc-btn").forEach((btn) => {
       btn.onclick = async () => {
+        const job = (state.rescheduleJobs || []).find((x) => x.id === btn.dataset.rid);
+        if (job && job.status === "done" && job.proposal) {
+          const ok = await discardRescheduleWithReason(job.proposal, job);
+          if (ok && state.jobsModalOpen) renderExtractionJobsModalContent();
+          return;
+        }
         try {
           await request(`/api/reschedule/jobs/${btn.dataset.rid}`, { method: "DELETE" });
           await pollExtractionJobs(true);
@@ -3671,7 +3723,7 @@
     const nowFloatingHtml = isToday
       ? `
       <div class="tl-now-floating" id="tl-now-floating" aria-label="当前时间指示线">
-        <div class="tl-now-axis-dot">${FOUR_POINT_STAR_SVG(14)}</div>
+        <div class="tl-now-axis-dot">${renderTimelineMarkerSvg(14, "now")}</div>
         <div class="tl-now-hairline"></div>
         <div class="tl-now-right-tag">
           <span class="tl-now-arrow" aria-hidden="true"></span>
@@ -3712,7 +3764,7 @@
           itemsHtml.push(`
             <div class="tl-gap-row" data-start-min="${prev.end}" data-end-min="${cluster.start}">
               <div class="tl-time-col tl-gap-time">${escapeHtml(prevEndStr)}–${escapeHtml(nextStartStr)}</div>
-              <div class="tl-axis-col"><span class="tl-gap-dot">${FOUR_POINT_STAR_SVG(10)}</span></div>
+              <div class="tl-axis-col"><span class="tl-gap-dot">${renderTimelineMarkerSvg(10, "gap")}</span></div>
               <div class="tl-gap-card">
                 <span>${isLunch ? "午休 / 空闲时段" : isEveningBreak ? "晚休 / 空闲时段" : "空闲时段"} · ${durText}</span>
                 <button type="button" class="tl-gap-btn" data-start="${escapeHtml(prevEndStr)}" data-end="${escapeHtml(suggestEnd)}" data-dur="${suggestDur}">+ 在此安排</button>
@@ -3735,7 +3787,7 @@
               <span class="tl-dur">${durLabel}</span>
             </div>
             <div class="tl-axis-col">
-              <span class="tl-node status-${t.status} ${isActiveNow ? "is-pulsing" : ""}">${FOUR_POINT_STAR_SVG(16)}</span>
+              <span class="tl-node status-${t.status} ${isActiveNow ? "is-pulsing" : ""}">${renderTimelineMarkerSvg(16, "node")}</span>
             </div>
             <div class="tl-card-col">
               ${renderTaskRow(t)}
@@ -3779,7 +3831,7 @@
               <span class="tl-overlap-pill">并行 ${cluster.items.length} 项</span>
             </div>
             <div class="tl-axis-col">
-              <span class="tl-node status-in_progress ${isClusterNow ? "is-pulsing" : ""}">${FOUR_POINT_STAR_SVG(16)}</span>
+              <span class="tl-node status-in_progress ${isClusterNow ? "is-pulsing" : ""}">${renderTimelineMarkerSvg(16, "node")}</span>
             </div>
             <div class="tl-card-col">
               <div class="tl-overlap-grid" style="--tl-cols:${cluster.totalCols}">${lanesHtml}</div>
@@ -5177,6 +5229,53 @@
     }
   }
 
+  async function discardRescheduleWithReason(proposal, job = null) {
+    const resDlg = await showDiscardReasonDialog({
+      title: "废弃此重排日程方案",
+      message: "废弃后该方案不会写入日程，你的原因会沉淀到优化数据集，后续 AI 重排时将参考避坑。",
+      quickReasons: [
+        "时间排得太紧、缓冲不足",
+        "误挪了我不想动的任务时段",
+        "把重要任务错误顺延了",
+        "任务拆分或描述不符合预期",
+        "突发情况取消，维持原日程",
+      ],
+      confirmText: "确认废弃方案",
+    });
+    if (!resDlg || !resDlg.confirmed) return false;
+    try {
+      if (job && job.id) {
+        await request(`/api/reschedule/jobs/${job.id}/discard`, {
+          method: "POST",
+          body: JSON.stringify({ reason: resDlg.reason }),
+        });
+      } else {
+        await request("/api/reschedule/discard", {
+          method: "POST",
+          body: JSON.stringify({
+            reason: resDlg.reason,
+            target_date: (proposal && proposal.target_date) || state.selectedDate,
+            situation: (proposal && (proposal.situation || proposal.summary)) || "",
+            model_used: (proposal && proposal.model_used) || "",
+          }),
+        });
+      }
+      if (state.activeRescheduleReview) {
+        state.activeRescheduleReview = null;
+      }
+      if (job && job.id) {
+        state.rescheduleJobs = (state.rescheduleJobs || []).filter((x) => x.id !== job.id);
+      }
+      toast("重排方案已废弃，原因已记录至 AI 参考数据集", "success");
+      await pollExtractionJobs(true);
+      if (state.view === "today") await renderTodayView();
+      return true;
+    } catch (err) {
+      toast(err.message || "废弃失败", "error");
+      return false;
+    }
+  }
+
   function showRescheduleProposalModal(proposal, job = null) {
     // Open inline Split-Pane Schedule Review (Left = Current Schedule, Right = Proposed New Schedule)
     const parseMin = (hhmm) => {
@@ -5396,8 +5495,9 @@
           <div class="resched-split-summary">
             已混搭勾选：保留旧日程 <strong>${selectedOldIds.size}</strong> 项 + 采纳新日程 <strong>${selectedNewKeys.size}</strong> 项（共 <strong>${totalPicked}</strong> 项${selectedDeferIds.size ? `，顺延 ${selectedDeferIds.size} 项` : ""}）
           </div>
-          <div class="form-row" style="gap:8px">
-            <button type="button" class="btn btn-sm" id="btn-split-cancel">取消审阅</button>
+          <div class="form-row" style="gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn btn-danger btn-sm" id="btn-split-discard">废弃此方案</button>
+            <button type="button" class="btn btn-sm" id="btn-split-cancel">暂不调整</button>
             <button type="button" class="btn btn-primary btn-sm" id="btn-split-apply" ${totalPicked === 0 && selectedDeferIds.size === 0 ? "disabled" : ""}>✦ 采纳已选日程生成新版本</button>
           </div>
         </div>
@@ -5490,6 +5590,13 @@
       state.activeRescheduleReview = null;
       renderTodayView();
     };
+
+    const splitDiscardBtn = document.getElementById("btn-split-discard");
+    if (splitDiscardBtn) {
+      splitDiscardBtn.onclick = async () => {
+        await discardRescheduleWithReason(proposal, job);
+      };
+    }
 
     document.getElementById("btn-split-apply").onclick = async () => {
       const btn = document.getElementById("btn-split-apply");
@@ -6251,17 +6358,24 @@
     const delBtn = document.getElementById("btn-del-draft");
     if (delBtn) {
       delBtn.onclick = async () => {
-        const ok = await showConfirmDialog({
-          title: "确认废弃该计划草案？",
-          message: `草案「${d.title}」及其全部版本将被移入废弃箱。`,
-          detail: "废弃数据默认保留 14 天，期间可前往「系统设置 → 废弃箱」随时一键还原，超期后系统将自动清理。",
-          confirmText: "确认废弃",
-          danger: true,
+        const resDlg = await showDiscardReasonDialog({
+          title: "废弃计划草案并记录原因",
+          message: `草案「${d.title}」将被移入废弃箱，原因将记录到你的 AI 优化数据集。`,
+          quickReasons: [
+            "计划密度太高、不够现实",
+            "任务拆解太碎或太空泛",
+            "偏离当前阶段重点目标",
+            "三档节奏方案都不符合当下状态",
+          ],
+          confirmText: "确认废弃草案",
         });
-        if (!ok) return;
-        const res = await request(`/api/drafts/${d.id}`, { method: "DELETE" });
+        if (!resDlg || !resDlg.confirmed) return;
+        const res = await request(`/api/drafts/${d.id}/discard`, {
+          method: "POST",
+          body: JSON.stringify({ reason: resDlg.reason }),
+        });
         const days = (res && res.retention_days) || 14;
-        toast(`草案已废弃（可在「设置 → 废弃箱」还原，${days} 天后自动清理）`, "success");
+        toast(`草案已废弃并记入 AI 参考数据集（可在废弃箱还原，${days} 天后自动清理）`, "success");
         state.selectedDraftId = null;
         delete state._draftDetailCache[d.id];
         await refreshGlobalStatus();
