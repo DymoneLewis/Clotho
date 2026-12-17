@@ -1021,6 +1021,7 @@
   }
 
   function showLogin(errText = "") {
+    if (typeof _clearActiveViewPush === "function") _clearActiveViewPush();
     if (typeof unmountAgentEdgeChrome === "function") unmountAgentEdgeChrome();
     resetClientUserState();
     document.getElementById("app-shell").classList.add("hidden");
@@ -2406,11 +2407,22 @@
   }
 
   // ---------- Navigation ----------
+  const VIEW_NAV_ORDER = ["today", "drafts", "goals", "dashboard", "reviews", "growth", "trash", "guide", "settings"];
+  let _activeViewPushCleanup = null;
+
+  function _clearActiveViewPush() {
+    if (typeof _activeViewPushCleanup === "function") {
+      try { _activeViewPushCleanup(); } catch {}
+      _activeViewPushCleanup = null;
+    }
+  }
+
   async function switchView(viewName) {
     if (viewName === "profile") {
       state.settingsTab = "profile";
       viewName = "settings";
     }
+    const prevView = state.view;
     const navSeq = ++state._navSeq;
     if (_navAbortController) {
       try { _navAbortController.abort(); } catch {}
@@ -2418,6 +2430,80 @@
     const ac = new AbortController();
     _navAbortController = ac;
     const navCtx = { navSeq, signal: ac.signal };
+
+    const container = document.getElementById("view-container");
+    const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const hasRenderablePrev = Boolean(
+      container &&
+      prevView &&
+      prevView !== viewName &&
+      container.children.length > 0 &&
+      !container.querySelector(":scope > .glass-panel > .empty-state")
+    );
+    const shouldVerticalPush = Boolean(hasRenderablePrev && !reducedMotion);
+
+    // Interrupt any in-flight vertical push cleanly before capturing fresh snapshot
+    _clearActiveViewPush();
+
+    let pushOverlay = null;
+    let pushGhost = null;
+    let pushUp = true;
+    const mainArea = container ? (container.closest(".main-area") || document.body) : null;
+
+    if (shouldVerticalPush) {
+      const prevIdx = VIEW_NAV_ORDER.indexOf(prevView);
+      const nextIdx = VIEW_NAV_ORDER.indexOf(viewName);
+      pushUp = nextIdx === -1 || prevIdx === -1 ? true : nextIdx >= prevIdx;
+
+      const rect = container.getBoundingClientRect();
+      const cs = window.getComputedStyle(container);
+      const origScroll = container.querySelector("[data-agent-chat-scroll]");
+      const savedInnerScroll = origScroll ? origScroll.scrollTop : 0;
+
+      pushOverlay = document.createElement("div");
+      pushOverlay.className = "clotho-push-overlay is-vertical";
+      pushGhost = document.createElement("div");
+      pushGhost.className = "clotho-push-outgoing";
+      pushGhost.style.top = `${rect.top}px`;
+      pushGhost.style.left = `${rect.left}px`;
+      pushGhost.style.width = `${rect.width}px`;
+      pushGhost.style.height = `${rect.height}px`;
+      pushGhost.style.paddingTop = cs.paddingTop;
+      pushGhost.style.paddingRight = cs.paddingRight;
+      pushGhost.style.paddingBottom = cs.paddingBottom;
+      pushGhost.style.paddingLeft = cs.paddingLeft;
+      pushGhost.innerHTML = container.innerHTML;
+      pushGhost.querySelectorAll("[id]").forEach((node) => node.removeAttribute("id"));
+      if (savedInnerScroll > 0) {
+        const ghostScroll = pushGhost.querySelector("[data-agent-chat-scroll]");
+        if (ghostScroll) ghostScroll.scrollTop = savedInnerScroll;
+      }
+      pushOverlay.appendChild(pushGhost);
+      document.body.appendChild(pushOverlay);
+
+      document.body.classList.add("is-push-transitioning");
+      if (mainArea && mainArea.classList) mainArea.classList.add("is-push-clip");
+      container.style.transition = "none";
+      container.style.opacity = "0";
+      container.style.pointerEvents = "none";
+
+      let cleanupTimer = null;
+      const cleanup = () => {
+        if (cleanupTimer) {
+          clearTimeout(cleanupTimer);
+          cleanupTimer = null;
+        }
+        if (pushOverlay && pushOverlay.parentNode) pushOverlay.remove();
+        container.style.transition = "";
+        container.style.transform = "";
+        container.style.opacity = "";
+        container.style.pointerEvents = "";
+        document.body.classList.remove("is-push-transitioning");
+        if (mainArea && mainArea.classList) mainArea.classList.remove("is-push-clip");
+      };
+      _activeViewPushCleanup = cleanup;
+      pushOverlay._setTimer = (t) => { cleanupTimer = t; };
+    }
 
     state.view = viewName;
     // Unmount visible agent drawer & edge folder bookmark chrome when switching views
@@ -2431,9 +2517,10 @@
     if (tbTitle) tbTitle.textContent = VIEW_TITLES[viewName] || "Clotho";
     updateTopbarScrollBackdrop();
 
-    const container = document.getElementById("view-container");
     container.classList.add("wide");
-    container.innerHTML = `<div class="glass-panel"><div class="empty-state">加载中…</div></div>`;
+    if (!shouldVerticalPush) {
+      container.innerHTML = `<div class="glass-panel"><div class="empty-state">加载中…</div></div>`;
+    }
 
     const isAgentChatModule = state.interactionMode === "agent" && ["today", "drafts", "goals", "reviews"].includes(viewName);
 
@@ -2463,7 +2550,45 @@
       } else if (viewName === "settings") {
         await renderSettingsView(navCtx);
       }
+
+      if (shouldVerticalPush && pushOverlay && pushGhost) {
+        if (isNavStale(navCtx, viewName)) {
+          _clearActiveViewPush();
+          return;
+        }
+        window.scrollTo({ top: 0, behavior: "instant" });
+        const inStartY = pushUp ? "22vh" : "-22vh";
+        const outEndY = pushUp ? "-22vh" : "22vh";
+        const durMs = 340;
+        const ease = "cubic-bezier(0.22, 1, 0.36, 1)";
+
+        container.style.transition = "none";
+        container.style.transform = `translate3d(0, ${inStartY}, 0)`;
+        container.style.opacity = "0";
+        pushGhost.style.transition = "none";
+        pushGhost.style.transform = "translate3d(0, 0, 0)";
+        pushGhost.style.opacity = "1";
+        void container.offsetWidth;
+
+        requestAnimationFrame(() => {
+          if (isNavStale(navCtx, viewName)) {
+            _clearActiveViewPush();
+            return;
+          }
+          pushGhost.style.transition = `transform ${durMs}ms ${ease}, opacity ${Math.round(durMs * 0.76)}ms ease`;
+          container.style.transition = `transform ${durMs}ms ${ease}, opacity ${durMs}ms ease`;
+          pushGhost.style.transform = `translate3d(0, ${outEndY}, 0)`;
+          pushGhost.style.opacity = "0";
+          container.style.transform = "translate3d(0, 0, 0)";
+          container.style.opacity = "1";
+          const t = setTimeout(() => {
+            if (_activeViewPushCleanup) _clearActiveViewPush();
+          }, durMs + 25);
+          if (pushOverlay._setTimer) pushOverlay._setTimer(t);
+        });
+      }
     } catch (err) {
+      if (shouldVerticalPush) _clearActiveViewPush();
       if ((err && err.name === "AbortError") || isNavStale(navCtx, viewName)) return;
       container.innerHTML = `
         <div class="notion-callout yellow">
