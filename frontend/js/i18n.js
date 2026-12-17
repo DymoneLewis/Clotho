@@ -211,6 +211,7 @@ window.ClothoI18n = (() => {
     "配置模型": ["設定模型", "Models", "モデル設定"],
     "未配置 AI 模型": ["未設定 AI 模型", "No AI Model", "AIモデル未設定"],
     "Notion 未连接": ["Notion 未連線", "Notion Off", "Notion 未連携"],
+    "三方联动未开启": ["三方聯動未開啟", "Integrations Off", "外部連携オフ"],
     "Notion 已连接": ["Notion 已連線", "Notion Connected", "Notion 連携中"],
     "检测中…": ["偵測中…", "Checking…", "確認中…"],
     "加载中…": ["載入中…", "Loading…", "読み込み中…"],

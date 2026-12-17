@@ -1515,14 +1515,28 @@
 
       const notionPill = document.getElementById("notion-status-pill");
       const notionText = document.getElementById("notion-status-text");
-      if (state.notionConfig.enabled && state.notionConfig.has_token) {
-        notionPill.classList.add("ok");
-        notionPill.classList.remove("warn");
-        notionText.textContent = "Notion 自动留痕已开启";
-      } else {
-        notionPill.classList.remove("ok");
-        notionPill.classList.add("warn");
-        notionText.textContent = "Notion 未连接";
+      if (notionPill && notionText) {
+        const s = state.appSettings || {};
+        const nc = s.notion_config || state.notionConfig || {};
+        const oc = s.obsidian_config || {};
+        const ac = s.apple_calendar_config || {};
+        const linkedNames = [];
+        if (nc.enabled && nc.has_token && (nc.tasks_db_id || nc.parent_page_id)) linkedNames.push("Notion");
+        if (oc.enabled && (oc.vault_path || oc.vault_name)) linkedNames.push("Obsidian");
+        if (ac.enabled && (ac.mode === "ics_feed" || ac.mode === "both" || (ac.caldav_username && ac.has_caldav_password))) {
+          linkedNames.push("苹果日历");
+        }
+        if (linkedNames.length > 0) {
+          notionPill.classList.add("ok");
+          notionPill.classList.remove("warn");
+          notionText.textContent = `已联动：${linkedNames.join(" · ")}`;
+          notionPill.title = `三方生态已联动：${linkedNames.join("、")}（点击管理生态联动）`;
+        } else {
+          notionPill.classList.remove("ok");
+          notionPill.classList.add("warn");
+          notionText.textContent = "三方联动未开启";
+          notionPill.title = "点击配置 Notion / Obsidian / 苹果日历三方联动";
+        }
       }
 
       const pendingCount = (draftsRes.drafts || []).length;
