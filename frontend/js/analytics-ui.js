@@ -23,6 +23,7 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
     isOnAgentChatFace,
     ensureAgentDocReturnBookmark,
     refreshEdgeTabsForModule,
+    reviewFloatBridge,
   } = ctx;
 
   // =========================================================================
@@ -1289,6 +1290,7 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
   async function renderReviewsView(navCtx = null, opts = {}) {
     if (typeof isOnAgentChatFace === "function" && isOnAgentChatFace("reviews") && !(opts && opts.forceDocFace)) {
       if (typeof refreshEdgeTabsForModule === "function") refreshEdgeTabsForModule("reviews");
+      if (typeof ctx.refreshTodayFloatPanelIfOpen === "function") ctx.refreshTodayFloatPanelIfOpen("reviews");
       return;
     }
     const seq = navCtx ? navCtx.navSeq : state._navSeq;
@@ -1700,6 +1702,11 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
   }
 
 
+
+  if (reviewFloatBridge) {
+    reviewFloatBridge.renderReviewDetailHtml = renderReviewDetailHtml;
+    reviewFloatBridge.bindReviewDetailEvents = bindReviewDetailEvents;
+  }
 
   return {
     renderDashboardView,

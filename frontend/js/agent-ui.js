@@ -29,6 +29,12 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     bindTaskRowEvents,
     updateTimelineNowIndicator,
     openCreateTaskModal,
+    renderDraftDetailHtml,
+    bindDraftDetailEvents,
+    renderOkrCard,
+    bindGoalCardEvents,
+    openGoalModal,
+    reviewFloatBridge,
     syncStarfieldCompletion,
     todayStr,
     openFocusLauncher,
@@ -1286,26 +1292,320 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     }
   }
 
-  async function refreshTodayFloatPanelIfOpen() {
-    const panel = document.getElementById("agent-today-float-panel");
-    if (!panel || !panel.classList.contains("is-open")) return;
-    await _fetchTodayTasksForFloatPanel();
-    const livePanel = document.getElementById("agent-today-float-panel");
-    if (!livePanel || !livePanel.classList.contains("is-open")) return;
-    _renderTodayFloatPanelBody(livePanel);
+  function _renderDraftsFloatPanelBody(panelEl) {
+    if (!panelEl) return;
+    const drafts = Array.isArray(state.drafts) ? state.drafts : [];
+    const activeId = state.selectedDraftId || (drafts[0] && drafts[0].id) || null;
+    const active = state.activeDraft && state.activeDraft.id === activeId ? state.activeDraft : drafts.find((d) => d.id === activeId) || drafts[0] || null;
+    const subView = state.draftSubView === "structured" ? "structured" : "markdown";
+
+    const titleEl = panelEl.querySelector("#today-float-title");
+    if (titleEl) {
+      titleEl.textContent = `计划草案（${drafts.length}）`;
+    }
+    panelEl.querySelectorAll("[data-float-draft-sub]").forEach((b) => {
+      const isAct = b.dataset.floatDraftSub === subView;
+      b.classList.toggle("active", isAct);
+      b.setAttribute("aria-pressed", isAct ? "true" : "false");
+    });
+
+    const bodyEl = panelEl.querySelector("#today-float-body");
+    if (!bodyEl) return;
+    const prevScroll = bodyEl.scrollTop;
+
+    if (!drafts.length || !active) {
+      bodyEl.innerHTML = `
+        <div class="today-float-empty">
+          <div class="today-float-empty-title">还没有计划草案</div>
+          <p class="today-float-empty-sub">可以在左侧直接和 Clotho 聊出你的日、周、月或年计划草案。</p>
+        </div>
+      `;
+      return;
+    }
+
+    const switcherHtml =
+      drafts.length > 1
+        ? `
+      <div class="float-doc-switcher" role="tablist" aria-label="切换计划草案">
+        ${drafts
+          .slice(0, 10)
+          .map(
+            (d) => `
+          <button type="button" class="float-doc-pill ${d.id === active.id ? "active" : ""}" data-float-pick-draft="${escapeHtml(d.id)}" title="${escapeHtml(d.title || d.period_key || "计划草案")}">
+            ${escapeHtml(d.title || d.period_key || "计划草案")}
+          </button>`
+          )
+          .join("")}
+      </div>`
+        : "";
+
+    const detailHtml = typeof renderDraftDetailHtml === "function" ? renderDraftDetailHtml(active) : "";
+    bodyEl.innerHTML = `
+      ${switcherHtml}
+      <div id="draft-detail-pane" class="today-float-doc-pane">${detailHtml}</div>
+    `;
+    if (typeof bindDraftDetailEvents === "function") {
+      bindDraftDetailEvents(active);
+    }
+    bodyEl.querySelectorAll("[data-float-pick-draft]").forEach((btn) => {
+      btn.onclick = async () => {
+        const nextId = btn.dataset.floatPickDraft;
+        if (!nextId || nextId === state.selectedDraftId) return;
+        state.selectedDraftId = nextId;
+        state.selectedDraftVersion = null;
+        state.selectedDraftViewMode = null;
+        await _fetchModuleDataForFloatPanel("drafts", { id: nextId });
+        _renderModuleFloatPanelBody(panelEl, "drafts");
+      };
+    });
+    bodyEl.scrollTop = prevScroll;
   }
 
-  async function openTodayFloatPanel() {
+  function _renderGoalsFloatPanelBody(panelEl, highlightGoalId = null) {
+    if (!panelEl) return;
+    const allGoals = (Array.isArray(state.goals) ? state.goals : []).filter((g) => !g.is_draft);
+    const filter = state._goalsFloatFilter || "all";
+    const filtered = filter === "all" ? allGoals : allGoals.filter((g) => g.level === filter);
+    const goalById = Object.fromEntries(allGoals.map((g) => [g.id, g]));
+
+    const titleEl = panelEl.querySelector("#today-float-title");
+    if (titleEl) {
+      titleEl.textContent = `目标 OKR（${allGoals.length}）`;
+    }
+    panelEl.querySelectorAll("[data-float-goal-lvl]").forEach((b) => {
+      const isAct = b.dataset.floatGoalLvl === filter;
+      b.classList.toggle("active", isAct);
+      b.setAttribute("aria-pressed", isAct ? "true" : "false");
+    });
+
+    const bodyEl = panelEl.querySelector("#today-float-body");
+    if (!bodyEl) return;
+    const prevScroll = bodyEl.scrollTop;
+
+    if (!filtered.length) {
+      bodyEl.innerHTML = `
+        <div class="today-float-empty">
+          <div class="today-float-empty-title">${allGoals.length ? "当前筛选维度下暂无目标" : "还没有活跃目标 OKR"}</div>
+          <p class="today-float-empty-sub">可以在左侧直接和 Clotho 聊出你的年度、月度或周度目标，或手动新建。</p>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-float-new-goal">+ 新建 OKR</button>
+        </div>
+      `;
+      const newBtn = bodyEl.querySelector("#btn-float-new-goal");
+      if (newBtn && typeof openGoalModal === "function") {
+        newBtn.onclick = () => openGoalModal(null, filter === "all" ? "year" : filter);
+      }
+      return;
+    }
+
+    const levelOrder = { year: 0, month: 1, week: 2 };
+    const sorted = filtered
+      .slice()
+      .sort((a, b) => (levelOrder[a.level] ?? 9) - (levelOrder[b.level] ?? 9) || String(b.period_key || "").localeCompare(String(a.period_key || "")));
+
+    bodyEl.innerHTML = `
+      <div class="today-float-goals-wrap">
+        ${typeof renderOkrCard === "function" ? sorted.map((g) => renderOkrCard(g, goalById)).join("") : ""}
+      </div>
+    `;
+    if (typeof bindGoalCardEvents === "function") {
+      bindGoalCardEvents();
+    }
+    if (highlightGoalId) {
+      const targetEl = bodyEl.querySelector(`#okr-${CSS.escape(highlightGoalId)}, [data-goal-id="${CSS.escape(highlightGoalId)}"]`);
+      if (targetEl) {
+        requestAnimationFrame(() => targetEl.scrollIntoView({ behavior: "smooth", block: "nearest" }));
+      }
+    } else {
+      bodyEl.scrollTop = prevScroll;
+    }
+  }
+
+  function _renderReviewsFloatPanelBody(panelEl) {
+    if (!panelEl) return;
+    const reviews = Array.isArray(state.reviews) ? state.reviews : [];
+    const activeId = state.activeReviewId || (reviews[0] && reviews[0].id) || null;
+    const activeRev = reviews.find((r) => r.id === activeId) || reviews[0] || null;
+    if (activeRev) state.activeReviewId = activeRev.id;
+    const dispMode = state.reviewDisplayMode === "text" ? "text" : "chart";
+
+    const titleEl = panelEl.querySelector("#today-float-title");
+    if (titleEl) {
+      titleEl.textContent = `周期复盘（${reviews.length}）`;
+    }
+    panelEl.querySelectorAll("[data-float-rev-mode]").forEach((b) => {
+      const isAct = b.dataset.floatRevMode === dispMode;
+      b.classList.toggle("active", isAct);
+      b.setAttribute("aria-pressed", isAct ? "true" : "false");
+    });
+
+    const bodyEl = panelEl.querySelector("#today-float-body");
+    if (!bodyEl) return;
+    const prevScroll = bodyEl.scrollTop;
+
+    if (!reviews.length || !activeRev) {
+      bodyEl.innerHTML = `
+        <div class="today-float-empty">
+          <div class="today-float-empty-title">还没有周期复盘记录</div>
+          <p class="today-float-empty-sub">可以在左侧和 Clotho 复盘这段时间的执行节奏，或切回传统模式一键生成复盘报告。</p>
+        </div>
+      `;
+      return;
+    }
+
+    const switcherHtml =
+      reviews.length > 1
+        ? `
+      <div class="float-doc-switcher" role="tablist" aria-label="切换历史复盘">
+        ${reviews
+          .slice(0, 10)
+          .map(
+            (r) => `
+          <button type="button" class="float-doc-pill ${r.id === activeRev.id ? "active" : ""}" data-float-pick-rev="${escapeHtml(r.id)}" title="${escapeHtml(r.title || r.period_key || "周期复盘")}">
+            ${escapeHtml(r.title || r.period_key || "周期复盘")}
+          </button>`
+          )
+          .join("")}
+      </div>`
+        : "";
+
+    const renderRevFn = reviewFloatBridge && reviewFloatBridge.renderReviewDetailHtml;
+    const bindRevFn = reviewFloatBridge && reviewFloatBridge.bindReviewDetailEvents;
+    bodyEl.innerHTML = `
+      ${switcherHtml}
+      <div id="review-detail-pane" class="today-float-doc-pane">${typeof renderRevFn === "function" ? renderRevFn(activeRev) : ""}</div>
+    `;
+    if (typeof bindRevFn === "function") {
+      bindRevFn(activeRev);
+    }
+    bodyEl.querySelectorAll("[data-float-pick-rev]").forEach((btn) => {
+      btn.onclick = () => {
+        const nextId = btn.dataset.floatPickRev;
+        if (!nextId || nextId === state.activeReviewId) return;
+        state.activeReviewId = nextId;
+        _renderReviewsFloatPanelBody(panelEl);
+      };
+    });
+    bodyEl.scrollTop = prevScroll;
+  }
+
+  function _renderModuleFloatPanelBody(panelEl, moduleName, targetTab = null) {
+    if (!panelEl) return;
+    if (moduleName === "today") {
+      _renderTodayFloatPanelBody(panelEl);
+    } else if (moduleName === "drafts") {
+      _renderDraftsFloatPanelBody(panelEl);
+    } else if (moduleName === "goals") {
+      _renderGoalsFloatPanelBody(panelEl, targetTab && targetTab.id && targetTab.id !== "__empty__" ? targetTab.id : null);
+    } else if (moduleName === "reviews") {
+      _renderReviewsFloatPanelBody(panelEl);
+    }
+  }
+
+  async function _fetchModuleDataForFloatPanel(moduleName, targetTab = null) {
+    if (moduleName === "today") {
+      await _fetchTodayTasksForFloatPanel();
+      return;
+    }
+    if (moduleName === "drafts") {
+      const listRes = await request("/api/drafts").catch(() => ({ drafts: state.drafts || [] }));
+      state.drafts = Array.isArray(listRes && listRes.drafts) ? listRes.drafts : [];
+      const wantedId = (targetTab && targetTab.id && targetTab.id !== "__empty__" ? targetTab.id : null) || state.selectedDraftId || (state.drafts[0] && state.drafts[0].id) || null;
+      if (wantedId) {
+        state.selectedDraftId = wantedId;
+        const det = await request(`/api/drafts/${encodeURIComponent(wantedId)}`).catch(() => null);
+        if (det && det.draft) {
+          state.activeDraft = det.draft;
+          state.draftDetailCache = state.draftDetailCache || {};
+          state.draftDetailCache[wantedId] = det.draft;
+        }
+      }
+      return;
+    }
+    if (moduleName === "goals") {
+      const res = await request("/api/goals?status=active").catch(() => ({ goals: state.goals || [] }));
+      state.goals = Array.isArray(res && res.goals) ? res.goals : [];
+      state._goalsFetchedAt = Date.now();
+      return;
+    }
+    if (moduleName === "reviews") {
+      const res = await request("/api/reviews").catch(() => ({ reviews: state.reviews || [] }));
+      state.reviews = Array.isArray(res && res.reviews) ? res.reviews : [];
+      if (targetTab && targetTab.id && targetTab.id !== "__empty__") {
+        state.activeReviewId = targetTab.id;
+      } else if (!state.activeReviewId && state.reviews.length) {
+        state.activeReviewId = state.reviews[0].id;
+      }
+    }
+  }
+
+  async function refreshTodayFloatPanelIfOpen(onlyModule = null) {
+    const panel = document.getElementById("agent-today-float-panel");
+    if (!panel || !panel.classList.contains("is-open")) return;
+    const activeMod = panel.dataset.floatModule || "today";
+    if (onlyModule && activeMod !== onlyModule) return;
+    await _fetchModuleDataForFloatPanel(activeMod);
+    const livePanel = document.getElementById("agent-today-float-panel");
+    if (!livePanel || !livePanel.classList.contains("is-open") || livePanel.dataset.floatModule !== activeMod) return;
+    _renderModuleFloatPanelBody(livePanel, activeMod);
+  }
+
+  function _buildFloatPanelHeaderControlsHtml(moduleName) {
+    if (moduleName === "today") {
+      return `
+        <div class="today-float-mode-switch" role="group" aria-label="切换日程展示方式">
+          <button type="button" class="today-float-mode-btn active" data-float-sched-mode="timeline" aria-pressed="true" title="切换为时间轴视图">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4" cy="4" r="1.4"/><circle cx="4" cy="8" r="1.4"/><circle cx="4" cy="12" r="1.4"/><path d="M4 5.4v1.2M4 9.4v1.2M8 4h5.5M8 8h5.5M8 12h4"/></svg>
+            <span>时间轴</span>
+          </button>
+          <button type="button" class="today-float-mode-btn" data-float-sched-mode="list" aria-pressed="false" title="切换为列表视图">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.8 4.2h10.4M2.8 8h10.4M2.8 11.8h10.4"/></svg>
+            <span>列表</span>
+          </button>
+        </div>`;
+    }
+    if (moduleName === "drafts") {
+      return `
+        <div class="today-float-mode-switch" role="group" aria-label="切换计划展示方式">
+          <button type="button" class="today-float-mode-btn active" data-float-draft-sub="markdown" aria-pressed="true">文档</button>
+          <button type="button" class="today-float-mode-btn" data-float-draft-sub="structured" aria-pressed="false">任务清单</button>
+        </div>`;
+    }
+    if (moduleName === "goals") {
+      return `
+        <div class="today-float-mode-switch" role="group" aria-label="按层级筛选目标">
+          <button type="button" class="today-float-mode-btn active" data-float-goal-lvl="all" aria-pressed="true">全部</button>
+          <button type="button" class="today-float-mode-btn" data-float-goal-lvl="year" aria-pressed="false">年</button>
+          <button type="button" class="today-float-mode-btn" data-float-goal-lvl="month" aria-pressed="false">月</button>
+          <button type="button" class="today-float-mode-btn" data-float-goal-lvl="week" aria-pressed="false">周</button>
+        </div>`;
+    }
+    return `
+      <div class="today-float-mode-switch" role="group" aria-label="切换复盘展示方式">
+        <button type="button" class="today-float-mode-btn active" data-float-rev-mode="chart" aria-pressed="true">图表</button>
+        <button type="button" class="today-float-mode-btn" data-float-rev-mode="text" aria-pressed="false">纯文本</button>
+      </div>`;
+  }
+
+  async function openModuleFloatPanel(moduleName = "today", targetTab = null) {
+    const mod = AGENT_MOD_META[moduleName] ? moduleName : "today";
+    const modMeta = AGENT_MOD_META[mod];
     if (_todayFloatCloseTimer) {
       clearTimeout(_todayFloatCloseTimer);
       _todayFloatCloseTimer = null;
     }
-    if (!state._todayFloatViewMode) {
+    if (mod === "today" && !state._todayFloatViewMode) {
       state._todayFloatViewMode = "timeline";
     }
-    let backdrop = document.getElementById("agent-today-float-backdrop");
-    let panel = document.getElementById("agent-today-float-panel");
+    if (mod === "drafts" && targetTab && targetTab.id && targetTab.id !== "__empty__") {
+      state.selectedDraftId = targetTab.id;
+      state.selectedDraftVersion = null;
+      state.selectedDraftViewMode = null;
+    }
+    if (mod === "reviews" && targetTab && targetTab.id && targetTab.id !== "__empty__") {
+      state.activeReviewId = targetTab.id;
+    }
 
+    let backdrop = document.getElementById("agent-today-float-backdrop");
     if (!backdrop) {
       backdrop = document.createElement("div");
       backdrop.id = "agent-today-float-backdrop";
@@ -1315,36 +1615,34 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       document.body.appendChild(backdrop);
     }
 
+    let panel = document.getElementById("agent-today-float-panel");
+    if (panel && panel.dataset.floatModule !== mod) {
+      panel.remove();
+      panel = null;
+    }
+
     if (!panel) {
       panel = document.createElement("aside");
       panel.id = "agent-today-float-panel";
-      panel.className = "today-float-panel";
+      panel.className = `today-float-panel is-mod-${mod}`;
+      panel.dataset.floatModule = mod;
       panel.setAttribute("role", "dialog");
       panel.setAttribute("aria-modal", "false");
       panel.setAttribute("aria-labelledby", "today-float-title");
       panel.innerHTML = `
         <div class="today-float-header">
           <div class="today-float-title-group">
-            <h2 class="today-float-title" id="today-float-title">今日日程（0/0）</h2>
+            <h2 class="today-float-title" id="today-float-title">${escapeHtml(mod === "today" ? "今日日程（0/0）" : modMeta.docLabel)}</h2>
           </div>
           <div class="today-float-header-actions">
-            <div class="today-float-mode-switch" role="group" aria-label="切换日程展示方式">
-              <button type="button" class="today-float-mode-btn active" data-float-sched-mode="timeline" aria-pressed="true" title="切换为时间轴视图">
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4" cy="4" r="1.4"/><circle cx="4" cy="8" r="1.4"/><circle cx="4" cy="12" r="1.4"/><path d="M4 5.4v1.2M4 9.4v1.2M8 4h5.5M8 8h5.5M8 12h4"/></svg>
-                <span>时间轴</span>
-              </button>
-              <button type="button" class="today-float-mode-btn" data-float-sched-mode="list" aria-pressed="false" title="切换为列表视图">
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.8 4.2h10.4M2.8 8h10.4M2.8 11.8h10.4"/></svg>
-                <span>列表</span>
-              </button>
-            </div>
-            <button type="button" class="modal-close-btn today-float-close-btn" id="btn-today-float-close" aria-label="关闭今日日程面板" title="关闭 (Esc)">
+            ${_buildFloatPanelHeaderControlsHtml(mod)}
+            <button type="button" class="modal-close-btn today-float-close-btn" id="btn-today-float-close" aria-label="关闭${escapeHtml(modMeta.docLabel)}面板" title="关闭 (Esc)">
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
             </button>
           </div>
         </div>
         <div class="today-float-body" id="today-float-body">
-          <div class="today-float-loading">加载今日日程中…</div>
+          <div class="today-float-loading">加载${escapeHtml(modMeta.docLabel)}中…</div>
         </div>
       `;
       document.body.appendChild(panel);
@@ -1355,6 +1653,28 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
           if (state._todayFloatViewMode === nextMode) return;
           state._todayFloatViewMode = nextMode;
           _renderTodayFloatPanelBody(panel);
+        };
+      });
+      panel.querySelectorAll("[data-float-draft-sub]").forEach((btn) => {
+        btn.onclick = () => {
+          const nextSub = btn.dataset.floatDraftSub === "structured" ? "structured" : "markdown";
+          if (state.draftSubView === nextSub) return;
+          state.draftSubView = nextSub;
+          _renderDraftsFloatPanelBody(panel);
+        };
+      });
+      panel.querySelectorAll("[data-float-goal-lvl]").forEach((btn) => {
+        btn.onclick = () => {
+          state._goalsFloatFilter = btn.dataset.floatGoalLvl || "all";
+          _renderGoalsFloatPanelBody(panel);
+        };
+      });
+      panel.querySelectorAll("[data-float-rev-mode]").forEach((btn) => {
+        btn.onclick = () => {
+          const nextMode = btn.dataset.floatRevMode === "text" ? "text" : "chart";
+          if (state.reviewDisplayMode === nextMode) return;
+          state.reviewDisplayMode = nextMode;
+          _renderReviewsFloatPanelBody(panel);
         };
       });
       const closeBtn = panel.querySelector("#btn-today-float-close");
@@ -1371,9 +1691,14 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     };
     document.addEventListener("keydown", _todayFloatEscHandler);
 
-    // Paint cached tasks immediately if available so the expansion feels instantaneous
-    if (Array.isArray(state.tasks) && state.tasks.length) {
-      _renderTodayFloatPanelBody(panel);
+    // Paint cached data immediately when available so expansion feels instant
+    if (
+      (mod === "today" && Array.isArray(state.tasks) && state.tasks.length) ||
+      (mod === "drafts" && state.activeDraft && state.activeDraft.id === state.selectedDraftId) ||
+      (mod === "goals" && Array.isArray(state.goals) && state.goals.length) ||
+      (mod === "reviews" && Array.isArray(state.reviews) && state.reviews.length)
+    ) {
+      _renderModuleFloatPanelBody(panel, mod, targetTab);
     }
 
     document.body.classList.add("has-today-float-open");
@@ -1382,10 +1707,14 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       panel.classList.add("is-open");
     });
 
-    await _fetchTodayTasksForFloatPanel();
-    if (document.body.contains(panel) && panel.classList.contains("is-open")) {
-      _renderTodayFloatPanelBody(panel);
+    await _fetchModuleDataForFloatPanel(mod, targetTab);
+    if (document.body.contains(panel) && panel.classList.contains("is-open") && panel.dataset.floatModule === mod) {
+      _renderModuleFloatPanelBody(panel, mod, targetTab);
     }
+  }
+
+  function openTodayFloatPanel(targetTab = null) {
+    return openModuleFloatPanel("today", targetTab);
   }
 
   function unmountAgentEdgeChrome() {
@@ -1580,7 +1909,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                 data-edge-idx="${idx}"
                 data-edge-id="${escapeHtml(t.id || "")}"
                 style="--edge-z:${z};--edge-i:${idx}"
-                title="${moduleName === "today" ? "点击展开今日日程悬浮面板" : `点击翻页查看「${escapeHtml(t.title || "")}」`}"
+                title="点击展开「${escapeHtml(t.title || modMeta.docLabel)}」悬浮面板"
               >
                 <span class="agent-edge-tab-notch" aria-hidden="true"></span>
                 <span class="agent-edge-tab-content">
@@ -1590,7 +1919,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                   </span>
                   <span class="agent-edge-tab-title-line">
                     <span class="agent-edge-tab-label">${escapeHtml(t.title || t.short_title || modMeta.docLabel)}</span>
-                    <span class="agent-edge-tab-arrow" aria-hidden="true">${moduleName === "today" ? "←" : "→"}</span>
+                    <span class="agent-edge-tab-arrow" aria-hidden="true">←</span>
                   </span>
                 </span>
               </button>
@@ -1606,13 +1935,9 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
         setTimeout(clearEdge, 580 + idx * 60);
       }
       btn.onclick = () => {
-        if (moduleName === "today") {
-          openTodayFloatPanel();
-          return;
-        }
         const i = Number(btn.dataset.edgeIdx || 0);
         const targetTab = items[i] || items[0];
-        flipToDocFace(moduleName, targetTab);
+        openModuleFloatPanel(moduleName, targetTab);
       };
     });
     document.body.appendChild(aside);
@@ -1713,7 +2038,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       isChatFirst: true,
       onAdopted: async () => {
         await refreshEdgeTabsForModule(moduleName);
-        if (moduleName === "today") await refreshTodayFloatPanelIfOpen();
+        await refreshTodayFloatPanelIfOpen(moduleName);
       },
     });
     if (window.ClothoUI && typeof window.ClothoUI.applyViewBentoEffects === "function") {
@@ -1734,7 +2059,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     const reqOpts = signal ? { signal } : {};
     const isGoals = moduleName === "goals";
     const isDrafts = moduleName === "drafts";
-    const isTodayMomentum = moduleName === "today" && isChatFirst;
+    const isTodayMomentum = Boolean(isChatFirst);
     const expectedView = moduleName;
     const modMeta = AGENT_MOD_META[moduleName] || AGENT_MOD_META.drafts;
     document.body.classList.toggle("has-today-momentum", isTodayMomentum);
@@ -1983,6 +2308,14 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
 
     const challengePromptHtml = isDrafts && !inFlight && !needsRetryReply ? renderAgentChallengesPromptHtml(activeSession) : "";
 
+    const momentumQuestionMap = {
+      today: "今天想先推进哪件事，或者有变化需要重排吗？",
+      drafts: "这段时间想重点推进什么计划，或者哪几天比较忙？",
+      goals: "最近心里有什么想达成的目标，随口聊聊就好？",
+      reviews: "一起来复盘这段时间的节奏，哪里顺、哪里卡住了？",
+    };
+    const momentumQuestion = momentumQuestionMap[moduleName] || momentumQuestionMap.today;
+
     const levelOptions = modMeta.levelOptions || ["week"];
     const savedInputDraft = state.agentDraftInputs[moduleName] || "";
     const composerBoxHtml = `
@@ -2068,7 +2401,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
               isDrawer
                 ? `<button type="button" class="btn btn-sm agent-classic-link-btn" data-agent-close-drawer>收起对话，返回${escapeHtml(modMeta.docLabel)}</button>`
                 : isTodayMomentum
-                ? `<button type="button" class="btn btn-sm agent-classic-link-btn" data-agent-open-today-float>展开今日日程面板 →</button>`
+                ? `<button type="button" class="btn btn-sm agent-classic-link-btn" data-agent-open-today-float>展开${escapeHtml(modMeta.docLabel)}面板 →</button>`
                 : `<button type="button" class="btn btn-sm agent-classic-link-btn" data-agent-flip-doc>翻页查看${escapeHtml(modMeta.docLabel)} →</button>`
             }
           </div>
@@ -2116,13 +2449,28 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                   <div class="momentum-clock" data-momentum-clock>${escapeHtml(_formatMomentumTime())}</div>
                   <div class="momentum-greeting" data-momentum-greeting>${escapeHtml(greeting)}，${escapeHtml(userName)}</div>
                 </div>
-                <p class="momentum-question">今天想先推进哪件事，或者有变化需要重排吗？</p>
+                <p class="momentum-question">${escapeHtml(momentumQuestion)}</p>
+                ${
+                  levelOptions.length > 1
+                    ? `
+                <div class="momentum-scope-bar" role="group" aria-label="规划维度">
+                  ${levelOptions
+                    .map(
+                      (lvl) => `
+                    <button type="button" class="momentum-scope-pill ${defaultLevel === lvl ? "active" : ""}" data-agent-lvl="${lvl}">
+                      ${LEVEL_CN[lvl]}${moduleName === "goals" ? "目标" : moduleName === "reviews" ? "复盘" : "计划"}
+                    </button>`
+                    )
+                    .join("")}
+                </div>`
+                    : ""
+                }
                 <div class="momentum-bottom-stack">
                   <div class="momentum-chips-bar">
                     <div class="momentum-chips-list" data-momentum-chips-list>
                       ${_renderMomentumChipsInnerHtml(icebreakers)}
                     </div>
-                    <button type="button" class="momentum-customize-btn" data-customize-qp-btn title="自定义今日快捷指令" aria-label="自定义今日快捷指令">
+                    <button type="button" class="momentum-customize-btn" data-customize-qp-btn title="自定义快捷指令" aria-label="自定义快捷指令">
                       <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5l2 2-7.5 7.5-2.8.8.8-2.8 7.5-7.5z"/></svg>
                       <span>自定义</span>
                     </button>
@@ -2270,9 +2618,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       refreshAgentResumeStripInPlace(moduleName);
       if (isChatFirst && succeeded) {
         refreshEdgeTabsForModule(moduleName);
-        if (moduleName === "today") {
-          refreshTodayFloatPanelIfOpen();
-        }
+        refreshTodayFloatPanelIfOpen(moduleName);
       }
       if (restoreText) {
         state.agentDraftInputs[moduleName] = restoreText;
@@ -2614,7 +2960,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     if (openTodayFloatFooterBtn) {
       openTodayFloatFooterBtn.onclick = () => {
         setMobileRailOpen(false);
-        openTodayFloatPanel();
+        openModuleFloatPanel(moduleName);
       };
     }
 

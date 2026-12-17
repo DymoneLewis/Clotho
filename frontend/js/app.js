@@ -917,6 +917,15 @@
     bindTaskRowEvents: (...args) => bindTaskRowEvents(...args),
     updateTimelineNowIndicator: (...args) => updateTimelineNowIndicator(...args),
     openCreateTaskModal: (...args) => openCreateTaskModal(...args),
+    renderDraftDetailHtml: (...args) => renderDraftDetailHtml(...args),
+    bindDraftDetailEvents: (...args) => bindDraftDetailEvents(...args),
+    renderOkrCard: (...args) => renderOkrCard(...args),
+    bindGoalCardEvents: (...args) => bindGoalCardEvents(...args),
+    openGoalModal: (...args) => openGoalModal(...args),
+    reviewFloatBridge: {
+      renderReviewDetailHtml: null,
+      bindReviewDetailEvents: null,
+    },
     syncStarfieldCompletion: (...args) => syncStarfieldCompletion(...args),
     todayStr,
     openFocusLauncher: _focusClockApi.openFocusLauncher,
@@ -954,6 +963,7 @@
     renderAgentFlipWorkspace,
     renderAgentWorkspaceView,
   } = window.ClothoAgentUI(_appCtx);
+  _appCtx.refreshTodayFloatPanelIfOpen = refreshTodayFloatPanelIfOpen;
   const { renderDashboardView, renderReviewsView } = window.ClothoAnalyticsUI(_appCtx);
   const { renderGrowthView } = window.ClothoGrowthUI(_appCtx);
   const {
@@ -6157,6 +6167,9 @@
   async function renderDraftsView(navCtx = null, opts = {}) {
     if (isOnAgentChatFace("drafts") && !(opts && opts.forceDocFace)) {
       refreshEdgeTabsForModule("drafts");
+      if (typeof refreshTodayFloatPanelIfOpen === "function") {
+        refreshTodayFloatPanelIfOpen("drafts");
+      }
       return;
     }
     const seq = navCtx ? navCtx.navSeq : state._navSeq;
@@ -7064,6 +7077,9 @@
   async function renderGoalsView(navCtx = null, opts = {}) {
     if (isOnAgentChatFace("goals") && !(opts && opts.forceDocFace)) {
       refreshEdgeTabsForModule("goals");
+      if (typeof refreshTodayFloatPanelIfOpen === "function") {
+        refreshTodayFloatPanelIfOpen("goals");
+      }
       return;
     }
     const seq = navCtx ? navCtx.navSeq : state._navSeq;
@@ -7388,6 +7404,10 @@
       btn.onclick = () => openGoalModal(null, "month", btn.dataset.newOkrMonth);
     });
 
+    bindGoalCardEvents();
+  }
+
+  function bindGoalCardEvents() {
     document.querySelectorAll(".btn-decompose-monthly").forEach((btn) => {
       btn.onclick = () => {
         const yg = state.goals.find((x) => x.id === btn.dataset.goalId);

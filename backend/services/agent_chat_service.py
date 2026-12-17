@@ -1157,26 +1157,6 @@ class AgentChatService:
                             "updated_at": tomorrow_str,
                         }
                     )
-                def_cnt = int(
-                    conn.execute(
-                        "SELECT COUNT(*) AS c FROM tasks WHERE deleted_at = '' AND status = 'deferred'"
-                    ).fetchone()["c"]
-                )
-                if def_cnt > 0:
-                    def_title = f"待重排顺延 ({def_cnt} 项)"
-                    tabs.append(
-                        {
-                            "id": f"deferred:{today_str}",
-                            "module": "today",
-                            "title": def_title,
-                            "short_title": _shorten_tab_title(def_title, 9),
-                            "period_key": today_str,
-                            "level": "day",
-                            "badge": "顺延",
-                            "status": "deferred",
-                            "updated_at": today_str,
-                        }
-                    )
         return tabs
 
     def cancel_active_run(
