@@ -2529,15 +2529,11 @@
               <button class="chip-btn resched-preset" data-text="下午 15:00-16:30 有固定外出/会议，其余时段帮我安排核心深度工作与复盘" data-offset="0">含固定外出安排</button>`
             }
           </div>
-          <div class="composer-period-row">
-            <span class="composer-period-label">预计开工时间</span>
-            <div id="resched-start-slot" style="width:136px"></div>
-          </div>
           ${renderRichTextBoxHtml(
             "today-situation-rte",
             state.tasks.length
-              ? "跟助手说说今天有什么变化，例如：刚起晚了 10:30 才能开工、下午 4 点得出去一趟…"
-              : "跟助手说说今天想重点忙什么，例如：上午专心写方案、下午 4 点要出门…"
+              ? "跟助手说说今天有什么变化，例如：上午 11 点才能开工、下午 4 点得出去一趟…"
+              : "跟助手说说今天想重点忙什么，例如：上午 11 点开始写方案、下午 4 点要出门…"
           )}
           <div class="rte-submit-row">
             <button type="button" class="btn btn-primary resched-icon-submit-btn" id="btn-run-reschedule" title="${state.tasks.length ? "AI 生成重排方案" : "AI 生成今日日程"}" aria-label="${state.tasks.length ? "AI 生成重排方案" : "AI 生成今日日程"}">
@@ -2782,12 +2778,6 @@
         renderTodayView();
       },
     });
-    const reschedTimePicker = window.NotionPickers.mountTimePicker("resched-start-slot", {
-      id: "resched-start",
-      value: nowHHMM(0),
-      quickTimes: ["09:30", "10:30", "11:30", "14:00", "16:00"],
-    });
-
     document.getElementById("btn-date-today").onclick = () => { state.selectedDate = todayStr(0); renderTodayView(); };
     document.getElementById("btn-date-tomorrow").onclick = () => { state.selectedDate = todayStr(1); renderTodayView(); };
     document.getElementById("btn-add-task").onclick = () => openCreateTaskModal();
@@ -3018,8 +3008,6 @@
     document.querySelectorAll(".resched-preset").forEach((btn) => {
       btn.onclick = () => {
         setRichTextContent("today-situation-rte", btn.dataset.text);
-        const offset = Number(btn.dataset.offset || 0);
-        if (offset > 0 && reschedTimePicker) reschedTimePicker.setValue(nowHHMM(0), true);
       };
     });
 
@@ -5194,7 +5182,6 @@
         body: JSON.stringify({
           situation,
           target_date: state.selectedDate,
-          new_start_time: document.getElementById("resched-start").value,
         }),
       });
       const job = res.job;

@@ -25,6 +25,131 @@ from backend.services.sop_utils import (
 )
 
 
+_CN_NUM_MAP = {
+    "零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+    "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
+    "十一": 11, "十二": 12,
+}
+
+
+def _parse_cn_or_int_hour(raw: str) -> Optional[int]:
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    if s.isdigit():
+        return int(s)
+    return _CN_NUM_MAP.get(s)
+
+
+def extract_explicit_start_time_from_text(text: str) -> Optional[str]:
+    """Deterministically extract an explicit start time from natural Chinese/English reschedule input.
+    Examples: '日程从上午11点开始' -> '11:00', '下午两点半再开工' -> '14:30', '10:30 才能开工' -> '10:30'.
+    """
+    s = str(text or "").strip()
+    if not s:
+        return None
+
+    # Pattern 1: explicit start cue after the time, e.g. "(从)?(上午/下午/晚上)? 11点(半/30分)? (再/才/才能)?(开始|开工|启动|起|排)"
+    pat_after = re.compile(
+        r"(?:从|大概|预计|准备|打算|改到|推迟到|延后到|顺延到|最早|今天|明天)?\s*"
+        r"(凌晨|早上|早晨|清晨|上午|中午|下午|傍晚|晚上)?\s*"
+        r"(1?\d|2[0-3]|十一|十二|[一二两三四五六七八九十])\s*"
+        r"(?:[:：]\s*([0-5]\d)|[点时]\s*(半|一刻|三刻|[0-5]?\d\s*分?)?)\s*"
+        r"(?:左右|以后|之后|后)?\s*(?:再|才|才能|可以|能)?\s*"
+        r"(?:开始|开工|启动|起排|排起|算起|起|执行)"
+    )
+    # Pattern 2: explicit "从/自 <time>" even when '开始' is separated by a few chars, e.g. "从上午11点往后排"
+    pat_from = re.compile(
+        r"(?:从|自)\s*"
+        r"(凌晨|早上|早晨|清晨|上午|中午|下午|傍晚|晚上)?\s*"
+        r"(1?\d|2[0-3]|十一|十二|[一二两三四五六七八九十])\s*"
+        r"(?:[:：]\s*([0-5]\d)|[点时]\s*(半|一刻|三刻|[0-5]?\d\s*分?)?)"
+    )
+
+    m = pat_after.search(s) or pat_from.search(s)
+    if not m:
+        return None
+
+    period, raw_h, colon_min, dot_min = m.group(1) or "", m.group(2) or "", m.group(3) or "", m.group(4) or ""
+    hour = _parse_cn_or_int_hour(raw_h)
+    if hour is None or hour > 23:
+        return None
+
+    minute = 0
+    if colon_min:
+        minute = int(colon_min)
+    elif dot_min:
+        dm = dot_min.replace("分", "").strip()
+        if dm == "半":
+            minute = 30
+        elif dm == "一刻":
+            minute = 15
+        elif dm == "三刻":
+            minute = 45
+        elif dm.isdigit():
+            minute = int(dm)
+    if not (0 <= minute <= 59):
+        return None
+
+    if period in ("下午", "傍晚", "晚上"):
+        if 1 <= hour <= 11:
+            hour += 12
+    elif period == "中午":
+        if 1 <= hour <= 5:
+            hour += 12
+    elif period == "凌晨":
+        if hour == 12:
+            hour = 0
+
+    if not (0 <= hour <= 23):
+        return None
+    return f"{hour:02d}:{minute:02d}"
+
+
+def resolve_reschedule_window_start(
+    *,
+    situation: str,
+    target_date: str,
+    explicit_start: Optional[str],
+    local_now: datetime,
+    work_start: str,
+    work_end: str,
+) -> str:
+    """Resolve unambiguous schedule window start time:
+    1. Natural-language explicit start time (if user didn't pass an explicit override, or passed an untouched early-morning clock).
+    2. Explicit API start time if provided.
+    3. Future dates -> work_start.
+    4. Early morning (today before work_start, e.g. 01:20) -> align to work_start instead of scheduling at midnight.
+    5. Daytime today -> current local HH:MM.
+    """
+    today_str = local_now.strftime("%Y-%m-%d")
+    now_hm = local_now.strftime("%H:%M")
+    ws = (work_start or "09:00").strip()
+    ws_min = parse_hhmm(ws) or (9 * 60)
+    now_min = local_now.hour * 60 + local_now.minute
+
+    parsed_text_start = extract_explicit_start_time_from_text(situation)
+    clean_explicit = (explicit_start or "").strip()
+    exp_min = parse_hhmm(clean_explicit) if clean_explicit else None
+
+    if clean_explicit and exp_min is not None:
+        # Guard legacy clients that auto-send early-morning clock when user explicitly wrote a daytime start
+        if parsed_text_start and exp_min < ws_min and (parse_hhmm(parsed_text_start) or 0) >= ws_min:
+            return parsed_text_start
+        return format_hhmm(exp_min)
+
+    if parsed_text_start:
+        return parsed_text_start
+
+    if target_date > today_str:
+        return ws
+
+    if target_date == today_str and now_min < ws_min:
+        return ws
+
+    return now_hm
+
+
 class RescheduleMixin:
     async def propose_reschedule(
         self,
@@ -37,8 +162,18 @@ class RescheduleMixin:
         tz_name = self.db.get_setting("timezone", "Asia/Shanghai")
         now = get_local_now(tz_name)
         day_str = target_date or now.strftime("%Y-%m-%d")
-        win_start = new_start_time or now.strftime("%H:%M")
+        work_start_cfg = self.db.get_setting("work_start", "09:00")
         win_end = work_end_time or self.db.get_setting("work_end", "22:00")
+        win_start = resolve_reschedule_window_start(
+            situation=situation,
+            target_date=day_str,
+            explicit_start=new_start_time,
+            local_now=now,
+            work_start=work_start_cfg,
+            work_end=win_end,
+        )
+        if win_start >= win_end:
+            win_end = "23:59" if win_start >= "22:00" else "22:30"
         lunch_start = self.db.get_setting("lunch_start", "12:00")
         lunch_end = self.db.get_setting("lunch_end", "13:30")
         evening_break_start = self.db.get_setting("evening_break_start", "18:00")

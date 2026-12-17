@@ -4675,6 +4675,69 @@ def test_v100_discard_reason_dataset_and_prompt_feedback(client):
     assert any("不要把我晚上的健身顺延掉" in c for c in user_msgs)
 
 
+def test_v102_smart_reschedule_start_time_and_early_morning_guard(client):
+    """v102: Plan B removes manual expected-start field; backend infers start time from natural text and guards early-morning triggers."""
+    from datetime import datetime
+    from backend.services.sop_reschedule import extract_explicit_start_time_from_text, resolve_reschedule_window_start
+
+    # Natural language start-time extraction
+    assert extract_explicit_start_time_from_text("今天日程从上午11点开始") == "11:00"
+    assert extract_explicit_start_time_from_text("起晚了，下午两点半再开工") == "14:30"
+    assert extract_explicit_start_time_from_text("10:30 才能开工，把后面的任务顺延一下") == "10:30"
+    assert extract_explicit_start_time_from_text("晚上 8 点开始复习") == "20:00"
+    assert extract_explicit_start_time_from_text("下午有点累，帮我调轻一点") is None
+
+    # Early morning trigger at 01:20
+    early_am = datetime(2026, 12, 17, 1, 20)
+    # 1) User specifies "上午11点开始" -> must resolve to 11:00
+    assert resolve_reschedule_window_start(
+        situation="今天日程从上午11点开始",
+        target_date="2026-12-17",
+        explicit_start=None,
+        local_now=early_am,
+        work_start="09:00",
+        work_end="22:00",
+    ) == "11:00"
+    # 2) Even if a legacy client auto-passes untouched early-morning 01:20 while text says 11:00 -> guard picks 11:00
+    assert resolve_reschedule_window_start(
+        situation="今天日程从上午11点开始",
+        target_date="2026-12-17",
+        explicit_start="01:20",
+        local_now=early_am,
+        work_start="09:00",
+        work_end="22:00",
+    ) == "11:00"
+    # 3) Early morning with NO explicit time -> align to work_start (09:00), never 01:20
+    assert resolve_reschedule_window_start(
+        situation="帮我规划今天的重点工作",
+        target_date="2026-12-17",
+        explicit_start=None,
+        local_now=early_am,
+        work_start="09:00",
+        work_end="22:00",
+    ) == "09:00"
+    # 4) Future date -> align to work_start
+    daytime = datetime(2026, 12, 17, 15, 10)
+    assert resolve_reschedule_window_start(
+        situation="帮我排明天的安排",
+        target_date="2026-12-18",
+        explicit_start=None,
+        local_now=daytime,
+        work_start="09:30",
+        work_end="22:00",
+    ) == "09:30"
+    # 5) Daytime today with no explicit time -> current local time
+    assert resolve_reschedule_window_start(
+        situation="刚开完会，重新排一下剩下的任务",
+        target_date="2026-12-17",
+        explicit_start=None,
+        local_now=daytime,
+        work_start="09:30",
+        work_end="22:00",
+    ) == "15:10"
+
+
+
 
 
 

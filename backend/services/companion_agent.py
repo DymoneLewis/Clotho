@@ -87,11 +87,16 @@ def _compute_today_reschedule_proposal(user_text: str) -> Dict[str, Any]:
     lunch_start = str(_db_mod.db.get_setting("lunch_start", "12:00") or "12:00")
     lunch_end = str(_db_mod.db.get_setting("lunch_end", "13:30") or "13:30")
 
-    # Round current time up to next 5-minute mark for crisp scheduling
+    # Round current time up to next 5-minute mark for crisp scheduling; respect explicit start time in user text
+    from backend.services.sop_reschedule import extract_explicit_start_time_from_text
+    explicit_text_start = extract_explicit_start_time_from_text(user_text)
     cur_min = local_now.hour * 60 + local_now.minute
     rounded_min = ((cur_min + 4) // 5) * 5
     now_hm = f"{min(23, rounded_min // 60):02d}:{rounded_min % 60:02d}"
-    window_start = max(work_start, now_hm) if now_hm < work_end else now_hm
+    if explicit_text_start:
+        window_start = explicit_text_start
+    else:
+        window_start = max(work_start, now_hm) if now_hm < work_end else now_hm
 
     # Extend evening window gracefully if user wakes up late or works late into the night
     eff_end = work_end
