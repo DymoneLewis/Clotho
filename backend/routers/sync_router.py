@@ -154,6 +154,7 @@ def get_full_sync_snapshot():
             "agent_messages",
             "user_challenges",
             "user_custom_milestones",
+            "local_achievements",
         )
         data: Dict[str, List[Dict[str, Any]]] = {}
         for tbl in tables:

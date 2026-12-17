@@ -362,20 +362,7 @@ CREATE TABLE IF NOT EXISTS user_achievements (
     snapshot_json TEXT NOT NULL DEFAULT '{}'
 );
 
-CREATE TABLE IF NOT EXISTS user_custom_milestones (
-    id TEXT PRIMARY KEY,
-    tag_name TEXT NOT NULL DEFAULT '',
-    title TEXT NOT NULL,
-    description TEXT NOT NULL DEFAULT '',
-    target_metric TEXT NOT NULL DEFAULT '',
-    linked_goal_id TEXT NOT NULL DEFAULT '',
-    is_public INTEGER NOT NULL DEFAULT 1,
-    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'completed', 'dismissed')),
-    completed_at TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS global_achievements (
+CREATE TABLE IF NOT EXISTS local_achievements (
     id TEXT PRIMARY KEY,
     slug TEXT NOT NULL UNIQUE,
     title TEXT NOT NULL,
@@ -387,20 +374,21 @@ CREATE TABLE IF NOT EXISTS global_achievements (
     clue_text TEXT NOT NULL DEFAULT '',
     rule_json TEXT NOT NULL DEFAULT '{}',
     xp_reward INTEGER NOT NULL DEFAULT 30,
-    discovered_by_user_id TEXT NOT NULL DEFAULT '',
-    discovered_by_name TEXT NOT NULL DEFAULT '',
-    discovered_at TEXT NOT NULL DEFAULT '',
-    unlock_count INTEGER NOT NULL DEFAULT 0,
+    unlocked_at TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS global_achievement_unlocks (
-    achievement_id TEXT NOT NULL REFERENCES global_achievements(id) ON DELETE CASCADE,
-    user_id TEXT NOT NULL,
-    user_display_name TEXT NOT NULL DEFAULT '',
-    unlocked_at TEXT NOT NULL,
-    unlock_rank INTEGER NOT NULL DEFAULT 1,
-    PRIMARY KEY (achievement_id, user_id)
+CREATE TABLE IF NOT EXISTS user_custom_milestones (
+    id TEXT PRIMARY KEY,
+    tag_name TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    target_metric TEXT NOT NULL DEFAULT '',
+    linked_goal_id TEXT NOT NULL DEFAULT '',
+    is_public INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'completed', 'dismissed')),
+    completed_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS schedule_versions (

@@ -1,4 +1,4 @@
-const CACHE_NAME = "clotho-v102";
+const CACHE_NAME = "clotho-v103";
 const ASSETS = [
   "/",
   "/css/tokens.css",

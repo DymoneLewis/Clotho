@@ -16,7 +16,7 @@ from collections import defaultdict
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-from backend.database import db, get_current_user_id, new_id, utc_now_iso
+from backend.database import db, new_id, utc_now_iso
 from backend.services.sop_utils import get_local_now
 
 # ---------- Hardcore Level Curve & Caps ----------
@@ -204,7 +204,7 @@ GROWTH_XP_RULES_DOC = [
     {"action": "认真填写进展留痕（≥ 10 字）", "xp": "+3 XP", "cap": "空字或过短不计分"},
     {"action": "完成计划伴生微挑战", "xp": "+15 ~ +25 XP", "cap": "每周最多生效 3 次奖励"},
     {"action": "生成周期复盘（周 / 月 / 年）", "xp": "+25 / +60 / +150 XP", "cap": "同周期仅计 1 次"},
-    {"action": "解锁或首次诞生全服成就", "xp": "+20 ~ +80 XP", "cap": "一次性里程碑，首位诞生者永久留名"},
+    {"action": "解锁或达成个人成就", "xp": "+20 ~ +80 XP", "cap": "一次性里程碑，完全本地留存"},
 ]
 
 
@@ -249,41 +249,24 @@ def _slug_hash(prefix: str, *parts: str) -> str:
     return f"{prefix}_{digest}"
 
 
-def _get_current_user_identity() -> Tuple[str, str, bool]:
-    """Return (user_id, display_name_for_credit, is_anonymous)."""
-    uid = get_current_user_id() or "usr_owner"
-    is_anon = bool(db.get_setting("achievement_anonymous", False))
-    display_name = "匿名探索者"
-    if not is_anon:
-        try:
-            with db.auth_session() as conn:
-                row = conn.execute("SELECT username, display_name FROM users WHERE id = ?", (uid,)).fetchone()
-                if row:
-                    display_name = (row["display_name"] or row["username"] or "探索者").strip()
-        except Exception:
-            display_name = "探索者"
-    return uid, display_name, is_anon
-
-
 def _ensure_core_achievements_seeded() -> None:
-    """Idempotently seed the 8 hardcore lighthouse achievements into shared global_achievements."""
+    """Idempotently seed the 8 hardcore lighthouse achievements into the user's local_achievements table."""
     now = utc_now_iso()
-    with db.auth_session() as conn:
-        existing = {r["slug"] for r in conn.execute("SELECT slug FROM global_achievements").fetchall()}
+    with db.session() as conn:
+        existing = {r["slug"] for r in conn.execute("SELECT slug FROM local_achievements").fetchall()}
         for item in CORE_ACHIEVEMENTS_SEED:
             if item["slug"] in existing:
                 continue
             conn.execute(
                 """
-                INSERT INTO global_achievements (
+                INSERT INTO local_achievements (
                     id, slug, title, domain, rarity, kind, description, real_world_meaning,
-                    clue_text, rule_json, xp_reward, discovered_by_user_id, discovered_by_name,
-                    discovered_at, unlock_count, created_at
+                    clue_text, rule_json, xp_reward, unlocked_at, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, 'core', ?, ?, ?, ?, ?, '', '', '', 0, ?)
+                VALUES (?, ?, ?, ?, ?, 'core', ?, ?, ?, ?, ?, '', ?)
                 """,
                 (
-                    new_id("gach"),
+                    new_id("lach"),
                     item["slug"],
                     item["title"],
                     item["domain"],
@@ -861,12 +844,10 @@ def _evaluate_core_progress(slug: str, metrics: Dict[str, Any]) -> Tuple[bool, f
 
 def _sync_achievements_and_discoveries(metrics: Dict[str, Any], raw: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Evaluate all core + emergent achievements against current user stats,
-    mint newly discovered emergent achievements globally with First-Discoverer credit,
-    and return the full compendium + newly unlocked/minted events!
+    Evaluate all core + personal emergent achievements strictly inside the user's local SQLite DB,
+    and return the personal compendium + newly unlocked events.
     """
     _ensure_core_achievements_seeded()
-    uid, display_name, _ = _get_current_user_identity()
     now = utc_now_iso()
 
     newly_unlocked: List[Dict[str, Any]] = []
@@ -875,81 +856,50 @@ def _sync_achievements_and_discoveries(metrics: Dict[str, Any], raw: Dict[str, A
     emergent_candidates = _detect_emergent_candidates(metrics, raw)
     emergent_by_slug = {c["slug"]: c for c in emergent_candidates}
 
-    with db.auth_session() as aconn:
-        total_users = max(1, int(aconn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]))
-        global_rows = [dict(r) for r in aconn.execute("SELECT * FROM global_achievements ORDER BY created_at DESC").fetchall()]
-        by_slug = {r["slug"]: r for r in global_rows}
-        my_unlocks = {
-            r["achievement_id"]: dict(r)
-            for r in aconn.execute(
-                "SELECT * FROM global_achievement_unlocks WHERE user_id = ?", (uid,)
-            ).fetchall()
-        }
+    with db.session() as conn:
+        local_rows = [dict(r) for r in conn.execute("SELECT * FROM local_achievements ORDER BY created_at DESC").fetchall()]
+        by_slug = {r["slug"]: r for r in local_rows}
 
         def _record_unlock(ach_row: Dict[str, Any], is_brand_new: bool = False) -> None:
             aid = ach_row["id"]
-            if aid in my_unlocks:
+            if ach_row.get("unlocked_at"):
                 return
-            next_rank = int(ach_row.get("unlock_count") or 0) + 1
-            aconn.execute(
-                """
-                INSERT OR IGNORE INTO global_achievement_unlocks (achievement_id, user_id, user_display_name, unlocked_at, unlock_rank)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (aid, uid, display_name, now, next_rank),
+            conn.execute(
+                "UPDATE local_achievements SET unlocked_at = ? WHERE id = ?",
+                (now, aid),
             )
-            # If this is the very first discoverer on a core achievement, inscribe their name!
-            if not ach_row.get("discovered_by_user_id"):
-                aconn.execute(
-                    """
-                    UPDATE global_achievements
-                    SET discovered_by_user_id = ?, discovered_by_name = ?, discovered_at = ?, unlock_count = ?
-                    WHERE id = ?
-                    """,
-                    (uid, display_name, now, next_rank, aid),
-                )
-                ach_row["discovered_by_user_id"] = uid
-                ach_row["discovered_by_name"] = display_name
-                ach_row["discovered_at"] = now
-            else:
-                aconn.execute(
-                    "UPDATE global_achievements SET unlock_count = ? WHERE id = ?",
-                    (next_rank, aid),
-                )
-            ach_row["unlock_count"] = next_rank
-            my_unlocks[aid] = {
-                "achievement_id": aid,
-                "user_id": uid,
-                "user_display_name": display_name,
-                "unlocked_at": now,
-                "unlock_rank": next_rank,
-            }
+            ach_row["unlocked_at"] = now
             ev = {
                 "id": aid,
                 "title": ach_row["title"],
                 "domain": ach_row["domain"],
                 "rarity": ach_row["rarity"],
                 "xp_reward": ach_row["xp_reward"],
-                "unlock_rank": next_rank,
-                "is_discoverer": ach_row["discovered_by_user_id"] == uid,
             }
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO user_achievements (achievement_id, unlocked_at, unlock_rank, snapshot_json)
+                VALUES (?, ?, 1, ?)
+                """,
+                (aid, now, json.dumps(ev, ensure_ascii=False)),
+            )
             newly_unlocked.append(ev)
             if is_brand_new:
                 newly_minted.append(ev)
 
         # 1. Evaluate all core achievements
-        for row in global_rows:
+        for row in local_rows:
             if row["kind"] == "core":
                 ok, _, _ = _evaluate_core_progress(row["slug"], metrics)
                 if ok:
                     _record_unlock(row, is_brand_new=False)
 
-        # 2. Mint or unlock emergent candidates!
+        # 2. Mint & unlock personal emergent milestone achievements locally
         for slug, cand in emergent_by_slug.items():
             if slug in by_slug:
                 _record_unlock(by_slug[slug], is_brand_new=False)
             else:
-                aid = new_id("gach")
+                aid = new_id("lach")
                 new_row = {
                     "id": aid,
                     "slug": slug,
@@ -962,20 +912,16 @@ def _sync_achievements_and_discoveries(metrics: Dict[str, Any], raw: Dict[str, A
                     "clue_text": cand["clue_text"],
                     "rule_json": json.dumps(cand["rule"], ensure_ascii=False),
                     "xp_reward": cand["xp_reward"],
-                    "discovered_by_user_id": uid,
-                    "discovered_by_name": display_name,
-                    "discovered_at": now,
-                    "unlock_count": 0,
+                    "unlocked_at": "",
                     "created_at": now,
                 }
-                aconn.execute(
+                conn.execute(
                     """
-                    INSERT INTO global_achievements (
+                    INSERT INTO local_achievements (
                         id, slug, title, domain, rarity, kind, description, real_world_meaning,
-                        clue_text, rule_json, xp_reward, discovered_by_user_id, discovered_by_name,
-                        discovered_at, unlock_count, created_at
+                        clue_text, rule_json, xp_reward, unlocked_at, created_at
                     )
-                    VALUES (?, ?, ?, ?, ?, 'emergent', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                    VALUES (?, ?, ?, ?, ?, 'emergent', ?, ?, ?, ?, ?, '', ?)
                     """,
                     (
                         aid,
@@ -988,43 +934,23 @@ def _sync_achievements_and_discoveries(metrics: Dict[str, Any], raw: Dict[str, A
                         cand["clue_text"],
                         new_row["rule_json"],
                         cand["xp_reward"],
-                        uid,
-                        display_name,
-                        now,
                         now,
                     ),
                 )
-                global_rows.insert(0, new_row)
+                local_rows.insert(0, new_row)
                 by_slug[slug] = new_row
                 _record_unlock(new_row, is_brand_new=True)
 
-    # Mirror newly unlocked rows into per-user DB for local archival/export
-    if newly_unlocked:
-        with db.session() as uconn:
-            for ev in newly_unlocked:
-                uconn.execute(
-                    """
-                    INSERT OR IGNORE INTO user_achievements (achievement_id, unlocked_at, unlock_rank, snapshot_json)
-                    VALUES (?, ?, ?, ?)
-                    """,
-                    (ev["id"], now, ev["unlock_rank"], json.dumps(ev, ensure_ascii=False)),
-                )
-
-    # Build rich compendium list for frontend
+    # Build personal local compendium list for frontend
     my_tags = set(metrics["tag_set"])
     compendium: List[Dict[str, Any]] = []
     unlocked_ach_xp = 0
-    discovered_by_me_count = 0
 
-    for row in global_rows:
+    for row in local_rows:
         aid = row["id"]
-        my_u = my_unlocks.get(aid)
-        unlocked = my_u is not None
-        is_discoverer = row.get("discovered_by_user_id") == uid
+        unlocked = bool(row.get("unlocked_at"))
         if unlocked:
             unlocked_ach_xp += int(row.get("xp_reward") or 20)
-        if is_discoverer:
-            discovered_by_me_count += 1
 
         if row["kind"] == "core":
             _, cur, target = _evaluate_core_progress(row["slug"], metrics)
@@ -1035,16 +961,10 @@ def _sync_achievements_and_discoveries(metrics: Dict[str, Any], raw: Dict[str, A
         is_relevant = (
             row["kind"] == "core"
             or unlocked
-            or is_discoverer
             or (row["domain"] in my_tags)
             or row["domain"] in ("通用执行", "深度专注", "秩序节律", "核心攻坚", "目标达成", "复盘闭环")
         )
-        # Hide spoiler title for emergent/custom achievements discovered by OTHERS that current user hasn't unlocked yet
-        is_mystery = (row["kind"] in ("emergent", "custom")) and (not unlocked) and (not is_discoverer)
-        unlock_cnt = int(row.get("unlock_count") or 0)
-        unlock_rate = min(100, round((unlock_cnt / total_users) * 100)) if unlock_cnt > 0 else 0
 
-        # Extract numeric difficulty threshold for easy-to-hard ordering
         try:
             rule_obj = json.loads(row.get("rule_json") or "{}")
         except Exception:
@@ -1059,43 +979,35 @@ def _sync_achievements_and_discoveries(metrics: Dict[str, Any], raw: Dict[str, A
             {
                 "id": aid,
                 "slug": row["slug"],
-                "title": "？？？ · 隐藏探索成就" if is_mystery else row["title"],
-                "revealed_title": row["title"] if not is_mystery else "",
+                "title": row["title"],
+                "revealed_title": row["title"],
                 "domain": row["domain"],
                 "rarity": row["rarity"],
                 "kind": row["kind"],
-                "description": row["clue_text"] if is_mystery else row["description"],
-                "desc": row["clue_text"] if is_mystery else row["description"],
-                "real_world_meaning": "" if is_mystery else (row.get("real_world_meaning") or ""),
+                "description": row["description"],
+                "desc": row["description"],
+                "real_world_meaning": row.get("real_world_meaning") or "",
                 "clue_text": row.get("clue_text") or "",
                 "xp": int(row.get("xp_reward") or 20),
                 "xp_reward": int(row.get("xp_reward") or 20),
                 "unlocked": unlocked,
-                "is_mystery": is_mystery,
+                "is_mystery": False,
                 "is_relevant": is_relevant,
-                "is_discoverer": is_discoverer,
                 "current": cur,
                 "target": target,
                 "_diff_target": diff_target,
-                "unlocked_at": my_u["unlocked_at"] if my_u else "",
-                "my_rank": my_u["unlock_rank"] if my_u else 0,
-                "discovered_by_name": row.get("discovered_by_name") or "",
-                "discovered_at": row.get("discovered_at") or "",
-                "unlock_count": unlock_cnt,
-                "unlock_rate_pct": unlock_rate,
-                "total_users": total_users,
+                "unlocked_at": row.get("unlocked_at") or "",
             }
         )
 
     # Sort strictly from easiest to hardest: common -> rare -> epic -> legendary,
-    # then lower XP reward -> smaller quantitative threshold -> higher global unlock count
+    # then lower XP reward -> smaller quantitative threshold
     rarity_ord = {"common": 0, "rare": 1, "epic": 2, "legendary": 3}
     compendium.sort(
         key=lambda a: (
             rarity_ord.get(a["rarity"], 9),
             int(a["xp"]),
             float(a["_diff_target"]),
-            -int(a["unlock_count"]),
             a["slug"],
         )
     )
@@ -1106,10 +1018,8 @@ def _sync_achievements_and_discoveries(metrics: Dict[str, Any], raw: Dict[str, A
         "compendium": compendium,
         "unlocked_ach_xp": unlocked_ach_xp,
         "unlocked_count": sum(1 for a in compendium if a["unlocked"]),
-        "discovered_by_me_count": discovered_by_me_count,
         "newly_unlocked": newly_unlocked,
         "newly_minted": newly_minted,
-        "total_users": total_users,
     }
 
 
@@ -1144,8 +1054,6 @@ def get_growth_overview() -> Dict[str, Any]:
         if c.get("status") == "completed"
     ]
 
-    _, display_name, is_anon = _get_current_user_identity()
-
     # Strip internal krs list before serializing branches
     clean_branches = [{k: v for k, v in b.items() if k != "krs"} for b in metrics["branches"]]
 
@@ -1169,12 +1077,8 @@ def get_growth_overview() -> Dict[str, Any]:
             "total_nodes": sum(b["total_nodes"] for b in clean_branches),
             "unlocked_achievements": ach_res["unlocked_count"],
             "total_achievements": len(ach_res["compendium"]),
-            "discovered_by_me": ach_res["discovered_by_me_count"],
             "completed_challenges": len(done_challenges),
             "completed_tasks": len(metrics["done_tasks"]),
-            "total_users": ach_res["total_users"],
-            "achievement_anonymous": is_anon,
-            "credit_name": display_name,
         },
         "xp_rules": GROWTH_XP_RULES_DOC,
         "branches": clean_branches,
@@ -1573,7 +1477,6 @@ def create_custom_contract(
     description: str = "",
     target_metric: str = "",
     linked_goal_id: str = "",
-    is_public: bool = True,
 ) -> Dict[str, Any]:
     clean_title = str(title or "").strip()[:80]
     if not clean_title:
@@ -1591,7 +1494,7 @@ def create_custom_contract(
             INSERT INTO user_custom_milestones (
                 id, tag_name, title, description, target_metric, linked_goal_id, is_public, status, completed_at, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, 'active', '', ?)
+            VALUES (?, ?, ?, ?, ?, ?, 0, 'active', '', ?)
             """,
             (
                 cid,
@@ -1600,7 +1503,6 @@ def create_custom_contract(
                 str(description or "").strip()[:240],
                 str(target_metric or "").strip()[:80],
                 str(linked_goal_id or "").strip(),
-                1 if is_public else 0,
                 now,
             ),
         )
@@ -1610,6 +1512,7 @@ def create_custom_contract(
 
 def complete_custom_contract(contract_id: str) -> Dict[str, Any]:
     now = utc_now_iso()
+    minted = None
     with db.session() as conn:
         row = conn.execute("SELECT * FROM user_custom_milestones WHERE id = ?", (contract_id,)).fetchone()
         if not row:
@@ -1619,48 +1522,40 @@ def complete_custom_contract(contract_id: str) -> Dict[str, Any]:
             "UPDATE user_custom_milestones SET status = 'completed', completed_at = ? WHERE id = ?",
             (now, contract_id),
         )
-
-    minted = None
-    if rec.get("is_public"):
-        uid, display_name, _ = _get_current_user_identity()
         slug = _slug_hash("custom", rec["tag_name"] or "综合", rec["title"])
         domain = rec["tag_name"] or "自主契约"
-        with db.auth_session() as aconn:
-            existing = aconn.execute("SELECT * FROM global_achievements WHERE slug = ?", (slug,)).fetchone()
-            if not existing:
-                aid = new_id("gach")
-                aconn.execute(
-                    """
-                    INSERT INTO global_achievements (
-                        id, slug, title, domain, rarity, kind, description, real_world_meaning,
-                        clue_text, rule_json, xp_reward, discovered_by_user_id, discovered_by_name,
-                        discovered_at, unlock_count, created_at
-                    )
-                    VALUES (?, ?, ?, ?, 'epic', 'custom', ?, ?, ?, ?, 50, ?, ?, ?, 1, ?)
-                    """,
-                    (
-                        aid,
-                        slug,
-                        rec["title"],
-                        domain,
-                        rec["description"] or f"达成自主立下的传奇契约「{rec['title']}」。",
-                        rec["target_metric"] or "自主设定并兑现的长期个人里程碑。",
-                        f"在「{domain}」方向完成一项用户自创传奇挑战",
-                        json.dumps({"type": "custom", "contract_id": contract_id}, ensure_ascii=False),
-                        uid,
-                        display_name,
-                        now,
-                        now,
-                    ),
+        existing = conn.execute("SELECT * FROM local_achievements WHERE slug = ?", (slug,)).fetchone()
+        if not existing:
+            aid = new_id("lach")
+            conn.execute(
+                """
+                INSERT INTO local_achievements (
+                    id, slug, title, domain, rarity, kind, description, real_world_meaning,
+                    clue_text, rule_json, xp_reward, unlocked_at, created_at
                 )
-                aconn.execute(
-                    """
-                    INSERT OR IGNORE INTO global_achievement_unlocks (achievement_id, user_id, user_display_name, unlocked_at, unlock_rank)
-                    VALUES (?, ?, ?, ?, 1)
-                    """,
-                    (aid, uid, display_name, now),
-                )
-                minted = {"id": aid, "title": rec["title"], "discovered_by_name": display_name}
+                VALUES (?, ?, ?, ?, 'epic', 'custom', ?, ?, ?, ?, 50, ?, ?)
+                """,
+                (
+                    aid,
+                    slug,
+                    rec["title"],
+                    domain,
+                    rec["description"] or f"达成自主立下的个人传奇契约「{rec['title']}」。",
+                    rec["target_metric"] or "自主设定并兑现的长期个人里程碑。",
+                    f"在「{domain}」方向完成一项个人传奇挑战",
+                    json.dumps({"type": "custom", "contract_id": contract_id}, ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO user_achievements (achievement_id, unlocked_at, unlock_rank, snapshot_json)
+                VALUES (?, ?, 1, ?)
+                """,
+                (aid, now, json.dumps({"id": aid, "title": rec["title"], "xp_reward": 50}, ensure_ascii=False)),
+            )
+            minted = {"id": aid, "title": rec["title"]}
 
     return {"ok": True, "minted": minted, "growth": get_growth_overview()}
 

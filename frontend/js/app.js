@@ -4382,11 +4382,11 @@
     });
     if (minted.length) {
       minted.forEach((a) => {
-        toast(`✦ 你在全服首次诞生了新成就「${a.title}」并已留名！+${a.xp_reward || 30} XP`, "success");
+        toast(`✦ 达成个人里程碑成就「${a.title}」！+${a.xp_reward || 30} XP`, "success");
       });
     } else if (unlocked.length) {
       unlocked.forEach((a) => {
-        toast(`✦ 解锁成就「${a.title}」（全服第 ${a.unlock_rank || 1} 位）+${a.xp_reward || 20} XP`, "success");
+        toast(`✦ 解锁个人成就「${a.title}」+${a.xp_reward || 20} XP`, "success");
       });
     }
   }

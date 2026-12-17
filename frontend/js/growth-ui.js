@@ -57,9 +57,9 @@ window.ClothoGrowthUI = function initClothoGrowthUI(ctx) {
           <div class="growth-rules-row"><strong>V · 行业资深</strong><span>≥ 1,000 项 &amp; ≥ 3,500h</span><span>达成 ≥ 1 项年度 KR</span></div>
           <div class="growth-rules-row"><strong>VI · 万时宗师</strong><span>≥ 10,000 小时专注</span><span>一万小时定律殿堂</span></div>
         </div>
-        <div class="field-label" style="margin:14px 0 6px">全服动态共创成就与留名规则</div>
+        <div class="field-label" style="margin:14px 0 6px">个人里程碑成就与传奇契约</div>
         <p class="page-sub" style="margin:0">
-          当任意用户在某一领域的真实产出或专注跨越经典关口（如达成 1,000 张速写、单领域专注 50h/200h/1,000h、连续晨间专注等），系统将自动铸造全新成就并<strong>永久铭刻首位诞生者昵称</strong>，同时进入全服探索图鉴；你的私人日程正文绝不会对外展示，也可随时开启匿名留名。
+          当你在某一领域的真实产出或专注跨越经典关口（如达成 1,000 张速写、单领域专注 50h/200h/1,000h、连续晨间专注等），或兑现自己立下的「个人传奇契约」时，系统将自动在本地点亮对应的专属成就徽章，全部数据仅保存在你的本地工作区。
         </p>
       </div>
     `,
@@ -117,14 +117,6 @@ window.ClothoGrowthUI = function initClothoGrowthUI(ctx) {
     const tagSelectHtml = window.ClothoComponents
       ? window.ClothoComponents.renderSelect({ id: "ctr-tag", value: tags[0] || "", options: tagOpts })
       : `<select id="ctr-tag" class="select">${tagOpts.map((o) => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`).join("")}</select>`;
-    const pubSwitchHtml = window.ClothoComponents
-      ? window.ClothoComponents.renderSwitch({
-          id: "ctr-public",
-          label: "达成后铸造进全服成就图鉴并留名",
-          hint: "仅公开成就标题与领域，绝不泄露个人日程细节",
-          checked: true,
-        })
-      : `<label><input type="checkbox" id="ctr-public" checked /> 达成后公开留名</label>`;
 
     openModal(
       `
@@ -132,7 +124,7 @@ window.ClothoGrowthUI = function initClothoGrowthUI(ctx) {
         <h2 class="card-title">立下个人传奇契约</h2>
         ${CLOSE_ICON_BTN}
       </div>
-      <p class="page-sub" style="margin:0 0 12px">自主设定一个真正让你心潮澎湃的大里程碑（最多同时进行 3 项），兑现后将点亮专属传奇徽章。</p>
+      <p class="page-sub" style="margin:0 0 12px">自主设定一个真正让你心潮澎湃的大里程碑（最多同时进行 3 项），兑现后将点亮专属本地传奇徽章。</p>
       <div class="form-group">
         <label class="field-label">契约名称 *</label>
         <input id="ctr-title" class="input" placeholder="例如：独立发布第一款 iOS App / 完成 1000 张速写本" />
@@ -151,7 +143,6 @@ window.ClothoGrowthUI = function initClothoGrowthUI(ctx) {
         <label class="field-label">现实意义说明（选填）</label>
         <textarea id="ctr-desc" class="textarea" rows="2" placeholder="写下这件事对你意味着什么，达成后将刻在成就说明里…"></textarea>
       </div>
-      ${pubSwitchHtml}
       <div class="form-row" style="justify-content:flex-end">
         <button type="button" class="btn btn-primary" id="ctr-save-btn">立下契约</button>
       </div>
@@ -171,7 +162,6 @@ window.ClothoGrowthUI = function initClothoGrowthUI(ctx) {
             tag_name: document.getElementById("ctr-tag")?.value || "",
             target_metric: (document.getElementById("ctr-metric")?.value || "").trim(),
             description: (document.getElementById("ctr-desc")?.value || "").trim(),
-            is_public: Boolean(document.getElementById("ctr-public")?.checked),
           }),
         });
         closeModal();
@@ -308,10 +298,10 @@ window.ClothoGrowthUI = function initClothoGrowthUI(ctx) {
     };
 
     const renderAchievementsTabHtml = () => {
-      const f = state.growthAchFilter;
+      const f = state.growthAchFilter === "discovered" ? "all" : state.growthAchFilter;
       let filtered = achievements;
       if (f === "relevant") filtered = achievements.filter((a) => a.is_relevant);
-      else if (f === "discovered") filtered = achievements.filter((a) => a.is_discoverer);
+      else if (f === "unlocked") filtered = achievements.filter((a) => a.unlocked);
       else if (f === "contracts") filtered = [];
 
       const activeContracts = contracts.filter((c) => c.status === "active");
@@ -320,7 +310,7 @@ window.ClothoGrowthUI = function initClothoGrowthUI(ctx) {
       const contractsHtml = `
         <div class="growth-contracts-wrap">
           <div class="growth-tab-toolbar" style="margin-bottom:10px">
-            <div class="growth-tab-toolbar-hint">自主设定最多 3 个个人传奇契约，达成后可铸造进全服成就图鉴并永久留名</div>
+            <div class="growth-tab-toolbar-hint">自主设定最多 3 个个人传奇契约，达成后将自动铸造为专属本地成就徽章</div>
             <button type="button" class="btn btn-primary btn-sm" id="btn-growth-new-contract" ${activeContracts.length >= 3 ? "disabled" : ""}>+ 立下传奇契约 (${activeContracts.length}/3)</button>
           </div>
           ${
@@ -333,7 +323,7 @@ window.ClothoGrowthUI = function initClothoGrowthUI(ctx) {
                       <div class="challenge-main">
                         <div class="challenge-meta-row">
                           ${c.tag_name ? `<span class="task-goal-tag-pill">${escapeHtml(c.tag_name)}</span>` : ""}
-                          <span class="badge badge-draft">${c.is_public ? "达成后全服留名" : "仅个人私藏"}</span>
+                          <span class="badge badge-draft">个人传奇契约</span>
                           ${c.target_metric ? `<span class="challenge-dur">验收：${escapeHtml(c.target_metric)}</span>` : ""}
                         </div>
                         <div class="challenge-title">${escapeHtml(c.title)}</div>
@@ -367,35 +357,29 @@ window.ClothoGrowthUI = function initClothoGrowthUI(ctx) {
               .map((a) => {
                 const pct = Math.max(0, Math.min(100, Math.round(((a.current || 0) / Math.max(1, a.target || 1)) * 100)));
                 const rarityLbl = RARITY_LABEL[a.rarity] || "稀有";
-                const discovererHtml = a.discovered_by_name
-                  ? `<div class="ach-discoverer-plaque ${a.is_discoverer ? "is-me" : ""}">
-                       <span>✦ 由用户 <strong>${escapeHtml(a.discovered_by_name)}</strong>${a.discovered_at ? ` 于 ${formatShortDate(a.discovered_at)}` : ""} 首次诞生</span>
-                       <span>全服 ${a.unlock_count || 1} 人达成${a.total_users > 1 ? ` (${a.unlock_rate_pct}%)` : ""}</span>
-                     </div>`
-                  : `<div class="ach-discoverer-plaque is-virgin"><span>✦ 虚位以待 · 成为全服首位诞生者并永久留名</span></div>`;
+                const unlockedDateText = a.unlocked && a.unlocked_at ? `已于 ${formatShortDate(a.unlocked_at)} 点亮` : "已点亮";
 
                 return `
-                  <div class="ach-card glass-panel is-rarity-${escapeHtml(a.rarity || "rare")} ${a.unlocked ? "is-unlocked" : ""} ${a.is_mystery ? "is-mystery" : ""}">
+                  <div class="ach-card glass-panel is-rarity-${escapeHtml(a.rarity || "rare")} ${a.unlocked ? "is-unlocked" : ""}">
                     <div class="ach-card-top">
                       <span class="ach-rarity-pill is-${escapeHtml(a.rarity || "rare")}">${escapeHtml(rarityLbl)}</span>
                       <span class="task-goal-tag-pill">${escapeHtml(a.domain || "综合")}</span>
                       <span class="ach-xp">+${a.xp || 20} XP</span>
                     </div>
                     <div class="ach-title-line">
-                      <span class="ach-badge-icon">${a.unlocked ? "✦" : a.is_mystery ? "?" : "○"}</span>
+                      <span class="ach-badge-icon">${a.unlocked ? "✦" : "○"}</span>
                       <span class="ach-title">${escapeHtml(a.title)}</span>
                     </div>
                     <div class="ach-desc">${escapeHtml(a.description)}</div>
                     ${a.real_world_meaning ? `<div class="ach-meaning">${escapeHtml(a.real_world_meaning)}</div>` : ""}
-                    ${discovererHtml}
                     ${
                       a.kind === "core"
                         ? `<div class="ach-progress-row">
                              <div class="ach-bar"><span style="width:${pct}%"></span></div>
-                             <span class="ach-count">${a.unlocked ? `已点亮 · 第${a.my_rank || 1}位` : `${a.current || 0}/${a.target || 1}`}</span>
+                             <span class="ach-count">${a.unlocked ? `✓ ${unlockedDateText}` : `${a.current || 0}/${a.target || 1}`}</span>
                            </div>`
                         : `<div class="ach-progress-row">
-                             <span class="ach-count">${a.unlocked ? `✓ 已点亮 · 全服第 ${a.my_rank || 1} 位达成` : "探索线索 · 达成对应里程碑即可揭晓"}</span>
+                             <span class="ach-count">✓ ${unlockedDateText}</span>
                            </div>`
                     }
                   </div>`;
@@ -403,15 +387,15 @@ window.ClothoGrowthUI = function initClothoGrowthUI(ctx) {
               .join("")}
           </div>`
         : f !== "contracts"
-        ? `<div class="glass-panel"><div class="empty-state" style="padding:24px">${f === "discovered" ? "你还没有诞生属于自己的创世成就。当你的真实产出跨过关键里程碑，系统将自动铸造并铭刻你的名字！" : "暂无符合当前筛选的成就。"}</div></div>`
+        ? `<div class="glass-panel"><div class="empty-state" style="padding:24px">${f === "unlocked" ? "尚未点亮任何个人成就，完成日程、深度专注或兑现契约即可点亮你的第一枚徽章。" : "暂无符合当前筛选的成就。"}</div></div>`
         : "";
 
       return `
         <div class="growth-tab-toolbar">
           <div class="growth-filter-pills" role="tablist">
             <button type="button" class="chip-btn ${f === "relevant" ? "active" : ""}" data-ach-filter="relevant">与我相关 (${achievements.filter((a) => a.is_relevant).length})</button>
-            <button type="button" class="chip-btn ${f === "all" ? "active" : ""}" data-ach-filter="all">全服图鉴 (${achievements.length})</button>
-            <button type="button" class="chip-btn ${f === "discovered" ? "active" : ""}" data-ach-filter="discovered">我诞生的成就 (${s.discovered_by_me || 0})</button>
+            <button type="button" class="chip-btn ${f === "all" ? "active" : ""}" data-ach-filter="all">全部成就 (${achievements.length})</button>
+            <button type="button" class="chip-btn ${f === "unlocked" ? "active" : ""}" data-ach-filter="unlocked">已点亮 (${s.unlocked_achievements || 0})</button>
             <button type="button" class="chip-btn ${f === "contracts" ? "active" : ""}" data-ach-filter="contracts">个人传奇契约 (${activeContracts.length})</button>
           </div>
           ${f !== "contracts" ? `<button type="button" class="btn btn-sm" id="btn-growth-quick-contract">+ 立下传奇契约</button>` : ""}
@@ -489,10 +473,9 @@ window.ClothoGrowthUI = function initClothoGrowthUI(ctx) {
         <div class="growth-page-head-row">
           <div class="growth-page-head-copy">
             <h1 class="page-title">成长档案</h1>
-            <p class="page-sub growth-page-sub">以一万小时定律为标尺记录你在现实领域的真实积累，并把每一次突破铭刻进全服成就图鉴</p>
+            <p class="page-sub growth-page-sub">以一万小时定律为标尺记录你在现实领域的真实积累，在本地沉淀属于你的个人里程碑与成就图鉴</p>
           </div>
           <div class="form-row growth-page-actions">
-            <button type="button" class="btn btn-sm" id="btn-growth-privacy" title="控制诞生全服成就时展示昵称还是匿名">${s.achievement_anonymous ? "留名方式：匿名探索者" : `留名方式：${escapeHtml(s.credit_name || "公开昵称")}`}</button>
             <button type="button" class="btn btn-sm" id="btn-growth-rules">成长规则说明</button>
           </div>
         </div>
@@ -525,14 +508,14 @@ window.ClothoGrowthUI = function initClothoGrowthUI(ctx) {
         <div class="skill-kpi-strip">
           <div class="skill-kpi-pill"><span>累计深度专注</span><strong>${s.total_focus_hours || 0} h</strong></div>
           <div class="skill-kpi-pill"><span>已点亮万时节点</span><strong>${s.lit_nodes || 0} / ${s.total_nodes || 0}</strong></div>
-          <div class="skill-kpi-pill"><span>我诞生的创世成就</span><strong>${s.discovered_by_me || 0} 枚</strong></div>
-          <div class="skill-kpi-pill"><span>已解锁成就图鉴</span><strong>${s.unlocked_achievements || 0} / ${s.total_achievements || 0}</strong></div>
+          <div class="skill-kpi-pill"><span>已解锁个人成就</span><strong>${s.unlocked_achievements || 0} / ${s.total_achievements || 0}</strong></div>
+          <div class="skill-kpi-pill"><span>已完成微挑战</span><strong>${s.completed_challenges || 0} 项</strong></div>
         </div>
       </div>
 
       <div class="notion-tabs" id="growth-tabs-bar" style="margin-bottom:16px">
         <button type="button" class="notion-tab ${activeTab === "tree" ? "active" : ""}" data-gtab="tree">领域技能树 (${branches.length})</button>
-        <button type="button" class="notion-tab ${activeTab === "achievements" ? "active" : ""}" data-gtab="achievements">全服成就图鉴 (${s.unlocked_achievements || 0}/${s.total_achievements || 0})</button>
+        <button type="button" class="notion-tab ${activeTab === "achievements" ? "active" : ""}" data-gtab="achievements">个人成就图鉴 (${s.unlocked_achievements || 0}/${s.total_achievements || 0})</button>
         <button type="button" class="notion-tab ${activeTab === "challenges" ? "active" : ""}" data-gtab="challenges">计划微挑战 (${activeChallenges.length})</button>
       </div>
 
@@ -549,23 +532,6 @@ window.ClothoGrowthUI = function initClothoGrowthUI(ctx) {
     if (equipBtn) {
       equipBtn.onclick = () =>
         openEquipTitleModal(s.available_titles || [], s.equipped_title || "", () => renderGrowthView());
-    }
-
-    const privBtn = document.getElementById("btn-growth-privacy");
-    if (privBtn) {
-      privBtn.onclick = async () => {
-        const nextAnon = !s.achievement_anonymous;
-        try {
-          await request("/api/growth/privacy", {
-            method: "POST",
-            body: JSON.stringify({ achievement_anonymous: nextAnon }),
-          });
-          toast(nextAnon ? "已切换为匿名留名（新诞生成就将显示「匿名探索者」）" : "已开启昵称留名", "success");
-          renderGrowthView();
-        } catch (err) {
-          toast(err.message, "error");
-        }
-      };
     }
 
     // Bind main tabs
@@ -665,8 +631,8 @@ window.ClothoGrowthUI = function initClothoGrowthUI(ctx) {
           });
           toast(
             res.minted
-              ? `✦ 传奇契约已兑现，并成功铸造进全服图鉴（由 ${res.minted.discovered_by_name} 诞生）！`
-              : "✦ 传奇契约已兑现！",
+              ? `✦ 个人传奇契约已兑现，并点亮专属成就「${res.minted.title}」！`
+              : "✦ 个人传奇契约已兑现！",
             "success"
           );
           renderGrowthView();

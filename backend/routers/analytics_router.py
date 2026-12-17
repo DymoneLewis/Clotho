@@ -424,10 +424,6 @@ class GrowthEquipTitlePayload(BaseModel):
     title: str = Field(..., min_length=1, max_length=60)
 
 
-class GrowthPrivacyPayload(BaseModel):
-    achievement_anonymous: bool = False
-
-
 class GrowthBenchmarkRefreshPayload(BaseModel):
     tag: Optional[str] = None
 
@@ -445,7 +441,6 @@ class GrowthContractCreatePayload(BaseModel):
     description: str = ""
     target_metric: str = ""
     linked_goal_id: str = ""
-    is_public: bool = True
 
 
 @router.get("/growth/overview")
@@ -459,13 +454,6 @@ def get_user_growth_overview():
 def equip_growth_title(payload: GrowthEquipTitlePayload):
     from backend.services.growth_service import get_growth_overview
     db.set_setting("equipped_growth_title", payload.title.strip()[:60])
-    return {"ok": True, "growth": get_growth_overview()}
-
-
-@router.post("/growth/privacy")
-def update_growth_privacy(payload: GrowthPrivacyPayload):
-    from backend.services.growth_service import get_growth_overview
-    db.set_setting("achievement_anonymous", bool(payload.achievement_anonymous))
     return {"ok": True, "growth": get_growth_overview()}
 
 
@@ -536,7 +524,6 @@ def create_growth_contract(payload: GrowthContractCreatePayload):
             description=payload.description,
             target_metric=payload.target_metric,
             linked_goal_id=payload.linked_goal_id,
-            is_public=payload.is_public,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

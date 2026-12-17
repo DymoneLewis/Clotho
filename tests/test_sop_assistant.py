@@ -4094,21 +4094,15 @@ def test_skill_tree_achievements_and_challenges_lifecycle(client: TestClient):
     assert len(snap["achievements"]) >= 8
     first_spark = next(a for a in snap["achievements"] if a["slug"] == "core_first_spark")
     assert first_spark["unlocked"] is True
-    assert first_spark["my_rank"] == 1
-    assert first_spark["discovered_by_name"]
+    assert first_spark["unlocked_at"]
 
-    # 3. Equip domain title + toggle anonymity preference
+    # 3. Equip domain title
     eq = client.post(
         "/api/growth/equip-title",
         json={"title": draw_branch["benchmark"]["stage_title"]},
     )
     assert eq.status_code == 200
     assert eq.json()["growth"]["summary"]["equipped_title"] == draw_branch["benchmark"]["stage_title"]
-
-    priv = client.post("/api/growth/privacy", json={"achievement_anonymous": True})
-    assert priv.status_code == 200
-    assert priv.json()["growth"]["summary"]["achievement_anonymous"] is True
-    client.post("/api/growth/privacy", json={"achievement_anonymous": False})
 
     # 4. Generate challenges, swap one, claim to today's schedule, and verify auto-settle on task completion
     gen = client.post("/api/growth/challenges/generate", json={"count": 3})
@@ -4138,8 +4132,8 @@ def test_skill_tree_achievements_and_challenges_lifecycle(client: TestClient):
     assert after_snap["summary"]["completed_challenges"] >= 1
 
 
-def test_growth_emergent_global_achievements_and_custom_contracts(client: TestClient):
-    # 1. User 1 reaches 1000 张速写 -> automatically mints global emergent achievement with discoverer signature
+def test_growth_local_personal_achievements_and_custom_contracts(client: TestClient):
+    # 1. User 1 reaches 1000 张速写 -> automatically mints personal emergent achievement in local DB
     g_res = client.post(
         "/api/goals",
         json={
@@ -4166,19 +4160,16 @@ def test_growth_emergent_global_achievements_and_custom_contracts(client: TestCl
     assert len(emergent) == 1
     e_ach = emergent[0]
     assert e_ach["unlocked"] is True
-    assert e_ach["is_discoverer"] is True
-    assert e_ach["my_rank"] == 1
     assert e_ach["rarity"] == "legendary"
-    assert ov1["summary"]["discovered_by_me"] >= 1
+    assert "discovered_by_name" not in e_ach
 
-    # 2. Personal Legend Contract -> create & complete public contract mints a global custom achievement
+    # 2. Personal Legend Contract -> create & complete mints a local personal epic achievement
     c_res = client.post(
         "/api/growth/contracts",
         json={
             "title": "独立出版个人速写画册",
             "description": "精选 100 张代表作排版印制实体画册",
             "tag_name": "画画",
-            "is_public": True,
         },
     )
     assert c_res.status_code == 200
@@ -4189,17 +4180,13 @@ def test_growth_emergent_global_achievements_and_custom_contracts(client: TestCl
     assert c_done.json()["minted"] is not None
     assert c_done.json()["minted"]["title"] == "独立出版个人速写画册"
 
-    # 3. Register & login a second user -> sees User 1's minted emergent achievement as mystery card with discoverer credit!
+    # 3. Local-first isolation: a second user does NOT see User 1's personal emergent or custom achievements
     reg = client.post("/api/auth/register", json={"username": "PainterB", "password": "password123"})
     assert reg.status_code == 200
     token_b = reg.json()["token"]
     ov2 = client.get("/api/growth/overview", headers={"Authorization": f"Bearer {token_b}"}).json()
-    shared = [a for a in ov2["achievements"] if a["slug"] == e_ach["slug"]]
-    assert len(shared) == 1
-    assert shared[0]["unlocked"] is False
-    assert shared[0]["is_mystery"] is True
-    assert shared[0]["discovered_by_name"] == e_ach["discovered_by_name"]
-    assert shared[0]["clue_text"]
+    assert not any(a["slug"] == e_ach["slug"] for a in ov2["achievements"])
+    assert not any(a["title"] == "独立出版个人速写画册" for a in ov2["achievements"])
 
     # 4. Verify achievements are strictly ordered from easiest to hardest (common -> rare -> epic -> legendary)
     rarity_rank = {"common": 0, "rare": 1, "epic": 2, "legendary": 3}
