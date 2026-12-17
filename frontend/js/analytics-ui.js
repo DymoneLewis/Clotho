@@ -20,6 +20,9 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
     pollExtractionJobs,
     startExtractionPolling,
     renderLatestAiJobBanner,
+    isOnAgentChatFace,
+    ensureAgentDocReturnBookmark,
+    refreshEdgeTabsForModule,
   } = ctx;
 
   // =========================================================================
@@ -1283,11 +1286,16 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
     }
   }
 
-  async function renderReviewsView(navCtx = null) {
+  async function renderReviewsView(navCtx = null, opts = {}) {
+    if (typeof isOnAgentChatFace === "function" && isOnAgentChatFace("reviews") && !(opts && opts.forceDocFace)) {
+      if (typeof refreshEdgeTabsForModule === "function") refreshEdgeTabsForModule("reviews");
+      return;
+    }
     const seq = navCtx ? navCtx.navSeq : state._navSeq;
     const signal = navCtx ? navCtx.signal : undefined;
     const revRes = await request("/api/reviews", signal ? { signal } : {});
     if (isNavStale({ navSeq: seq }, "reviews")) return;
+    if (typeof isOnAgentChatFace === "function" && isOnAgentChatFace("reviews") && !(opts && opts.forceDocFace)) return;
     state.reviews = revRes.reviews || [];
     const activeRev = state.reviews.find((r) => r.id === state.activeReviewId) || state.reviews[0] || null;
     if (activeRev) state.activeReviewId = activeRev.id;
@@ -1349,6 +1357,7 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
       switchView("settings");
     };
     renderLatestAiJobBanner("reviews");
+    if (typeof ensureAgentDocReturnBookmark === "function") ensureAgentDocReturnBookmark("reviews");
 
     document.querySelectorAll(".draft-card-item[data-rev-id]").forEach((el) => {
       el.onclick = () => {
@@ -1385,6 +1394,7 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
             state.reviewJobs = [res.job, ...(state.reviewJobs || []).filter((x) => x.id !== res.job.id)];
           }
           renderLatestAiJobBanner("reviews");
+    if (typeof ensureAgentDocReturnBookmark === "function") ensureAgentDocReturnBookmark("reviews");
           toast("已提交后台生成复盘，当前页实时展示最新进度，历史可在「AI 队列」查看", "success");
           await pollExtractionJobs(true);
           startExtractionPolling();

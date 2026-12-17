@@ -674,13 +674,39 @@
     });
   }
 
+  function isOnAgentChatFace(viewName) {
+    return (
+      state.interactionMode === "agent" &&
+      ["today", "drafts", "goals", "reviews"].includes(viewName) &&
+      state.agentFlipFace[viewName] !== "doc"
+    );
+  }
+
+  function ensureAgentDocReturnBookmark(viewName) {
+    if (
+      state.interactionMode === "agent" &&
+      state.view === viewName &&
+      state.agentFlipFace[viewName] === "doc" &&
+      !document.getElementById("agent-edge-return") &&
+      typeof mountEdgeReturnBookmark === "function"
+    ) {
+      mountEdgeReturnBookmark(viewName);
+    }
+  }
+
   // ---------- Modular Feature Views & UI Registration ----------
   const _focusClockApi = window.ClothoFocusClock
     ? window.ClothoFocusClock({
         state,
         onFocusFinished: (res) => {
           if (res && res.growth_events) notifyGrowthEvents(res.growth_events);
-          if (state.view === "today") renderTodayView();
+          if (state.view === "today") {
+            if (isOnAgentChatFace("today")) {
+              refreshEdgeTabsForModule("today");
+            } else {
+              renderTodayView();
+            }
+          }
         },
       })
     : {
@@ -697,6 +723,9 @@
     renderDraftsView,
     renderGoalsView,
     renderReviewsView: (...args) => renderReviewsView(...args),
+    isOnAgentChatFace,
+    ensureAgentDocReturnBookmark,
+    refreshEdgeTabsForModule: (...args) => refreshEdgeTabsForModule(...args),
     openFocusLauncher: _focusClockApi.openFocusLauncher,
     launchFocusClockDirect: _focusClockApi.launchDirect,
     notifyGrowthEvents,
@@ -726,6 +755,7 @@
     renderAgentResumeStripHtml,
     bindAgentResumeStrip,
     mountEdgeReturnBookmark,
+    refreshEdgeTabsForModule,
     openAgentDrawer,
     renderAgentFlipWorkspace,
     renderAgentWorkspaceView,
@@ -975,6 +1005,7 @@
   }
 
   function showLogin(errText = "") {
+    if (typeof unmountAgentEdgeChrome === "function") unmountAgentEdgeChrome();
     resetClientUserState();
     document.getElementById("app-shell").classList.add("hidden");
     document.getElementById("login-screen").classList.remove("hidden");
@@ -1192,7 +1223,11 @@
       const hasOpenModal = !document.getElementById("modal-overlay")?.classList.contains("hidden");
       if (!hasOpenModal) {
         if (state.view === "today") {
-          await renderTodayView();
+          if (isOnAgentChatFace("today")) {
+            refreshEdgeTabsForModule("today");
+          } else {
+            await renderTodayView();
+          }
         } else if (state.view === "dashboard") {
           await renderDashboardView();
         }
@@ -1242,7 +1277,9 @@
     const navCtx = { navSeq: curNavSeq };
     try {
       const tasks = [refreshGlobalStatus({ skipMe: false, deferJobs: true })];
-      if (curView === "today") tasks.push(renderTodayView(navCtx));
+      if (isOnAgentChatFace(curView)) {
+        tasks.push(refreshEdgeTabsForModule(curView));
+      } else if (curView === "today") tasks.push(renderTodayView(navCtx));
       else if (curView === "drafts") tasks.push(renderDraftsView(navCtx));
       else if (curView === "goals") tasks.push(renderGoalsView(navCtx));
       else if (curView === "dashboard") tasks.push(renderDashboardView(navCtx));
@@ -1313,7 +1350,9 @@
     const navCtx = { navSeq: resumeNavSeq };
     try {
       const promises = [refreshGlobalStatus({ skipMe: Boolean(state.userProfile), deferJobs: true })];
-      if (resumeView === "today") {
+      if (isOnAgentChatFace(resumeView)) {
+        promises.push(refreshEdgeTabsForModule(resumeView));
+      } else if (resumeView === "today") {
         promises.push(renderTodayView(navCtx));
       } else if (resumeView === "goals") {
         promises.push(renderGoalsView(navCtx));
@@ -2431,7 +2470,11 @@
   // =========================================================================
   // VIEW 1: TODAY & DYNAMIC RESCHEDULE (Notion Page + Database List)
   // =========================================================================
-  async function renderTodayView(navCtx = null) {
+  async function renderTodayView(navCtx = null, opts = {}) {
+    if (isOnAgentChatFace("today") && !(opts && opts.forceDocFace)) {
+      refreshEdgeTabsForModule("today");
+      return;
+    }
     const seq = navCtx ? navCtx.navSeq : state._navSeq;
     const signal = navCtx ? navCtx.signal : undefined;
     const targetDate = state.selectedDate;
@@ -2445,6 +2488,7 @@
       request(`/api/schedule/versions?date=${encodeURIComponent(targetDate)}`, reqOpts).catch(() => ({ versions: [] })),
     ]);
     if (isNavStale({ navSeq: seq }, "today") || state.selectedDate !== targetDate) return;
+    if (isOnAgentChatFace("today") && !(opts && opts.forceDocFace)) return;
 
     state.tasks = taskRes.tasks || [];
     state.scheduleVersions = Array.isArray(verRes && verRes.versions) ? verRes.versions : [];
@@ -3016,6 +3060,7 @@
       renderInlineSplitRescheduleReview();
     }
     renderLatestAiJobBanner("today");
+    ensureAgentDocReturnBookmark("today");
     bindTaskRowEvents();
     if (effectiveSchedMode === "timeline") {
       requestAnimationFrame(() => updateTimelineNowIndicator());
@@ -5767,6 +5812,10 @@
   // VIEW 2: PLAN DRAFTS REVIEW (Select Time -> Async OKR Summary -> Review Loop)
   // =========================================================================
   async function renderDraftsView(navCtx = null, opts = {}) {
+    if (isOnAgentChatFace("drafts") && !(opts && opts.forceDocFace)) {
+      refreshEdgeTabsForModule("drafts");
+      return;
+    }
     const seq = navCtx ? navCtx.navSeq : state._navSeq;
     const signal = navCtx ? navCtx.signal : undefined;
     const reqOpts = signal ? { signal } : {};
@@ -5782,6 +5831,7 @@
       isAgentMode ? request("/api/agent/sessions?module=drafts", reqOpts).catch(() => ({ sessions: [] })) : Promise.resolve(null),
     ]);
     if (isNavStale({ navSeq: seq }, "drafts")) return;
+    if (isOnAgentChatFace("drafts") && !(opts && opts.forceDocFace)) return;
     if (goalRes && Array.isArray(goalRes.goals)) {
       state.goals = goalRes.goals;
       state._goalsFetchedAt = Date.now();
@@ -5792,8 +5842,8 @@
 
     state.drafts = res.drafts || [];
 
-    // Cold start in Agent Mode (zero existing drafts): show full-page welcoming Agent Workspace
-    if (isAgentMode && state.drafts.length === 0 && !state.agentShowClassicSubView.drafts) {
+    // Cold start in Agent Mode (zero existing drafts): show full-page welcoming Agent Workspace unless explicitly viewing doc face
+    if (isAgentMode && state.drafts.length === 0 && !state.agentShowClassicSubView.drafts && !(opts && opts.forceDocFace)) {
       return await renderAgentWorkspaceView("drafts", navCtx);
     }
 
@@ -5807,6 +5857,7 @@
         try {
           const detail = await request(`/api/drafts/${state.selectedDraftId}`, reqOpts);
           if (isNavStale({ navSeq: seq }, "drafts")) return;
+    if (isOnAgentChatFace("drafts") && !(opts && opts.forceDocFace)) return;
           state.activeDraft = detail.draft;
         } catch (err) {
           if (err && err.name === "AbortError") return;
@@ -5818,6 +5869,7 @@
       state.activeDraft = null;
     }
     if (isNavStale({ navSeq: seq }, "drafts")) return;
+    if (isOnAgentChatFace("drafts") && !(opts && opts.forceDocFace)) return;
 
     const hasRunning = state.drafts.some((d) => d.gen_status === "pending" || d.gen_status === "running");
     if (hasRunning) startExtractionPolling();
@@ -6019,6 +6071,7 @@
     }
 
     renderLatestAiJobBanner("drafts");
+    ensureAgentDocReturnBookmark("drafts");
 
     const genBtn = document.getElementById("btn-composer-generate");
     if (genBtn) {
@@ -6663,6 +6716,10 @@
   // VIEW 3: OKR MANAGEMENT (MONTH/WEEK DIMENSION GROUPING + DECOMPOSE WEEKLY)
   // =========================================================================
   async function renderGoalsView(navCtx = null, opts = {}) {
+    if (isOnAgentChatFace("goals") && !(opts && opts.forceDocFace)) {
+      refreshEdgeTabsForModule("goals");
+      return;
+    }
     const seq = navCtx ? navCtx.navSeq : state._navSeq;
     const signal = navCtx ? navCtx.signal : undefined;
     const reqOpts = signal ? { signal } : {};
@@ -6674,6 +6731,7 @@
       isAgentMode ? request("/api/agent/sessions?module=goals", reqOpts).catch(() => ({ sessions: [] })) : Promise.resolve(null),
     ]);
     if (isNavStale({ navSeq: seq }, "goals")) return;
+    if (isOnAgentChatFace("goals") && !(opts && opts.forceDocFace)) return;
     state.goals = res.goals || [];
     state._goalsFetchedAt = Date.now();
     if (tagRes && Array.isArray(tagRes.tags)) {
@@ -6683,8 +6741,8 @@
       state.agentSessionsByModule.goals = agentSessRes.sessions;
     }
 
-    // Cold start in Agent Mode (zero existing goals): show full-page welcoming Agent Workspace
-    if (isAgentMode && state.goals.length === 0 && !state.agentShowClassicSubView.goals) {
+    // Cold start in Agent Mode (zero existing goals): show full-page welcoming Agent Workspace unless explicitly viewing doc face
+    if (isAgentMode && state.goals.length === 0 && !state.agentShowClassicSubView.goals && !(opts && opts.forceDocFace)) {
       return await renderAgentWorkspaceView("goals", navCtx);
     }
     const curYearTags = state.goalTagsByYear[curYear] || [];
@@ -6918,6 +6976,7 @@
       }
     }
     renderLatestAiJobBanner("goals");
+    ensureAgentDocReturnBookmark("goals");
 
     // Mount OKR Goals sticky TOC rail
     const goalsTocMount = document.getElementById("goals-toc-mount");

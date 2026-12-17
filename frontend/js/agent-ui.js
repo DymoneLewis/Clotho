@@ -1116,17 +1116,88 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     }
   }
 
-  function _runFlipAnimation(el, cls, ms) {
-    if (!el || _prefersReducedMotion()) return Promise.resolve();
-    return new Promise((resolve) => {
-      el.classList.remove("clotho-flip-out-fwd", "clotho-flip-in-fwd", "clotho-flip-out-back", "clotho-flip-in-back");
-      void el.offsetWidth;
-      el.classList.add(cls);
-      setTimeout(() => {
-        el.classList.remove(cls);
-        resolve();
-      }, ms);
-    });
+  let _pushTransitionBusy = false;
+
+  async function _runPushTransition(container, direction, renderNextFn) {
+    if (!container || _prefersReducedMotion()) {
+      await renderNextFn();
+      return;
+    }
+    if (_pushTransitionBusy) return;
+    _pushTransitionBusy = true;
+
+    const pushLeft = direction === "left";
+    const mainArea = container.closest(".main-area") || document.body;
+    const rect = container.getBoundingClientRect();
+    const origScroll = container.querySelector("[data-agent-chat-scroll]");
+    const savedInnerScroll = origScroll ? origScroll.scrollTop : 0;
+
+    // 1. Freeze outgoing view inside a viewport-aligned overlay (zero blank frame while async fetch runs!)
+    const overlay = document.createElement("div");
+    overlay.className = "clotho-push-overlay";
+    overlay.style.top = `${Math.max(0, rect.top)}px`;
+    overlay.style.left = `${rect.left}px`;
+    overlay.style.width = `${rect.width}px`;
+    overlay.style.height = `${Math.max(rect.height, window.innerHeight - Math.max(0, rect.top))}px`;
+
+    const ghost = document.createElement("div");
+    ghost.className = "clotho-push-outgoing";
+    ghost.style.width = "100%";
+    ghost.innerHTML = container.innerHTML;
+    // Strip duplicate IDs in visual ghost so real DOM queries inside renderNextFn never hit the ghost
+    ghost.querySelectorAll("[id]").forEach((node) => node.removeAttribute("id"));
+    if (savedInnerScroll > 0) {
+      const ghostScroll = ghost.querySelector("[data-agent-chat-scroll]");
+      if (ghostScroll) ghostScroll.scrollTop = savedInnerScroll;
+    }
+    overlay.appendChild(ghost);
+    document.body.appendChild(overlay);
+
+    // Hide live container while rendering incoming view beneath the solid ghost (zero flash!)
+    document.body.classList.add("is-push-transitioning");
+    if (mainArea && mainArea.classList) mainArea.classList.add("is-push-clip");
+    container.style.transition = "none";
+    container.style.opacity = "0";
+    container.style.pointerEvents = "none";
+
+    try {
+      await renderNextFn();
+      window.scrollTo({ top: 0, behavior: "instant" });
+
+      // 2. Place incoming live container cleanly offscreen on the entry side, then reveal at opacity: 1
+      const inStart = pushLeft ? "translate3d(100%, 0, 0)" : "translate3d(-100%, 0, 0)";
+      const outEnd = pushLeft ? "translate3d(-100%, 0, 0)" : "translate3d(100%, 0, 0)";
+
+      container.style.transition = "none";
+      container.style.transform = inStart;
+      container.style.opacity = "1";
+      ghost.style.transition = "none";
+      ghost.style.transform = "translate3d(0, 0, 0)";
+      void container.offsetWidth;
+
+      // 3. Synchronized 60fps horizontal push/pull on next animation frame
+      const durMs = 320;
+      const ease = "cubic-bezier(0.22, 1, 0.36, 1)";
+      await new Promise((resolve) => {
+        requestAnimationFrame(() => {
+          ghost.style.transition = `transform ${durMs}ms ${ease}, opacity ${durMs}ms ease`;
+          container.style.transition = `transform ${durMs}ms ${ease}`;
+          ghost.style.transform = outEnd;
+          ghost.style.opacity = "0.78";
+          container.style.transform = "translate3d(0, 0, 0)";
+          setTimeout(resolve, durMs + 25);
+        });
+      });
+    } finally {
+      overlay.remove();
+      container.style.transition = "";
+      container.style.transform = "";
+      container.style.opacity = "";
+      container.style.pointerEvents = "";
+      document.body.classList.remove("is-push-transitioning");
+      if (mainArea && mainArea.classList) mainArea.classList.remove("is-push-clip");
+      _pushTransitionBusy = false;
+    }
   }
 
   function mountEdgeReturnBookmark(moduleName) {
@@ -1136,12 +1207,12 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     btn.type = "button";
     btn.id = "agent-edge-return";
     btn.className = "agent-edge-return-tab";
-    btn.setAttribute("aria-label", `翻回${modMeta.railTitle}`);
+    btn.setAttribute("aria-label", `返回${modMeta.railTitle}`);
     btn.innerHTML = `
       <span class="agent-edge-return-arrow" aria-hidden="true">
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 3.5L5.5 8l5 4.5"/></svg>
       </span>
-      <span class="agent-edge-return-label">翻回对话</span>
+      <span class="agent-edge-return-label">返回会话</span>
     `;
     btn.onclick = () => flipToChatFace(moduleName);
     document.body.appendChild(btn);
@@ -1247,7 +1318,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
 
   async function flipToDocFace(moduleName, tab = null) {
     const container = document.getElementById("view-container");
-    if (!container) return;
+    if (!container || _pushTransitionBusy) return;
 
     // Preserve any unsent input text & scroll position of the chat face
     const chatInput = container.querySelector("[data-agent-chat-input]");
@@ -1271,36 +1342,34 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     }
 
     state.agentFlipFace[moduleName] = "doc";
-    await _runFlipAnimation(container, "clotho-flip-out-fwd", 185);
-    unmountAgentEdgeChrome();
 
-    const navCtx = { navSeq: state._navSeq };
-    if (moduleName === "today" && typeof renderTodayView === "function") {
-      await renderTodayView(navCtx, { forceDocFace: true });
-    } else if (moduleName === "drafts" && typeof renderDraftsView === "function") {
-      await renderDraftsView(navCtx, { forceDocFace: true });
-    } else if (moduleName === "goals" && typeof renderGoalsView === "function") {
-      await renderGoalsView(navCtx, { forceDocFace: true });
-    } else if (moduleName === "reviews" && typeof renderReviewsView === "function") {
-      await renderReviewsView(navCtx, { forceDocFace: true });
-    }
-
-    if (state.view === moduleName && state.agentFlipFace[moduleName] === "doc") {
-      mountEdgeReturnBookmark(moduleName);
-      _runFlipAnimation(container, "clotho-flip-in-fwd", 260);
-    }
+    await _runPushTransition(container, "left", async () => {
+      unmountAgentEdgeChrome();
+      const navCtx = { navSeq: state._navSeq };
+      if (moduleName === "today" && typeof renderTodayView === "function") {
+        await renderTodayView(navCtx, { forceDocFace: true });
+      } else if (moduleName === "drafts" && typeof renderDraftsView === "function") {
+        await renderDraftsView(navCtx, { forceDocFace: true });
+      } else if (moduleName === "goals" && typeof renderGoalsView === "function") {
+        await renderGoalsView(navCtx, { forceDocFace: true });
+      } else if (moduleName === "reviews" && typeof renderReviewsView === "function") {
+        await renderReviewsView(navCtx, { forceDocFace: true });
+      }
+      if (state.view === moduleName && state.agentFlipFace[moduleName] === "doc") {
+        mountEdgeReturnBookmark(moduleName);
+      }
+    });
   }
 
   async function flipToChatFace(moduleName) {
     const container = document.getElementById("view-container");
-    if (!container) return;
+    if (!container || _pushTransitionBusy) return;
     state.agentFlipFace[moduleName] = "chat";
-    await _runFlipAnimation(container, "clotho-flip-out-back", 185);
-    unmountAgentEdgeChrome();
-    await renderAgentFlipWorkspace(moduleName, { navSeq: state._navSeq });
-    if (state.view === moduleName && state.agentFlipFace[moduleName] === "chat") {
-      _runFlipAnimation(container, "clotho-flip-in-back", 260);
-    }
+
+    await _runPushTransition(container, "right", async () => {
+      unmountAgentEdgeChrome();
+      await renderAgentFlipWorkspace(moduleName, { navSeq: state._navSeq });
+    });
   }
 
   async function renderAgentFlipWorkspace(moduleName, navCtx = null) {
@@ -1584,11 +1653,12 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
         ${
           isChatFirst
             ? `
-          <button type="button" class="agent-history-orb" data-agent-rail-open aria-label="展开历史对话 (${sessions.length})" title="历史对话 (${sessions.length})">
-            <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <button type="button" class="agent-history-orb" data-agent-rail-open aria-label="展开历史会话 (${sessions.length})" title="历史会话 (${sessions.length})">
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="10" cy="10" r="7.2"/>
               <path d="M10 6.2V10l2.6 1.8"/>
             </svg>
+            <span class="agent-history-orb-label">历史会话</span>
             ${sessions.length ? `<span class="agent-history-orb-count">${sessions.length > 99 ? "99+" : sessions.length}</span>` : ""}
           </button>`
             : ""
