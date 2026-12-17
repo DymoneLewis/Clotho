@@ -742,6 +742,13 @@
     isOnAgentChatFace,
     ensureAgentDocReturnBookmark,
     refreshEdgeTabsForModule: (...args) => refreshEdgeTabsForModule(...args),
+    renderScheduleTimelineHtml: (...args) => renderScheduleTimelineHtml(...args),
+    renderTaskRow: (...args) => renderTaskRow(...args),
+    bindTaskRowEvents: (...args) => bindTaskRowEvents(...args),
+    updateTimelineNowIndicator: (...args) => updateTimelineNowIndicator(...args),
+    openCreateTaskModal: (...args) => openCreateTaskModal(...args),
+    syncStarfieldCompletion: (...args) => syncStarfieldCompletion(...args),
+    todayStr,
     openFocusLauncher: _focusClockApi.openFocusLauncher,
     launchFocusClockDirect: _focusClockApi.launchDirect,
     notifyGrowthEvents,
@@ -772,6 +779,7 @@
     bindAgentResumeStrip,
     mountEdgeReturnBookmark,
     refreshEdgeTabsForModule,
+    refreshTodayFloatPanelIfOpen,
     openAgentDrawer,
     renderAgentFlipWorkspace,
     renderAgentWorkspaceView,
@@ -2632,6 +2640,9 @@
   async function renderTodayView(navCtx = null, opts = {}) {
     if (isOnAgentChatFace("today") && !(opts && opts.forceDocFace)) {
       refreshEdgeTabsForModule("today");
+      if (typeof refreshTodayFloatPanelIfOpen === "function") {
+        refreshTodayFloatPanelIfOpen();
+      }
       return;
     }
     const seq = navCtx ? navCtx.navSeq : state._navSeq;

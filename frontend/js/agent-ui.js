@@ -24,6 +24,13 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     renderDraftsView,
     renderGoalsView,
     renderReviewsView,
+    renderScheduleTimelineHtml,
+    renderTaskRow,
+    bindTaskRowEvents,
+    updateTimelineNowIndicator,
+    openCreateTaskModal,
+    syncStarfieldCompletion,
+    todayStr,
     openFocusLauncher,
     launchFocusClockDirect,
     notifyGrowthEvents,
@@ -217,6 +224,75 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       </button>`
       )
       .join("");
+  }
+
+  function _renderMomentumChipsInnerHtml(items) {
+    return (items || [])
+      .map(
+        (item) => `
+      <button type="button" class="momentum-quick-chip" data-icebreaker="${escapeHtml(item.text || "")}" title="${escapeHtml(item.text || "")}">
+        <span>${escapeHtml(item.title || "")}</span>
+      </button>`
+      )
+      .join("");
+  }
+
+  let _momentumClockTimer = null;
+  function _stopMomentumClock() {
+    if (_momentumClockTimer) {
+      clearInterval(_momentumClockTimer);
+      _momentumClockTimer = null;
+    }
+  }
+  function _formatMomentumTime(dt = new Date()) {
+    return `${String(dt.getHours()).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")}`;
+  }
+  function _startMomentumClock(mountEl, userName) {
+    _stopMomentumClock();
+    const tick = () => {
+      const clockEl = mountEl && mountEl.querySelector("[data-momentum-clock]");
+      const greetEl = mountEl && mountEl.querySelector("[data-momentum-greeting]");
+      if (!clockEl || !document.body.contains(clockEl)) {
+        _stopMomentumClock();
+        return;
+      }
+      clockEl.textContent = _formatMomentumTime(new Date());
+      if (greetEl) {
+        greetEl.textContent = `${getTimeGreeting()}，${userName}`;
+      }
+    };
+    tick();
+    _momentumClockTimer = setInterval(tick, 1000);
+  }
+
+  function _hideTopbarHistoryBtn() {
+    const btn = document.getElementById("topbar-agent-history-btn");
+    if (!btn) return;
+    btn.classList.add("hidden");
+    btn.classList.remove("is-active");
+    btn.setAttribute("aria-expanded", "false");
+    btn.onclick = null;
+  }
+
+  function _syncTopbarHistoryBtn(sessionsCount, isOpen, onToggle) {
+    const btn = document.getElementById("topbar-agent-history-btn");
+    const countEl = document.getElementById("topbar-agent-history-count");
+    if (!btn) return;
+    btn.classList.remove("hidden");
+    btn.classList.toggle("is-active", Boolean(isOpen));
+    btn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+    btn.setAttribute("title", `历史聊天记录 (${sessionsCount})`);
+    btn.setAttribute("aria-label", `历史聊天记录 (${sessionsCount})`);
+    if (countEl) {
+      if (sessionsCount > 0) {
+        countEl.textContent = sessionsCount > 99 ? "99+" : String(sessionsCount);
+        countEl.classList.remove("hidden");
+      } else {
+        countEl.textContent = "0";
+        countEl.classList.add("hidden");
+      }
+    }
+    btn.onclick = typeof onToggle === "function" ? onToggle : null;
   }
 
   function openCustomizeQuickPromptsModal(moduleName, level, onSaved) {
@@ -1091,13 +1167,236 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
 
   let _edgeReturnEscHandler = null;
   let _agentStopEscHandler = null;
+  let _todayFloatEscHandler = null;
+  let _todayFloatCloseTimer = null;
+
+  function _isTodayFloatPanelOpen() {
+    const panel = document.getElementById("agent-today-float-panel");
+    return Boolean(panel && panel.classList.contains("is-open"));
+  }
+
+  function closeTodayFloatPanel({ immediate = false } = {}) {
+    if (_todayFloatCloseTimer) {
+      clearTimeout(_todayFloatCloseTimer);
+      _todayFloatCloseTimer = null;
+    }
+    if (_todayFloatEscHandler) {
+      document.removeEventListener("keydown", _todayFloatEscHandler);
+      _todayFloatEscHandler = null;
+    }
+    const panel = document.getElementById("agent-today-float-panel");
+    const backdrop = document.getElementById("agent-today-float-backdrop");
+    document.body.classList.remove("has-today-float-open");
+    if (!panel && !backdrop) return;
+    if (immediate || _prefersReducedMotion()) {
+      if (panel) panel.remove();
+      if (backdrop) backdrop.remove();
+      return;
+    }
+    if (panel) panel.classList.remove("is-open");
+    if (backdrop) backdrop.classList.remove("is-open");
+    _todayFloatCloseTimer = setTimeout(() => {
+      if (panel && !panel.classList.contains("is-open")) panel.remove();
+      if (backdrop && !backdrop.classList.contains("is-open")) backdrop.remove();
+      _todayFloatCloseTimer = null;
+    }, 300);
+  }
+
+  function _renderTodayFloatPanelBody(panelEl) {
+    if (!panelEl) return;
+    const tasks = Array.isArray(state.tasks) ? state.tasks : [];
+    const activeTasks = tasks.filter((t) => t.status !== "cancelled");
+    const doneCount = activeTasks.filter((t) => t.status === "done" || t.status === "deferred_done").length;
+    const totalCount = activeTasks.length;
+    const mode = state._todayFloatViewMode === "list" ? "list" : "timeline";
+
+    const titleEl = panelEl.querySelector("#today-float-title");
+    if (titleEl) {
+      titleEl.textContent = `今日日程（${doneCount}/${totalCount}）`;
+    }
+    panelEl.querySelectorAll("[data-float-sched-mode]").forEach((b) => {
+      const isAct = b.dataset.floatSchedMode === mode;
+      b.classList.toggle("active", isAct);
+      b.setAttribute("aria-pressed", isAct ? "true" : "false");
+    });
+
+    const bodyEl = panelEl.querySelector("#today-float-body");
+    if (!bodyEl) return;
+    const prevScroll = bodyEl.scrollTop;
+
+    if (!tasks.length) {
+      bodyEl.innerHTML = `
+        <div class="today-float-empty">
+          <div class="today-float-empty-title">今天还没有日程安排</div>
+          <p class="today-float-empty-sub">可以在左侧直接和 Clotho 聊出今天的安排，或手动新建一条日程。</p>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-today-float-new-task">+ 新建日程</button>
+        </div>
+      `;
+      const newBtn = bodyEl.querySelector("#btn-today-float-new-task");
+      if (newBtn && typeof openCreateTaskModal === "function") {
+        newBtn.onclick = () => openCreateTaskModal();
+      }
+      return;
+    }
+
+    if (mode === "timeline" && typeof renderScheduleTimelineHtml === "function") {
+      bodyEl.innerHTML = `<div class="today-float-timeline-wrap">${renderScheduleTimelineHtml(tasks)}</div>`;
+    } else if (typeof renderTaskRow === "function") {
+      bodyEl.innerHTML = `<div class="task-list today-float-list-wrap">${tasks.map((t) => renderTaskRow(t)).join("")}</div>`;
+    }
+
+    if (typeof bindTaskRowEvents === "function") {
+      bindTaskRowEvents();
+    }
+    bodyEl.querySelectorAll(".tl-gap-btn").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        if (typeof openCreateTaskModal === "function") {
+          openCreateTaskModal({
+            start_time: btn.dataset.start || "",
+            end_time: btn.dataset.end || "",
+            duration_minutes: Number(btn.dataset.dur || 60),
+          });
+        }
+      };
+    });
+
+    bodyEl.scrollTop = prevScroll;
+    if (mode === "timeline" && typeof updateTimelineNowIndicator === "function") {
+      requestAnimationFrame(() => updateTimelineNowIndicator());
+      setTimeout(() => updateTimelineNowIndicator(), 140);
+    }
+  }
+
+  async function _fetchTodayTasksForFloatPanel() {
+    const todayDate = typeof todayStr === "function" ? todayStr(0) : new Date().toISOString().slice(0, 10);
+    state.selectedDate = todayDate;
+    const needGoals = !state._goalsFetchedAt || Date.now() - state._goalsFetchedAt > 45000 || !state.goals.length;
+    const [taskRes, goalRes] = await Promise.all([
+      request(`/api/tasks?scheduled_date=${encodeURIComponent(todayDate)}`).catch(() => ({ tasks: state.tasks || [] })),
+      needGoals ? request("/api/goals?status=active").catch(() => null) : Promise.resolve(null),
+    ]);
+    state.tasks = Array.isArray(taskRes && taskRes.tasks) ? taskRes.tasks : [];
+    if (goalRes && Array.isArray(goalRes.goals)) {
+      state.goals = goalRes.goals;
+      state._goalsFetchedAt = Date.now();
+    }
+    if (typeof syncStarfieldCompletion === "function") {
+      syncStarfieldCompletion(state.tasks);
+    }
+  }
+
+  async function refreshTodayFloatPanelIfOpen() {
+    const panel = document.getElementById("agent-today-float-panel");
+    if (!panel || !panel.classList.contains("is-open")) return;
+    await _fetchTodayTasksForFloatPanel();
+    const livePanel = document.getElementById("agent-today-float-panel");
+    if (!livePanel || !livePanel.classList.contains("is-open")) return;
+    _renderTodayFloatPanelBody(livePanel);
+  }
+
+  async function openTodayFloatPanel() {
+    if (_todayFloatCloseTimer) {
+      clearTimeout(_todayFloatCloseTimer);
+      _todayFloatCloseTimer = null;
+    }
+    if (!state._todayFloatViewMode) {
+      state._todayFloatViewMode = "timeline";
+    }
+    let backdrop = document.getElementById("agent-today-float-backdrop");
+    let panel = document.getElementById("agent-today-float-panel");
+
+    if (!backdrop) {
+      backdrop = document.createElement("div");
+      backdrop.id = "agent-today-float-backdrop";
+      backdrop.className = "today-float-backdrop";
+      backdrop.setAttribute("aria-hidden", "true");
+      backdrop.onclick = () => closeTodayFloatPanel();
+      document.body.appendChild(backdrop);
+    }
+
+    if (!panel) {
+      panel = document.createElement("aside");
+      panel.id = "agent-today-float-panel";
+      panel.className = "today-float-panel";
+      panel.setAttribute("role", "dialog");
+      panel.setAttribute("aria-modal", "false");
+      panel.setAttribute("aria-labelledby", "today-float-title");
+      panel.innerHTML = `
+        <div class="today-float-header">
+          <div class="today-float-title-group">
+            <h2 class="today-float-title" id="today-float-title">今日日程（0/0）</h2>
+          </div>
+          <div class="today-float-header-actions">
+            <div class="today-float-mode-switch" role="group" aria-label="切换日程展示方式">
+              <button type="button" class="today-float-mode-btn active" data-float-sched-mode="timeline" aria-pressed="true" title="切换为时间轴视图">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4" cy="4" r="1.4"/><circle cx="4" cy="8" r="1.4"/><circle cx="4" cy="12" r="1.4"/><path d="M4 5.4v1.2M4 9.4v1.2M8 4h5.5M8 8h5.5M8 12h4"/></svg>
+                <span>时间轴</span>
+              </button>
+              <button type="button" class="today-float-mode-btn" data-float-sched-mode="list" aria-pressed="false" title="切换为列表视图">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.8 4.2h10.4M2.8 8h10.4M2.8 11.8h10.4"/></svg>
+                <span>列表</span>
+              </button>
+            </div>
+            <button type="button" class="modal-close-btn today-float-close-btn" id="btn-today-float-close" aria-label="关闭今日日程面板" title="关闭 (Esc)">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="today-float-body" id="today-float-body">
+          <div class="today-float-loading">加载今日日程中…</div>
+        </div>
+      `;
+      document.body.appendChild(panel);
+
+      panel.querySelectorAll("[data-float-sched-mode]").forEach((btn) => {
+        btn.onclick = () => {
+          const nextMode = btn.dataset.floatSchedMode === "list" ? "list" : "timeline";
+          if (state._todayFloatViewMode === nextMode) return;
+          state._todayFloatViewMode = nextMode;
+          _renderTodayFloatPanelBody(panel);
+        };
+      });
+      const closeBtn = panel.querySelector("#btn-today-float-close");
+      if (closeBtn) closeBtn.onclick = () => closeTodayFloatPanel();
+    }
+
+    if (_todayFloatEscHandler) {
+      document.removeEventListener("keydown", _todayFloatEscHandler);
+    }
+    _todayFloatEscHandler = (e) => {
+      if (e.key !== "Escape") return;
+      if (document.querySelector(".modal-overlay:not(.hidden), .confirm-overlay, .np-popover")) return;
+      closeTodayFloatPanel();
+    };
+    document.addEventListener("keydown", _todayFloatEscHandler);
+
+    // Paint cached tasks immediately if available so the expansion feels instantaneous
+    if (Array.isArray(state.tasks) && state.tasks.length) {
+      _renderTodayFloatPanelBody(panel);
+    }
+
+    document.body.classList.add("has-today-float-open");
+    requestAnimationFrame(() => {
+      backdrop.classList.add("is-open");
+      panel.classList.add("is-open");
+    });
+
+    await _fetchTodayTasksForFloatPanel();
+    if (document.body.contains(panel) && panel.classList.contains("is-open")) {
+      _renderTodayFloatPanelBody(panel);
+    }
+  }
 
   function unmountAgentEdgeChrome() {
+    _stopMomentumClock();
+    _hideTopbarHistoryBtn();
+    closeTodayFloatPanel({ immediate: true });
     const toc = document.getElementById("agent-edge-toc");
     if (toc) toc.remove();
     const ret = document.getElementById("agent-edge-return");
     if (ret) ret.remove();
-    document.body.classList.remove("has-agent-edge-toc", "has-agent-edge-return");
+    document.body.classList.remove("has-agent-edge-toc", "has-agent-edge-return", "has-today-momentum");
     if (_edgeReturnEscHandler) {
       document.removeEventListener("keydown", _edgeReturnEscHandler);
       _edgeReturnEscHandler = null;
@@ -1281,7 +1580,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                 data-edge-idx="${idx}"
                 data-edge-id="${escapeHtml(t.id || "")}"
                 style="--edge-z:${z};--edge-i:${idx}"
-                title="点击翻页查看「${escapeHtml(t.title || "")}」"
+                title="${moduleName === "today" ? "点击展开今日日程悬浮面板" : `点击翻页查看「${escapeHtml(t.title || "")}」`}"
               >
                 <span class="agent-edge-tab-notch" aria-hidden="true"></span>
                 <span class="agent-edge-tab-content">
@@ -1291,7 +1590,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                   </span>
                   <span class="agent-edge-tab-title-line">
                     <span class="agent-edge-tab-label">${escapeHtml(t.title || t.short_title || modMeta.docLabel)}</span>
-                    <span class="agent-edge-tab-arrow" aria-hidden="true">→</span>
+                    <span class="agent-edge-tab-arrow" aria-hidden="true">${moduleName === "today" ? "←" : "→"}</span>
                   </span>
                 </span>
               </button>
@@ -1307,6 +1606,10 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
         setTimeout(clearEdge, 580 + idx * 60);
       }
       btn.onclick = () => {
+        if (moduleName === "today") {
+          openTodayFloatPanel();
+          return;
+        }
         const i = Number(btn.dataset.edgeIdx || 0);
         const targetTab = items[i] || items[0];
         flipToDocFace(moduleName, targetTab);
@@ -1410,6 +1713,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       isChatFirst: true,
       onAdopted: async () => {
         await refreshEdgeTabsForModule(moduleName);
+        if (moduleName === "today") await refreshTodayFloatPanelIfOpen();
       },
     });
     if (window.ClothoUI && typeof window.ClothoUI.applyViewBentoEffects === "function") {
@@ -1430,8 +1734,10 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     const reqOpts = signal ? { signal } : {};
     const isGoals = moduleName === "goals";
     const isDrafts = moduleName === "drafts";
+    const isTodayMomentum = moduleName === "today" && isChatFirst;
     const expectedView = moduleName;
     const modMeta = AGENT_MOD_META[moduleName] || AGENT_MOD_META.drafts;
+    document.body.classList.toggle("has-today-momentum", isTodayMomentum);
 
     const isStaleMount = () => {
       if (mountSeq !== _agentMountSeq) return true;
@@ -1679,11 +1985,40 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
 
     const levelOptions = modMeta.levelOptions || ["week"];
     const savedInputDraft = state.agentDraftInputs[moduleName] || "";
+    const composerBoxHtml = `
+      <div class="agent-composer-box ${inFlight ? "is-generating" : ""}">
+        <textarea
+          class="agent-chat-textarea"
+          data-agent-chat-input
+          rows="1"
+          placeholder="${escapeHtml(modMeta.placeholder)}"
+        >${escapeHtml(savedInputDraft)}</textarea>
+        <div class="agent-composer-footer">
+          <span class="agent-composer-hint" data-agent-composer-hint>${
+            inFlight
+              ? "正在生成中 · 点击右侧「停止」或按 Esc 可立即取消并回填修改"
+              : "支持 Markdown · Enter 发送 · Shift+Enter 换行"
+          }</span>
+          <div class="agent-composer-btns">
+            <button type="button" class="btn btn-sm agent-stop-btn ${inFlight ? "" : "hidden"}" data-agent-stop-btn aria-label="停止生成并取消" title="停止生成并撤回修改 (Esc)">
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" rx="2"/></svg>
+              <span>停止</span>
+            </button>
+            <button type="button" class="btn btn-primary btn-sm agent-send-btn ${inFlight ? "hidden" : ""}" data-agent-send-btn aria-label="发送">
+              <span>发送</span>
+              <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M17.5 2.5L9.2 10.8"/>
+                <path d="M17.5 2.5L12.2 17.5L9.2 10.8L2.5 7.8L17.5 2.5Z"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>`;
 
     mountEl.innerHTML = `
-      <div class="agent-workspace ${isDrawer ? "is-drawer" : ""} ${isChatFirst ? "is-chat-first" : ""}" data-agent-module="${moduleName}" data-agent-workspace>
+      <div class="agent-workspace ${isDrawer ? "is-drawer" : ""} ${isChatFirst ? "is-chat-first" : ""} ${isTodayMomentum ? "is-today-momentum" : ""} ${isTodayMomentum && showWelcome ? "is-momentum-welcome" : ""}" data-agent-module="${moduleName}" data-agent-workspace>
         ${
-          isChatFirst
+          isChatFirst && !isTodayMomentum
             ? `
           <button type="button" class="agent-history-orb" data-agent-rail-open aria-label="展开历史会话 (${sessions.length})" title="历史会话 (${sessions.length})">
             <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1732,6 +2067,8 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
             ${
               isDrawer
                 ? `<button type="button" class="btn btn-sm agent-classic-link-btn" data-agent-close-drawer>收起对话，返回${escapeHtml(modMeta.docLabel)}</button>`
+                : isTodayMomentum
+                ? `<button type="button" class="btn btn-sm agent-classic-link-btn" data-agent-open-today-float>展开今日日程面板 →</button>`
                 : `<button type="button" class="btn btn-sm agent-classic-link-btn" data-agent-flip-doc>翻页查看${escapeHtml(modMeta.docLabel)} →</button>`
             }
           </div>
@@ -1770,9 +2107,32 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
               : ""
           }
 
-          <div class="agent-chat-scroll ${showWelcome ? "is-welcome" : ""}" data-agent-chat-scroll>
+          <div class="agent-chat-scroll ${showWelcome ? "is-welcome" : ""} ${isTodayMomentum && showWelcome ? "is-momentum-scroll" : ""}" data-agent-chat-scroll>
             ${
-              showWelcome
+              showWelcome && isTodayMomentum
+                ? `
+              <div class="momentum-hero">
+                <div class="momentum-time-block">
+                  <div class="momentum-clock" data-momentum-clock>${escapeHtml(_formatMomentumTime())}</div>
+                  <div class="momentum-greeting" data-momentum-greeting>${escapeHtml(greeting)}，${escapeHtml(userName)}</div>
+                </div>
+                <p class="momentum-question">今天想先推进哪件事，或者有变化需要重排吗？</p>
+                <div class="momentum-bottom-stack">
+                  <div class="momentum-chips-bar">
+                    <div class="momentum-chips-list" data-momentum-chips-list>
+                      ${_renderMomentumChipsInnerHtml(icebreakers)}
+                    </div>
+                    <button type="button" class="momentum-customize-btn" data-customize-qp-btn title="自定义今日快捷指令" aria-label="自定义今日快捷指令">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5l2 2-7.5 7.5-2.8.8.8-2.8 7.5-7.5z"/></svg>
+                      <span>自定义</span>
+                    </button>
+                  </div>
+                  <div class="momentum-composer-wrap">
+                    ${composerBoxHtml}
+                  </div>
+                </div>
+              </div>`
+                : showWelcome
                 ? `
               <div class="agent-welcome-hero">
                 <div class="agent-welcome-logo-wrap">
@@ -1839,6 +2199,10 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
             }
           </div>
 
+          ${
+            isTodayMomentum && showWelcome
+              ? ""
+              : `
           <div class="agent-composer-dock">
             ${
               isArchived
@@ -1857,40 +2221,19 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                   <button type="button" class="btn btn-sm" data-agent-new-btn>+ 开一篇新对话</button>
                 </div>
               </div>`
-                : `
-              <div class="agent-composer-box ${inFlight ? "is-generating" : ""}">
-                <textarea
-                  class="agent-chat-textarea"
-                  data-agent-chat-input
-                  rows="1"
-                  placeholder="${escapeHtml(modMeta.placeholder)}"
-                >${escapeHtml(savedInputDraft)}</textarea>
-                <div class="agent-composer-footer">
-                  <span class="agent-composer-hint" data-agent-composer-hint>${
-                    inFlight
-                      ? "正在生成中 · 点击右侧「停止」或按 Esc 可立即取消并回填修改"
-                      : "支持 Markdown · Enter 发送 · Shift+Enter 换行"
-                  }</span>
-                  <div class="agent-composer-btns">
-                    <button type="button" class="btn btn-sm agent-stop-btn ${inFlight ? "" : "hidden"}" data-agent-stop-btn aria-label="停止生成并取消" title="停止生成并撤回修改 (Esc)">
-                      <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" rx="2"/></svg>
-                      <span>停止</span>
-                    </button>
-                    <button type="button" class="btn btn-primary btn-sm agent-send-btn ${inFlight ? "hidden" : ""}" data-agent-send-btn aria-label="发送">
-                      <span>发送</span>
-                      <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M17.5 2.5L9.2 10.8"/>
-                        <path d="M17.5 2.5L12.2 17.5L9.2 10.8L2.5 7.8L17.5 2.5Z"/>
-                      </svg>
-                    </button>
-                  </div>
-                </div>
-              </div>`
+                : composerBoxHtml
             }
-          </div>
+          </div>`
+          }
         </section>
       </div>
     `;
+
+    if (isTodayMomentum && showWelcome) {
+      _startMomentumClock(mountEl, userName);
+    } else {
+      _stopMomentumClock();
+    }
 
     // Scroll thread to saved position (when flipping back) or bottom
     const chatScroll = mountEl.querySelector("[data-agent-chat-scroll]");
@@ -1927,6 +2270,9 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       refreshAgentResumeStripInPlace(moduleName);
       if (isChatFirst && succeeded) {
         refreshEdgeTabsForModule(moduleName);
+        if (moduleName === "today") {
+          refreshTodayFloatPanelIfOpen();
+        }
       }
       if (restoreText) {
         state.agentDraftInputs[moduleName] = restoreText;
@@ -2237,20 +2583,40 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       retryLastBtn.onclick = () => retryAgentMessage(activeSession.id);
     }
 
-    // Bind collapsible floating history orb & rail drawer toggle
+    // Bind collapsible floating history orb / topbar history button & rail drawer toggle
     const workspaceEl = mountEl.querySelector("[data-agent-workspace]");
     const setMobileRailOpen = (open) => {
       if (workspaceEl) workspaceEl.classList.toggle("is-rail-open", Boolean(open));
+      if (isTodayMomentum) {
+        const tbBtn = document.getElementById("topbar-agent-history-btn");
+        if (tbBtn) {
+          tbBtn.classList.toggle("is-active", Boolean(open));
+          tbBtn.setAttribute("aria-expanded", open ? "true" : "false");
+        }
+      }
     };
+    const toggleRailOpen = () => {
+      const willOpen = !(workspaceEl && workspaceEl.classList.contains("is-rail-open"));
+      setMobileRailOpen(willOpen);
+    };
+    if (isTodayMomentum) {
+      _syncTopbarHistoryBtn(sessions.length, false, toggleRailOpen);
+    } else {
+      _hideTopbarHistoryBtn();
+    }
     mountEl.querySelectorAll("[data-agent-rail-open]").forEach((b) => {
-      b.onclick = () => {
-        const willOpen = !(workspaceEl && workspaceEl.classList.contains("is-rail-open"));
-        setMobileRailOpen(willOpen);
-      };
+      b.onclick = toggleRailOpen;
     });
     mountEl.querySelectorAll("[data-agent-rail-close], [data-agent-rail-backdrop]").forEach((el) => {
       el.onclick = () => setMobileRailOpen(false);
     });
+    const openTodayFloatFooterBtn = mountEl.querySelector("[data-agent-open-today-float]");
+    if (openTodayFloatFooterBtn) {
+      openTodayFloatFooterBtn.onclick = () => {
+        setMobileRailOpen(false);
+        openTodayFloatPanel();
+      };
+    }
 
     // Bind new session buttons
     const startNewSession = () => {
@@ -2328,6 +2694,11 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       });
     };
     const refreshWelcomeIcebreakers = (lvl) => {
+      const chipsList = mountEl.querySelector("[data-momentum-chips-list]");
+      if (chipsList) {
+        chipsList.innerHTML = _renderMomentumChipsInnerHtml(_getIcebreakersFor(moduleName, lvl));
+        bindIcebreakerClicks();
+      }
       const grid = mountEl.querySelector("[data-agent-icebreaker-grid]");
       if (grid) {
         grid.innerHTML = _renderIcebreakerGridInnerHtml(_getIcebreakersFor(moduleName, lvl));
@@ -2580,6 +2951,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
           await request(`/api/schedule/versions/${encodeURIComponent(vid)}/restore`, { method: "POST" });
           toast(`已撤销并恢复到 v${pnum} 日程快照`, "success");
           refreshEdgeTabsForModule(moduleName);
+          if (moduleName === "today") refreshTodayFloatPanelIfOpen();
         } catch (err) {
           toast((err && err.message) || "撤销失败", "error");
           btn.disabled = false;
@@ -2668,6 +3040,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
           toast("已确认应用本次重排，并存为新日程版本", "success");
           await rerenderSelf();
           refreshEdgeTabsForModule(moduleName);
+          if (moduleName === "today") refreshTodayFloatPanelIfOpen();
         } catch (err) {
           toast((err && err.message) || "应用重排失败", "error");
           btn.disabled = false;
@@ -2715,6 +3088,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
             notifyGrowthEvents(res.growth_events);
           }
           refreshEdgeTabsForModule(moduleName);
+          if (moduleName === "today") refreshTodayFloatPanelIfOpen();
         } catch (err) {
           toast((err && err.message) || "更新状态失败", "error");
         }
@@ -2828,6 +3202,9 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     bindAgentResumeStrip,
     refreshAgentResumeStripInPlace,
     refreshEdgeTabsForModule,
+    refreshTodayFloatPanelIfOpen,
+    openTodayFloatPanel,
+    closeTodayFloatPanel,
     mountEdgeReturnBookmark,
     flipToDocFace,
     flipToChatFace,
