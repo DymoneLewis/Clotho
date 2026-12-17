@@ -1269,6 +1269,120 @@
     return `${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`;
   }
 
+  // ---------- Global Bento Box Spotlight & Staggered Deal Entrance Engine ----------
+  const BENTO_CARD_SELECTOR = [
+    ".glass-panel",
+    ".card",
+    ".kpi-card",
+    ".goal-card",
+    ".draft-card-item",
+    ".draft-doc-panel",
+    ".review-detail-pane",
+    ".rev-kpi-card",
+    ".rev-okr-card",
+    ".rev-acc-card",
+    ".rev-wb-card",
+    ".ach-card",
+    ".challenge-card",
+    ".skill-branch-card",
+    ".guide-mod-card",
+    ".provider-card",
+    ".theme-mode-card",
+    ".mem-settings-row",
+    ".trash-item",
+    ".task-item",
+    ".tl-card",
+    ".agent-icebreaker-card",
+    ".agent-draft-card",
+    ".agent-workload-card",
+    ".agent-rc-kpi-card",
+    ".agent-questions-wrap",
+    ".agent-now-focus-bar.is-calm",
+  ].join(", ");
+
+  const BENTO_NO_LIFT_SELECTOR = [
+    ".draft-doc-panel",
+    ".review-detail-pane",
+    ".draft-list-pane",
+    ".agent-chat-stage",
+    ".settings-toc-rail",
+    ".task-item",
+    ".tl-card",
+    ".resched-split-pane",
+  ].join(", ");
+
+  let _globalBentoBound = false;
+
+  function initGlobalBentoEngine() {
+    if (_globalBentoBound) return;
+    const vc = document.getElementById("view-container");
+    if (!vc) return;
+    _globalBentoBound = true;
+
+    let rafId = 0;
+    let lastEvt = null;
+
+    const updateAllSpotlights = () => {
+      rafId = 0;
+      if (!lastEvt) return;
+      const cx = lastEvt.clientX;
+      const cy = lastEvt.clientY;
+      const vh = window.innerHeight || 900;
+      const nodes = vc.querySelectorAll(".clotho-bento");
+      for (let i = 0; i < nodes.length; i += 1) {
+        const el = nodes[i];
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0 || r.bottom < -220 || r.top > vh + 220) continue;
+        el.style.setProperty("--bx", `${(cx - r.left).toFixed(1)}px`);
+        el.style.setProperty("--by", `${(cy - r.top).toFixed(1)}px`);
+      }
+    };
+
+    vc.addEventListener("pointermove", (e) => {
+      if (e.pointerType === "touch") return;
+      lastEvt = e;
+      vc.classList.add("is-bento-pointer-active");
+      if (!rafId) rafId = requestAnimationFrame(updateAllSpotlights);
+    });
+    vc.addEventListener("pointerleave", () => {
+      vc.classList.remove("is-bento-pointer-active");
+    });
+  }
+
+  function applyViewBentoEffects(rootEl = null, { stagger = true } = {}) {
+    initGlobalBentoEngine();
+    const target = rootEl || document.getElementById("view-container");
+    if (!target) return;
+    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const doStagger = Boolean(stagger && !reduced);
+
+    const rawNodes = Array.from(target.querySelectorAll(BENTO_CARD_SELECTOR));
+    let idx = 0;
+    for (const el of rawNodes) {
+      // Skip dashboard's dedicated bento tiles (handled by .dash-bento-grid) and modal interiors
+      if (el.classList.contains("bento-tile") || el.closest(".dash-bento-grid") || el.closest(".modal-dialog")) {
+        continue;
+      }
+      el.classList.add("clotho-bento");
+      if (el.matches(BENTO_NO_LIFT_SELECTOR)) {
+        el.classList.add("no-bento-lift");
+      }
+      if (doStagger) {
+        const stepIdx = Math.min(idx, 14);
+        el.style.setProperty("--bento-i", String(stepIdx));
+        el.classList.remove("clotho-stagger-in");
+        // Only stagger elements not already inside an animated parent card to keep rhythm crisp
+        if (!el.parentElement || !el.parentElement.closest(".clotho-stagger-in")) {
+          el.classList.add("clotho-stagger-in");
+          const clearCls = () => el.classList.remove("clotho-stagger-in");
+          el.addEventListener("animationend", clearCls, { once: true });
+          setTimeout(clearCls, 460 + stepIdx * 40 + 80);
+          idx += 1;
+        }
+      }
+    }
+  }
+
   window.ClothoUI = {
     VIEW_TITLES,
     LEVEL_CN,
@@ -1305,5 +1419,7 @@
     isoWeekInfo,
     formatMonthTitle,
     formatLocalHHMM,
+    initGlobalBentoEngine,
+    applyViewBentoEffects,
   };
 })();

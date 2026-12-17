@@ -536,11 +536,17 @@ window.ClothoGrowthUI = function initClothoGrowthUI(ctx) {
 
     // Bind main tabs
     container.querySelectorAll("#growth-tabs-bar [data-gtab]").forEach((btn) => {
-      btn.onclick = () => {
+      btn.onclick = async () => {
         state.growthActiveTab = btn.dataset.gtab;
-        renderGrowthView();
+        await renderGrowthView();
+        if (window.ClothoUI && typeof window.ClothoUI.applyViewBentoEffects === "function") {
+          window.ClothoUI.applyViewBentoEffects(document.getElementById("view-container"), { stagger: true });
+        }
       };
     });
+    if (window.ClothoUI && typeof window.ClothoUI.applyViewBentoEffects === "function") {
+      window.ClothoUI.applyViewBentoEffects(container, { stagger: false });
+    }
 
     // Bind Tree tab interactions
     container.querySelectorAll("[data-node-tag]").forEach((nodeBtn) => {

@@ -4723,24 +4723,26 @@
 /* =========================================================================
    Execution Dashboard — Asymmetric 12-Column Bento Box Grid & Spotlight FX
    ========================================================================= */
+:root {
+  --bento-spot-surface: rgba(0, 0, 0, 0.045);
+  --bento-spot-edge: rgba(0, 0, 0, 0.24);
+}
+[data-theme="dark"] {
+  --bento-spot-surface: rgba(255, 255, 255, 0.085);
+  --bento-spot-edge: rgba(255, 255, 255, 0.42);
+}
+[data-bg-effect="snow"] {
+  --bento-spot-surface: rgba(72, 148, 228, 0.085);
+  --bento-spot-edge: rgba(44, 116, 196, 0.36);
+}
+[data-theme="dark"][data-bg-effect="snow"] {
+  --bento-spot-surface: rgba(140, 200, 255, 0.11);
+  --bento-spot-edge: rgba(158, 212, 255, 0.46);
+}
 .dash-bento-grid {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
   gap: 14px;
-  --bento-spot-surface: rgba(0, 0, 0, 0.045);
-  --bento-spot-edge: rgba(0, 0, 0, 0.24);
-}
-[data-theme="dark"] .dash-bento-grid {
-  --bento-spot-surface: rgba(255, 255, 255, 0.085);
-  --bento-spot-edge: rgba(255, 255, 255, 0.42);
-}
-[data-bg-effect="snow"] .dash-bento-grid {
-  --bento-spot-surface: rgba(72, 148, 228, 0.085);
-  --bento-spot-edge: rgba(44, 116, 196, 0.36);
-}
-[data-theme="dark"][data-bg-effect="snow"] .dash-bento-grid {
-  --bento-spot-surface: rgba(140, 200, 255, 0.11);
-  --bento-spot-edge: rgba(158, 212, 255, 0.46);
 }
 .bento-tile {
   position: relative;
@@ -5097,6 +5099,71 @@
     bottom: calc(74px + env(safe-area-inset-bottom, 0px));
   }
 }
+
+/* ==========================================================================
+   v110: Global Bento Box Pointer Spotlight & Staggered Entrance (All Modules)
+   ========================================================================== */
+.clotho-bento {
+  position: relative;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.28s ease, background-color 0.28s ease, border-color 0.28s ease;
+}
+.clotho-bento::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(
+    360px circle at var(--bx, -999px) var(--by, -999px),
+    var(--bento-spot-surface),
+    transparent 65%
+  );
+  opacity: 0;
+  pointer-events: none;
+  z-index: 0;
+  transition: opacity 0.32s ease;
+}
+.clotho-bento::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1.2px;
+  border-radius: inherit;
+  background: radial-gradient(
+    260px circle at var(--bx, -999px) var(--by, -999px),
+    var(--bento-spot-edge),
+    transparent 70%
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 3;
+  transition: opacity 0.32s ease;
+}
+#view-container.is-bento-pointer-active .clotho-bento::before,
+#view-container.is-bento-pointer-active .clotho-bento::after {
+  opacity: 1;
+}
+@media (hover: hover) {
+  .clotho-bento:not(.no-bento-lift):hover {
+    transform: translateY(-2px);
+    box-shadow: var(--glass-shadow-hover);
+  }
+}
+.clotho-stagger-in {
+  animation: clothoBentoDeal 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--bento-i, 0) * 38ms);
+}
+@media (prefers-reduced-motion: reduce) {
+  .clotho-stagger-in {
+    animation: none !important;
+  }
+  .clotho-bento {
+    transition: none !important;
+  }
+}
+
 
 
 

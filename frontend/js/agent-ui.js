@@ -1364,6 +1364,9 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       if (state.view === moduleName && state.agentFlipFace[moduleName] === "doc") {
         mountEdgeReturnBookmark(moduleName);
       }
+      if (window.ClothoUI && typeof window.ClothoUI.applyViewBentoEffects === "function") {
+        window.ClothoUI.applyViewBentoEffects(container, { stagger: true });
+      }
     });
   }
 
@@ -1375,6 +1378,9 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     await _runPushTransition(container, "right", async () => {
       unmountAgentEdgeChrome();
       await renderAgentFlipWorkspace(moduleName, { navSeq: state._navSeq });
+      if (window.ClothoUI && typeof window.ClothoUI.applyViewBentoEffects === "function") {
+        window.ClothoUI.applyViewBentoEffects(container, { stagger: true });
+      }
     });
   }
 
@@ -1394,6 +1400,9 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
         await refreshEdgeTabsForModule(moduleName);
       },
     });
+    if (window.ClothoUI && typeof window.ClothoUI.applyViewBentoEffects === "function") {
+      window.ClothoUI.applyViewBentoEffects(container, { stagger: false });
+    }
   }
 
   async function renderAgentWorkspaceView(moduleName, navCtx = null) {

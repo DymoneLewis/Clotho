@@ -1358,6 +1358,9 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
     };
     renderLatestAiJobBanner("reviews");
     if (typeof ensureAgentDocReturnBookmark === "function") ensureAgentDocReturnBookmark("reviews");
+    if (window.ClothoUI && typeof window.ClothoUI.applyViewBentoEffects === "function") {
+      window.ClothoUI.applyViewBentoEffects(document.getElementById("view-container"), { stagger: false });
+    }
 
     document.querySelectorAll(".draft-card-item[data-rev-id]").forEach((el) => {
       el.onclick = () => {
@@ -1395,6 +1398,9 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
           }
           renderLatestAiJobBanner("reviews");
     if (typeof ensureAgentDocReturnBookmark === "function") ensureAgentDocReturnBookmark("reviews");
+    if (window.ClothoUI && typeof window.ClothoUI.applyViewBentoEffects === "function") {
+      window.ClothoUI.applyViewBentoEffects(document.getElementById("view-container"), { stagger: false });
+    }
           toast("已提交后台生成复盘，当前页实时展示最新进度，历史可在「AI 队列」查看", "success");
           await pollExtractionJobs(true);
           startExtractionPolling();

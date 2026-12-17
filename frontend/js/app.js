@@ -2551,6 +2551,10 @@
         await renderSettingsView(navCtx);
       }
 
+      if (!isNavStale(navCtx, viewName) && window.ClothoUI && typeof window.ClothoUI.applyViewBentoEffects === "function") {
+        window.ClothoUI.applyViewBentoEffects(container, { stagger: true });
+      }
+
       if (shouldVerticalPush && pushOverlay && pushGhost) {
         if (isNavStale(navCtx, viewName)) {
           _clearActiveViewPush();
@@ -3202,6 +3206,9 @@
     }
     renderLatestAiJobBanner("today");
     ensureAgentDocReturnBookmark("today");
+    if (window.ClothoUI && typeof window.ClothoUI.applyViewBentoEffects === "function") {
+      window.ClothoUI.applyViewBentoEffects(document.getElementById("view-container"), { stagger: false });
+    }
     bindTaskRowEvents();
     if (effectiveSchedMode === "timeline") {
       requestAnimationFrame(() => updateTimelineNowIndicator());
@@ -6213,6 +6220,9 @@
 
     renderLatestAiJobBanner("drafts");
     ensureAgentDocReturnBookmark("drafts");
+    if (window.ClothoUI && typeof window.ClothoUI.applyViewBentoEffects === "function") {
+      window.ClothoUI.applyViewBentoEffects(document.getElementById("view-container"), { stagger: false });
+    }
 
     const genBtn = document.getElementById("btn-composer-generate");
     if (genBtn) {
@@ -7118,6 +7128,9 @@
     }
     renderLatestAiJobBanner("goals");
     ensureAgentDocReturnBookmark("goals");
+    if (window.ClothoUI && typeof window.ClothoUI.applyViewBentoEffects === "function") {
+      window.ClothoUI.applyViewBentoEffects(document.getElementById("view-container"), { stagger: false });
+    }
 
     // Mount OKR Goals sticky TOC rail
     const goalsTocMount = document.getElementById("goals-toc-mount");

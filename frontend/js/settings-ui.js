@@ -223,10 +223,16 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
         });
         window.scrollTo({ top: 0, behavior: "smooth" });
         await renderActiveSettingsTabContent(null);
+        if (window.ClothoUI && typeof window.ClothoUI.applyViewBentoEffects === "function") {
+          window.ClothoUI.applyViewBentoEffects(document.getElementById("settings-body"), { stagger: true });
+        }
       };
     });
 
     await renderActiveSettingsTabContent(initialAnchor);
+    if (window.ClothoUI && typeof window.ClothoUI.applyViewBentoEffects === "function") {
+      window.ClothoUI.applyViewBentoEffects(document.getElementById("settings-body"), { stagger: false });
+    }
   }
 
   async function openTrashDetailModal(entityType, entityId, onMutated) {
