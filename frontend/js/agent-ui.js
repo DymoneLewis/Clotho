@@ -1168,27 +1168,29 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       await renderNextFn();
       window.scrollTo({ top: 0, behavior: "instant" });
 
-      // 2. Place incoming live container cleanly offscreen on the entry side, then reveal at opacity: 1
-      const inStart = pushLeft ? "translate3d(100%, 0, 0)" : "translate3d(-100%, 0, 0)";
-      const outEnd = pushLeft ? "translate3d(-100%, 0, 0)" : "translate3d(100%, 0, 0)";
+      // 2. Place incoming live container cleanly offscreen at opacity: 0 for synchronized push + fade
+      const inStart = pushLeft ? "translate3d(42%, 0, 0)" : "translate3d(-42%, 0, 0)";
+      const outEnd = pushLeft ? "translate3d(-42%, 0, 0)" : "translate3d(42%, 0, 0)";
 
       container.style.transition = "none";
       container.style.transform = inStart;
-      container.style.opacity = "1";
+      container.style.opacity = "0";
       ghost.style.transition = "none";
       ghost.style.transform = "translate3d(0, 0, 0)";
+      ghost.style.opacity = "1";
       void container.offsetWidth;
 
-      // 3. Synchronized 60fps horizontal push/pull on next animation frame
-      const durMs = 320;
+      // 3. Synchronized 60fps horizontal push/pull + smooth crossfade (渐隐渐显)
+      const durMs = 340;
       const ease = "cubic-bezier(0.22, 1, 0.36, 1)";
       await new Promise((resolve) => {
         requestAnimationFrame(() => {
-          ghost.style.transition = `transform ${durMs}ms ${ease}, opacity ${durMs}ms ease`;
-          container.style.transition = `transform ${durMs}ms ${ease}`;
+          ghost.style.transition = `transform ${durMs}ms ${ease}, opacity ${Math.round(durMs * 0.78)}ms ease`;
+          container.style.transition = `transform ${durMs}ms ${ease}, opacity ${durMs}ms ease`;
           ghost.style.transform = outEnd;
-          ghost.style.opacity = "0.78";
+          ghost.style.opacity = "0";
           container.style.transform = "translate3d(0, 0, 0)";
+          container.style.opacity = "1";
           setTimeout(resolve, durMs + 25);
         });
       });
@@ -1601,6 +1603,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
           console.error("Agent message card render failed:", renderErr);
           draftHtml = `<div class="agent-retry-bar"><span>这条方案卡片渲染遇到了一点格式异常，已保留上方文字说明。</span></div>`;
         }
+        const proseContent = String(m.content || "").trim();
         return `
           <div class="agent-msg agent-msg-assistant">
             <div class="agent-avatar-mark" aria-hidden="true">
@@ -1608,7 +1611,11 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
             </div>
             <div class="agent-msg-body">
               ${isOffTopic ? `<div class="agent-offtopic-pill">话题范围提示</div>` : ""}
-              <div class="agent-msg-prose md-body">${renderMarkdown(m.content || "")}</div>
+              ${
+                proseContent
+                  ? `<div class="agent-msg-bubble assistant-bubble"><div class="agent-msg-prose md-body">${renderMarkdown(proseContent)}</div></div>`
+                  : ""
+              }
               ${wcHtml}
               ${qHtml}
               ${draftHtml}
