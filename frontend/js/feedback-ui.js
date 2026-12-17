@@ -1,4 +1,4 @@
-/* Clotho — 意见反馈模块 (用户提交反馈 -> 自动创建 GitHub Issue + 进度同步 + 管理员仓库配置) */
+/* Clotho — 意见反馈模块 (应用内提交 + 实时处理进度/结论/回复查看 + 双向沟通，后台无缝同步 GitHub Issues) */
 window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
   const { request, escapeHtml } = window.ClothoAPI;
   const { CLOSE_ICON_BTN, openModal, closeModal, showConfirmDialog, renderInfoTip, toast } = window.ClothoUI;
@@ -49,7 +49,7 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
   let _filterCategory = "all";
   let _listScope = "mine";
   let _items = [];
-  let _githubMeta = { configured: false, repo: "DymoneLewis/Clotho", repo_url: "https://github.com/DymoneLewis/Clotho", issues_url: "https://github.com/DymoneLewis/Clotho/issues" };
+  let _githubMeta = { configured: false, repo: "DymoneLewis/Clotho" };
   let _isAdmin = false;
   let _lastCreatedItem = null;
 
@@ -57,7 +57,7 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
     if (!iso) return "";
     try {
       const d = new Date(iso);
-      if (Number.isNaN(d.getTime())) return iso.slice(0, 16).replace("T", " ");
+      if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16).replace("T", " ");
       const pad = (n) => String(n).padStart(2, "0");
       return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
     } catch {
@@ -69,7 +69,7 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
     const theme = document.documentElement.getAttribute("data-theme") || "light";
     const bgEffect = document.documentElement.getAttribute("data-bg-effect") || (state && state.bgEffect) || "stars";
     const interactionMode = (state && state.interactionMode) || "traditional";
-    const lang = (window.ClothoI18n && window.ClothoI18n.getLanguage && window.ClothoI18n.getLanguage()) || "zh-CN";
+    const lang = (window.ClothoI18n && window.ClothoI18n.getLang && window.ClothoI18n.getLang()) || "zh-CN";
     const ua = navigator.userAgent || "";
     let platform = "Web";
     if (/iPhone|iPad|iPod/i.test(ua)) platform = "iOS";
@@ -87,21 +87,24 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
     };
   }
 
-  function _renderSyncBadgeHtml(item) {
-    if (item.github_issue_number > 0 && item.github_issue_url) {
-      const isClosed = String(item.github_issue_state || "").toLowerCase() === "closed";
-      return `
-        <a class="fb-issue-pill ${isClosed ? "is-closed" : "is-open"}" href="${escapeHtml(item.github_issue_url)}" target="_blank" rel="noopener noreferrer" title="在 GitHub 查看此 Issue">
-          <span class="fb-issue-dot"></span>
-          <span>Issue #${item.github_issue_number} · ${isClosed ? "已解决" : "处理中"}</span>
-          <span aria-hidden="true">↗</span>
-        </a>
-      `;
-    }
-    if (item.sync_status === "failed") {
-      return `<span class="fb-issue-pill is-failed" title="${escapeHtml(item.sync_error || "同步失败")}">同步失败</span>`;
-    }
-    return `<span class="fb-issue-pill is-pending">待同步 GitHub</span>`;
+  function _progressPillClass(stage) {
+    if (stage === "completed") return "is-completed";
+    if (stage === "not_planned") return "is-closed";
+    if (stage === "in_progress" || stage === "open") return "is-open";
+    if (stage === "failed") return "is-failed";
+    return "is-pending";
+  }
+
+  function _renderProgressBadgeHtml(item) {
+    const stage = item.progress_stage || "pending";
+    const label = item.progress_label || "等待受理";
+    const numTag = item.github_issue_number > 0 ? `#${item.github_issue_number} · ` : "";
+    return `
+      <span class="fb-issue-pill ${_progressPillClass(stage)}">
+        <span class="fb-issue-dot"></span>
+        <span>${escapeHtml(numTag + label)}</span>
+      </span>
+    `;
   }
 
   function _renderItemsListHtml() {
@@ -110,29 +113,40 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
       return `
         <div class="empty-state fb-empty">
           <p style="margin:0;font-weight:600;color:var(--text-strong)">还没有反馈记录</p>
-          <p class="page-sub" style="margin:6px 0 0">在左侧写下你发现的问题或想法，提交后会直接转化为 GitHub Issue 持续跟进。</p>
+          <p class="page-sub" style="margin:6px 0 0">在左侧写下你发现的问题或想法，提交后可随时在这里查看处理进度与回复。</p>
         </div>
       `;
     }
     return filtered
       .map((item) => {
         const catObj = CATEGORIES.find((c) => c.id === item.category) || CATEGORIES[0];
-        const unsynced = !(item.github_issue_number > 0 && item.github_issue_url);
+        const unsynced = !(item.github_issue_number > 0);
         const showReporter = _isAdmin && _listScope === "all" && item.username;
+        const replyCount = Number(item.comments_count || (Array.isArray(item.comments) ? item.comments.length : 0));
+        const summaryPreview = item.resolution_summary || "";
         return `
           <article class="fb-item-card" data-fb-id="${escapeHtml(item.id)}">
             <div class="fb-item-head">
               <div class="fb-item-badges">
                 <span class="badge fb-cat-badge is-${escapeHtml(item.category)}">${escapeHtml(catObj.label)}</span>
                 ${item.module_name ? `<span class="badge badge-draft">${escapeHtml(item.module_name)}</span>` : ""}
-                ${_renderSyncBadgeHtml(item)}
+                ${_renderProgressBadgeHtml(item)}
+                ${replyCount > 0 ? `<span class="badge badge-draft">${replyCount} 条回复</span>` : ""}
               </div>
               <button type="button" class="ghost-icon-btn fb-del-btn" data-fb-delete="${escapeHtml(item.id)}" title="删除本地反馈记录" aria-label="删除本地反馈记录">
                 <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.2h11"/><path d="M5.8 4.2V2.9a.7.7 0 0 1 .7-.7h3a.7.7 0 0 1 .7.7v1.3"/><path d="M3.8 4.2l.7 8.9a1.1 1.1 0 0 0 1.1 1h4.8a1.1 1.1 0 0 0 1.1-1l.7-8.9"/></svg>
               </button>
             </div>
-            <h3 class="fb-item-title">${escapeHtml(item.title)}</h3>
+            <h3 class="fb-item-title fb-item-title-link" data-fb-open-detail="${escapeHtml(item.id)}">${escapeHtml(item.title)}</h3>
             <p class="fb-item-desc">${escapeHtml(item.description)}</p>
+            ${
+              summaryPreview
+                ? `<div class="fb-item-conclusion">
+                     <span class="fb-conclusion-kicker">${escapeHtml(item.resolution_title || "最新回复")}</span>
+                     <span>${escapeHtml(summaryPreview)}</span>
+                   </div>`
+                : ""
+            }
             ${
               item.sync_status === "failed" && item.sync_error
                 ? `<div class="fb-item-err">${escapeHtml(item.sync_error)}</div>`
@@ -146,12 +160,10 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
               <div class="fb-item-actions">
                 ${
                   unsynced
-                    ? `
-                      <button type="button" class="btn btn-sm" data-fb-retry="${escapeHtml(item.id)}">同步到 GitHub</button>
-                      <a class="btn btn-ghost btn-sm" href="${escapeHtml(item.manual_github_url || _githubMeta.issues_url)}" target="_blank" rel="noopener noreferrer">手动提交 ↗</a>
-                    `
-                    : `<a class="btn btn-ghost btn-sm" href="${escapeHtml(item.github_issue_url)}" target="_blank" rel="noopener noreferrer">查看 Issue ↗</a>`
+                    ? `<button type="button" class="btn btn-sm" data-fb-retry="${escapeHtml(item.id)}">重新同步</button>`
+                    : ""
                 }
+                <button type="button" class="btn btn-sm" data-fb-open-detail="${escapeHtml(item.id)}">查看进展与回复</button>
               </div>
             </div>
           </article>
@@ -163,26 +175,263 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
   function _renderLastResultHtml() {
     if (!_lastCreatedItem) return "";
     const item = _lastCreatedItem;
-    if (item.github_issue_number > 0 && item.github_issue_url) {
+    if (item.github_issue_number > 0) {
       return `
         <div class="fb-result-banner is-success">
           <div>
-            <strong>已创建 GitHub Issue #${item.github_issue_number}</strong>
-            <p class="page-sub" style="margin:3px 0 0">感谢反馈！你可以点击右侧链接随时在 GitHub 跟踪处理进度。</p>
+            <strong>反馈已受理（编号 #${item.github_issue_number}）</strong>
+            <p class="page-sub" style="margin:3px 0 0">感谢反馈！后续处理进度、结论与开发者回复都会直接同步展示在右侧列表里。</p>
           </div>
-          <a class="btn btn-primary btn-sm" href="${escapeHtml(item.github_issue_url)}" target="_blank" rel="noopener noreferrer">打开 Issue #${item.github_issue_number} ↗</a>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-fb-open-last" data-fb-open-detail="${escapeHtml(item.id)}">查看进展</button>
         </div>
       `;
     }
     return `
       <div class="fb-result-banner is-warn">
         <div>
-          <strong>反馈已保存，尚未自动推送至 GitHub</strong>
-          <p class="page-sub" style="margin:3px 0 0">${escapeHtml(item.sync_error || "当前未配置 GitHub Token，可等待管理员配置后一键同步，或点右侧直接预填提交。")}</p>
+          <strong>反馈已保存，待同步至处理队列</strong>
+          <p class="page-sub" style="margin:3px 0 0">${escapeHtml(item.sync_error || "当前后台尚未完成仓库同步配置，反馈已保存在本页，稍后可点击重新同步。")}</p>
         </div>
-        <a class="btn btn-sm" href="${escapeHtml(item.manual_github_url || _githubMeta.issues_url)}" target="_blank" rel="noopener noreferrer">前往 GitHub 预填提交 ↗</a>
+        <button type="button" class="btn btn-sm" id="btn-fb-open-last" data-fb-open-detail="${escapeHtml(item.id)}">查看详情</button>
       </div>
     `;
+  }
+
+  function _renderProgressStepsHtml(item) {
+    const step = Number(item.progress_step || 1);
+    const stage = item.progress_stage || "pending";
+    const step3Label = stage === "not_planned" ? "暂不采纳" : "已解决";
+    const steps = [
+      { idx: 1, label: "已提交" },
+      { idx: 2, label: stage === "in_progress" ? "跟进处理中" : "已受理" },
+      { idx: 3, label: step3Label },
+    ];
+    return `
+      <div class="fb-stepper" aria-label="处理进度">
+        ${steps
+          .map((s, i) => {
+            const done = step >= s.idx;
+            const current = step === s.idx;
+            return `
+              <div class="fb-step ${done ? "is-done" : ""} ${current ? "is-current" : ""} ${stage === "not_planned" && s.idx === 3 ? "is-muted" : ""}">
+                <span class="fb-step-dot">${done ? "✓" : s.idx}</span>
+                <span class="fb-step-label">${escapeHtml(s.label)}</span>
+              </div>
+              ${i < steps.length - 1 ? `<span class="fb-step-line ${step > s.idx ? "is-done" : ""}"></span>` : ""}
+            `;
+          })
+          .join("")}
+      </div>
+    `;
+  }
+
+  function _renderCommentsTimelineHtml(item) {
+    const comments = Array.isArray(item.comments) ? item.comments : [];
+    if (!comments.length) {
+      return `<div class="fb-comments-empty">暂无回复记录。开发者的跟进回复或处理结论会实时同步展示在这里，你也可以在下方继续补充信息。</div>`;
+    }
+    return comments
+      .map((c) => {
+        const isDev = c.author_role !== "reporter";
+        return `
+          <div class="fb-comment-item ${isDev ? "is-dev" : "is-reporter"}">
+            <div class="fb-comment-head">
+              <div class="fb-comment-author">
+                <span class="badge ${isDev ? "badge-approved" : "badge-draft"}">${isDev ? "开发者回复" : "我的补充"}</span>
+                <strong>${escapeHtml(c.author_name || (isDev ? "Clotho 团队" : "我"))}</strong>
+              </div>
+              <span class="fb-comment-time">${escapeHtml(_formatTime(c.created_at))}</span>
+            </div>
+            <div class="fb-comment-body">${escapeHtml(c.body || "")}</div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  async function _openFeedbackDetailModal(feedbackId, listEl) {
+    const cached = _items.find((x) => x.id === feedbackId);
+    const renderDetailModalContent = (item, loadingFresh = false) => {
+      const catObj = CATEGORIES.find((c) => c.id === item.category) || CATEGORIES[0];
+      const isClosed = String(item.github_issue_state || "").toLowerCase() === "closed";
+      const hasResolution = Boolean(item.resolution_title);
+      openModal(
+        `
+        <div class="card-header">
+          <div style="display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap">
+            <h2 class="card-title" style="margin:0">反馈进展与回复</h2>
+            ${_renderProgressBadgeHtml(item)}
+          </div>
+          ${CLOSE_ICON_BTN}
+        </div>
+        <div class="fb-detail-body">
+          ${_renderProgressStepsHtml(item)}
+
+          ${
+            hasResolution
+              ? `<div class="fb-conclusion-card ${item.progress_stage === "completed" ? "is-completed" : "is-muted"}">
+                   <div class="fb-conclusion-card-head">
+                     <strong>${escapeHtml(item.resolution_title)}</strong>
+                     ${item.github_closed_at ? `<span>${escapeHtml(_formatTime(item.github_closed_at))}</span>` : ""}
+                   </div>
+                   <p>${escapeHtml(item.resolution_summary || "")}</p>
+                 </div>`
+              : ""
+          }
+
+          <div class="fb-detail-origin">
+            <div class="fb-item-badges" style="margin-bottom:6px">
+              <span class="badge fb-cat-badge is-${escapeHtml(item.category)}">${escapeHtml(catObj.label)}</span>
+              ${item.module_name ? `<span class="badge badge-draft">${escapeHtml(item.module_name)}</span>` : ""}
+              <span class="fb-item-meta">提交于 ${escapeHtml(_formatTime(item.created_at))}</span>
+            </div>
+            <h3 class="fb-detail-title">${escapeHtml(item.title)}</h3>
+            <div class="fb-detail-desc">${escapeHtml(item.description)}</div>
+          </div>
+
+          <div class="fb-comments-section">
+            <div class="fb-comments-header">
+              <strong>处理记录与回复（${(item.comments || []).length}）</strong>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-fb-detail-refresh" ${loadingFresh ? "disabled" : ""}>
+                ${loadingFresh ? "同步中…" : "刷新最新回复"}
+              </button>
+            </div>
+            <div class="fb-comments-list" id="fb-detail-comments-list">
+              ${_renderCommentsTimelineHtml(item)}
+            </div>
+          </div>
+
+          <form id="fb-reply-form" class="fb-reply-form">
+            <textarea id="fb-reply-input" class="textarea" rows="3" maxlength="4000" placeholder="${_isAdmin ? "输入回复内容或补充说明…" : "还有补充信息或复现细节？直接在这里回复即可…"}"></textarea>
+            <div class="form-row" style="justify-content:flex-end;margin-top:8px">
+              <button type="submit" class="btn btn-primary btn-sm" id="btn-fb-reply-send">发送回复</button>
+            </div>
+          </form>
+
+          ${
+            _isAdmin
+              ? `<div class="fb-admin-resolve-box">
+                   <div class="fb-admin-resolve-head">管理员快捷结单</div>
+                   <input type="text" id="fb-resolve-note" class="input" placeholder="可选：填写一条处理结论（会同步发送为开发者回复）…" />
+                   <div class="form-row" style="justify-content:flex-end;gap:8px;margin-top:8px;flex-wrap:wrap">
+                     ${
+                       isClosed
+                         ? `<button type="button" class="btn btn-sm" data-fb-resolve="reopen">重新打开</button>`
+                         : `
+                           <button type="button" class="btn btn-sm" data-fb-resolve="not_planned">标记暂不采纳</button>
+                           <button type="button" class="btn btn-primary btn-sm" data-fb-resolve="completed">标记已解决</button>
+                         `
+                     }
+                   </div>
+                 </div>`
+              : ""
+          }
+        </div>
+        `,
+        { wide: true }
+      );
+
+      const refreshDetailBtn = document.getElementById("btn-fb-detail-refresh");
+      if (refreshDetailBtn) {
+        refreshDetailBtn.onclick = async () => {
+          refreshDetailBtn.disabled = true;
+          refreshDetailBtn.textContent = "同步中…";
+          try {
+            const res = await request(`/api/feedback/${encodeURIComponent(item.id)}?refresh=true`);
+            if (res && res.item) {
+              _items = _items.map((x) => (x.id === res.item.id ? res.item : x));
+              if (listEl) {
+                listEl.innerHTML = _renderItemsListHtml();
+                _bindListEvents(listEl);
+              }
+              renderDetailModalContent(res.item, false);
+              toast("已拉取最新处理进展与回复", "info");
+            }
+          } catch (err) {
+            toast((err && err.message) || "刷新失败", "error");
+            refreshDetailBtn.disabled = false;
+            refreshDetailBtn.textContent = "刷新最新回复";
+          }
+        };
+      }
+
+      const replyForm = document.getElementById("fb-reply-form");
+      if (replyForm) {
+        replyForm.onsubmit = async (e) => {
+          e.preventDefault();
+          const inputEl = document.getElementById("fb-reply-input");
+          const text = (inputEl && inputEl.value || "").trim();
+          if (!text) return toast("请输入回复内容", "warning");
+          const sendBtn = document.getElementById("btn-fb-reply-send");
+          sendBtn.disabled = true;
+          sendBtn.textContent = "发送中…";
+          try {
+            const res = await request(`/api/feedback/${encodeURIComponent(item.id)}/comments`, {
+              method: "POST",
+              body: JSON.stringify({ body: text }),
+            });
+            if (res && res.item) {
+              _items = _items.map((x) => (x.id === res.item.id ? res.item : x));
+              if (listEl) {
+                listEl.innerHTML = _renderItemsListHtml();
+                _bindListEvents(listEl);
+              }
+              renderDetailModalContent(res.item, false);
+              toast("回复已发送", "success");
+            }
+          } catch (err) {
+            toast((err && err.message) || "发送回复失败", "error");
+            sendBtn.disabled = false;
+            sendBtn.textContent = "发送回复";
+          }
+        };
+      }
+
+      document.querySelectorAll("[data-fb-resolve]").forEach((btn) => {
+        btn.onclick = async () => {
+          const action = btn.dataset.fbResolve;
+          const noteEl = document.getElementById("fb-resolve-note");
+          const resolution_note = (noteEl && noteEl.value || "").trim();
+          btn.disabled = true;
+          try {
+            const res = await request(`/api/feedback/${encodeURIComponent(item.id)}/resolve`, {
+              method: "POST",
+              body: JSON.stringify({ action, resolution_note }),
+            });
+            if (res && res.item) {
+              _items = _items.map((x) => (x.id === res.item.id ? res.item : x));
+              if (listEl) {
+                listEl.innerHTML = _renderItemsListHtml();
+                _bindListEvents(listEl);
+              }
+              renderDetailModalContent(res.item, false);
+              toast("处理状态已更新", "success");
+            }
+          } catch (err) {
+            toast((err && err.message) || "更新状态失败", "error");
+            btn.disabled = false;
+          }
+        };
+      });
+    };
+
+    if (cached) {
+      renderDetailModalContent(cached, cached.github_issue_number > 0);
+    }
+    try {
+      const res = await request(`/api/feedback/${encodeURIComponent(feedbackId)}?refresh=true`);
+      if (res && res.item) {
+        _items = _items.map((x) => (x.id === res.item.id ? res.item : x));
+        if (listEl) {
+          listEl.innerHTML = _renderItemsListHtml();
+          _bindListEvents(listEl);
+        }
+        renderDetailModalContent(res.item, false);
+      }
+    } catch (err) {
+      if (!cached) toast((err && err.message) || "加载反馈详情失败", "error");
+      else renderDetailModalContent(cached, false);
+    }
   }
 
   async function _openAdminConfigModal(onSaved) {
@@ -197,7 +446,7 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
     const labelsStr = Array.isArray(cfg.default_labels) ? cfg.default_labels.join(", ") : "clotho-feedback";
     const tokenHint = cfg.has_token
       ? `当前已配置 Token（来源：${cfg.token_source === "db" ? "后台加密存储" : "环境变量 GITHUB_FEEDBACK_TOKEN"}，掩码：${cfg.token_masked}）。留空保存将保留原 Token。`
-      : "尚未配置 Token。请前往 GitHub Settings → Developer settings → Fine-grained tokens 为目标仓库勾选 Issues: Read and write 权限后粘贴到此处。";
+      : "尚未配置 Token。请前往 GitHub Fine-grained tokens 选择 Only select repositories 勾选目标仓库，并将 Issues 权限设为 Read and write。";
 
     openModal(
       `
@@ -222,7 +471,7 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
         <div class="fb-cfg-switch-row" style="margin-top:12px">
           <label class="fb-check-label">
             <input type="checkbox" id="fb-cfg-enabled" ${cfg.enabled ? "checked" : ""} />
-            <span>启用提交反馈时自动创建 GitHub Issue</span>
+            <span>启用提交反馈时自动同步至 GitHub Issue</span>
           </label>
           ${
             cfg.token_source === "db"
@@ -309,6 +558,13 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
 
   function _bindListEvents(listContainer) {
     if (!listContainer) return;
+    listContainer.querySelectorAll("[data-fb-open-detail]").forEach((el) => {
+      el.onclick = () => {
+        const fid = el.dataset.fbOpenDetail;
+        if (fid) _openFeedbackDetailModal(fid, listContainer);
+      };
+    });
+
     listContainer.querySelectorAll("[data-fb-retry]").forEach((btn) => {
       btn.onclick = async () => {
         const fid = btn.dataset.fbRetry;
@@ -320,9 +576,9 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
           if (updated) {
             _items = _items.map((x) => (x.id === updated.id ? updated : x));
             if (updated.github_issue_number > 0) {
-              toast(`已成功创建 GitHub Issue #${updated.github_issue_number}`, "success");
+              toast(`反馈已同步受理（#${updated.github_issue_number}）`, "success");
             } else {
-              toast(updated.sync_error || "尚未完成同步，请检查 GitHub Token 配置", "warning");
+              toast(updated.sync_error || "尚未完成同步，请检查仓库配置", "warning");
             }
           }
           listContainer.innerHTML = _renderItemsListHtml();
@@ -330,7 +586,7 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
         } catch (err) {
           toast((err && err.message) || "同步失败", "error");
           btn.disabled = false;
-          btn.textContent = "同步到 GitHub";
+          btn.textContent = "重新同步";
         }
       };
     });
@@ -340,7 +596,7 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
         const fid = btn.dataset.fbDelete;
         const ok = await showConfirmDialog({
           title: "删除本地反馈记录",
-          message: "这只会移除你在 Clotho 内的本地记录，已创建的 GitHub Issue 会继续保留在仓库中。",
+          message: "确认删除这条反馈记录吗？删除后将不再在列表中显示。",
           confirmText: "确认删除",
           danger: true,
         });
@@ -350,7 +606,7 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
           _items = _items.filter((x) => x.id !== fid);
           listContainer.innerHTML = _renderItemsListHtml();
           _bindListEvents(listContainer);
-          toast("已删除本地反馈记录", "info");
+          toast("已删除反馈记录", "info");
         } catch (err) {
           toast((err && err.message) || "删除失败", "error");
         }
@@ -373,7 +629,6 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
     if (isNavStale(navCtx, "feedback")) return;
 
     const activeCatObj = CATEGORIES.find((c) => c.id === _selectedCategory) || CATEGORIES[0];
-    const repoName = _githubMeta.repo || "DymoneLewis/Clotho";
 
     container.innerHTML = `
       <div class="notion-page-header">
@@ -381,19 +636,17 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
           <div>
             <div class="notion-page-title-wrap">
               <h1 class="page-title">意见反馈</h1>
-              ${renderInfoTip("提交的问题和建议会自动转化为目标 GitHub 仓库里的 Issue，方便追踪处理状态与版本修复进展。")}
+              ${renderInfoTip("提交的问题和建议会实时同步到研发跟进队列，你可以在本页直接查看处理进度、处理结论和开发者回复。")}
             </div>
-            <p class="page-sub">遇到 Bug、灵感建议或体验细节，直接在这里告诉我，提交后自动同步为 GitHub Issue</p>
+            <p class="page-sub">遇到 Bug、灵感建议或体验细节，直接在这里提交，并可随时在本页追踪处理进展与回复</p>
           </div>
           <div class="fb-header-actions">
-            <a class="btn btn-sm fb-repo-pill" href="${escapeHtml(_githubMeta.issues_url || `https://github.com/${repoName}/issues`)}" target="_blank" rel="noopener noreferrer" title="打开 GitHub Issues 列表">
-              <span class="fb-conn-dot ${_githubMeta.configured ? "is-ok" : "is-warn"}"></span>
-              <span>${escapeHtml(repoName)}</span>
-              <span aria-hidden="true">↗</span>
-            </a>
             ${
               _isAdmin
-                ? `<button type="button" class="btn btn-sm" id="btn-fb-admin-config">GitHub 仓库配置</button>`
+                ? `<button type="button" class="btn btn-sm fb-repo-pill" id="btn-fb-admin-config">
+                     <span class="fb-conn-dot ${_githubMeta.configured ? "is-ok" : "is-warn"}"></span>
+                     <span>GitHub 仓库配置</span>
+                   </button>`
                 : ""
             }
           </div>
@@ -404,7 +657,6 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
         <section class="card fb-compose-card">
           <div class="card-header">
             <h2 class="card-title">新建反馈</h2>
-            <span class="badge badge-draft">${_githubMeta.configured ? "自动创建 GitHub Issue" : "保存本地 · 支持一键预填 GitHub"}</span>
           </div>
 
           <div id="fb-last-result">${_renderLastResultHtml()}</div>
@@ -444,7 +696,7 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
 
             <div class="field">
               <label class="field-label" for="fb-contact">联系方式（可选）</label>
-              <input type="text" id="fb-contact" class="input" maxlength="120" placeholder="例如 GitHub @用户名 或邮箱，方便我们在 Issue 中联系你" />
+              <input type="text" id="fb-contact" class="input" maxlength="120" placeholder="例如邮箱或微信号，便于进一步沟通细节" />
             </div>
 
             <div class="fb-form-footer">
@@ -472,7 +724,7 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
                   : ""
               }
             </div>
-            <button type="button" class="btn btn-sm" id="btn-fb-refresh-status" title="从 GitHub 同步最新 Issue 处理状态">刷新状态</button>
+            <button type="button" class="btn btn-sm" id="btn-fb-refresh-status" title="拉取最新处理进度与回复">刷新进展</button>
           </div>
 
           <div class="fb-filter-row" id="fb-filter-row">
@@ -496,7 +748,18 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
     const includeEnvEl = document.getElementById("fb-include-env");
     const resultEl = document.getElementById("fb-last-result");
 
+    const bindLastResultBtn = () => {
+      const btn = document.getElementById("btn-fb-open-last");
+      if (btn) {
+        btn.onclick = () => {
+          const fid = btn.dataset.fbOpenDetail;
+          if (fid) _openFeedbackDetailModal(fid, listEl);
+        };
+      }
+    };
+
     _bindListEvents(listEl);
+    bindLastResultBtn();
 
     const adminCfgBtn = document.getElementById("btn-fb-admin-config");
     if (adminCfgBtn) {
@@ -553,12 +816,12 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
           }
           const checked = (res.sync && res.sync.checked) || 0;
           const updated = (res.sync && res.sync.updated) || 0;
-          toast(checked ? `已核对 ${checked} 条 Issue 状态${updated ? `，更新 ${updated} 条` : ""}` : "暂无已关联的 GitHub Issue", "info");
+          toast(checked ? `已刷新 ${checked} 条反馈进展${updated ? `，有 ${updated} 条新动态` : ""}` : "暂无需要刷新的反馈记录", "info");
         } catch (err) {
-          toast((err && err.message) || "刷新状态失败", "error");
+          toast((err && err.message) || "刷新进展失败", "error");
         } finally {
           refreshBtn.disabled = false;
-          refreshBtn.textContent = "刷新状态";
+          refreshBtn.textContent = "刷新进展";
         }
       };
     }
@@ -595,15 +858,18 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
           }
           titleEl.value = "";
           descEl.value = "";
-          if (resultEl) resultEl.innerHTML = _renderLastResultHtml();
+          if (resultEl) {
+            resultEl.innerHTML = _renderLastResultHtml();
+            bindLastResultBtn();
+          }
           if (listEl) {
             listEl.innerHTML = _renderItemsListHtml();
             _bindListEvents(listEl);
           }
           if (created && created.github_issue_number > 0) {
-            toast(`已创建 GitHub Issue #${created.github_issue_number}`, "success");
+            toast(`反馈已提交受理（#${created.github_issue_number}）`, "success");
           } else {
-            toast("反馈已保存，待同步至 GitHub", "info");
+            toast("反馈已保存", "info");
           }
         } catch (err) {
           toast((err && err.message) || "提交反馈失败", "error");

@@ -217,3 +217,142 @@ def test_feedback_creates_github_issue_and_syncs_state(feedback_client: TestClie
     # Bob can delete his own local record
     del_ok = feedback_client.delete(f"/api/feedback/{item['id']}", headers=member_headers)
     assert del_ok.status_code == 200
+
+
+def test_feedback_in_app_detail_reply_and_admin_resolve(feedback_client: TestClient, monkeypatch):
+    admin_headers = _login_owner(feedback_client)
+    member_headers = _register_member(feedback_client, "dora_fb")
+
+    feedback_client.put(
+        "/api/feedback/config",
+        headers=admin_headers,
+        json={"repo": "DymoneLewis/Clotho", "token": "ghp_mockTokenForInAppFlow", "enabled": True},
+    )
+
+    gh_comments: List[Dict[str, Any]] = [
+        {
+            "id": 9001,
+            "user": {"login": "DymoneLewis"},
+            "body": "已复现该问题，计划今晚发版修复。",
+            "created_at": "2026-12-17T14:00:00Z",
+        }
+    ]
+    gh_issue_state = {"state": "open", "state_reason": "", "closed_at": ""}
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: Any):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = str(payload)
+
+        def json(self):
+            return self._payload
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            if url.endswith("/issues"):
+                return _FakeResp(
+                    201,
+                    {
+                        "number": 88,
+                        "html_url": "https://github.com/DymoneLewis/Clotho/issues/88",
+                        "state": "open",
+                    },
+                )
+            if url.endswith("/issues/88/comments"):
+                new_c = {
+                    "id": 9000 + len(gh_comments) + 1,
+                    "user": {"login": "DymoneLewis"},
+                    "body": (json or {}).get("body", ""),
+                    "created_at": "2026-12-17T14:10:00Z",
+                }
+                gh_comments.append(new_c)
+                return _FakeResp(201, new_c)
+            return _FakeResp(404, {"message": "Not Found"})
+
+        async def get(self, url, headers=None):
+            if "/issues/88/comments" in url:
+                return _FakeResp(200, gh_comments)
+            if url.endswith("/issues/88"):
+                return _FakeResp(
+                    200,
+                    {
+                        "number": 88,
+                        "html_url": "https://github.com/DymoneLewis/Clotho/issues/88",
+                        "state": gh_issue_state["state"],
+                        "state_reason": gh_issue_state["state_reason"],
+                        "closed_at": gh_issue_state["closed_at"],
+                        "labels": [{"name": "bug"}],
+                    },
+                )
+            return _FakeResp(404, {"message": "Not Found"})
+
+        async def patch(self, url, headers=None, json=None):
+            if url.endswith("/issues/88"):
+                gh_issue_state["state"] = (json or {}).get("state", "closed")
+                gh_issue_state["state_reason"] = (json or {}).get("state_reason", "completed")
+                gh_issue_state["closed_at"] = "2026-12-17T14:20:00Z" if gh_issue_state["state"] == "closed" else ""
+                return _FakeResp(200, {"number": 88, **gh_issue_state})
+            return _FakeResp(404, {"message": "Not Found"})
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
+
+    # User creates feedback
+    c_r = feedback_client.post(
+        "/api/feedback",
+        headers=member_headers,
+        json={"category": "bug", "module_name": "意见反馈", "title": "确认弹窗背景透明", "description": "看不清删除确认弹窗里的文字。"},
+    )
+    assert c_r.status_code == 200
+    fid = c_r.json()["item"]["id"]
+
+    # User fetches detail -> receives developer reply & "in_progress" status without leaving Clotho
+    d_r = feedback_client.get(f"/api/feedback/{fid}?refresh=true", headers=member_headers)
+    assert d_r.status_code == 200, d_r.text
+    detail = d_r.json()["item"]
+    assert detail["progress_stage"] == "in_progress"
+    assert detail["comments_count"] == 1
+    assert detail["comments"][0]["author_role"] == "developer"
+    assert "今晚发版修复" in detail["comments"][0]["body"]
+
+    # User posts follow-up reply in-app -> synced to GitHub comments with clean reporter role
+    rep_r = feedback_client.post(
+        f"/api/feedback/{fid}/comments",
+        headers=member_headers,
+        json={"body": "补充：深色星空主题下尤其明显"},
+    )
+    assert rep_r.status_code == 200, rep_r.text
+    rep_item = rep_r.json()["item"]
+    assert rep_item["comments_count"] == 2
+    assert rep_item["comments"][-1]["author_role"] == "reporter"
+    assert rep_item["comments"][-1]["body"] == "补充：深色星空主题下尤其明显"
+
+    # Regular member cannot resolve
+    forb = feedback_client.post(
+        f"/api/feedback/{fid}/resolve",
+        headers=member_headers,
+        json={"action": "completed", "resolution_note": "done"},
+    )
+    assert forb.status_code == 403
+
+    # Admin resolves in-app with conclusion -> user sees completed stage + conclusion summary
+    res_r = feedback_client.post(
+        f"/api/feedback/{fid}/resolve",
+        headers=admin_headers,
+        json={"action": "completed", "resolution_note": "已修复确认弹窗背景不透明度，刷新页面生效。"},
+    )
+    assert res_r.status_code == 200, res_r.text
+    resolved = res_r.json()["item"]
+    assert resolved["progress_stage"] == "completed"
+    assert resolved["progress_label"] == "已解决"
+    assert "不透明度" in resolved["resolution_summary"]
+    assert resolved["comments_count"] == 3

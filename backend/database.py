@@ -481,6 +481,11 @@ CREATE TABLE IF NOT EXISTS feedback_items (
     github_issue_number INTEGER NOT NULL DEFAULT 0,
     github_issue_url TEXT NOT NULL DEFAULT '',
     github_issue_state TEXT NOT NULL DEFAULT '',
+    github_state_reason TEXT NOT NULL DEFAULT '',
+    github_labels_json TEXT NOT NULL DEFAULT '[]',
+    github_comments_json TEXT NOT NULL DEFAULT '[]',
+    github_closed_at TEXT NOT NULL DEFAULT '',
+    last_synced_at TEXT NOT NULL DEFAULT '',
     sync_status TEXT NOT NULL DEFAULT 'pending_config',
     sync_error TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
@@ -773,6 +778,17 @@ class Database:
             user_cols = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
             if "recovery_key_hash" not in user_cols:
                 conn.execute("ALTER TABLE users ADD COLUMN recovery_key_hash TEXT NOT NULL DEFAULT ''")
+
+            fb_cols = {row["name"] for row in conn.execute("PRAGMA table_info(feedback_items)").fetchall()}
+            for col_name, col_def in (
+                ("github_state_reason", "TEXT NOT NULL DEFAULT ''"),
+                ("github_labels_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("github_comments_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("github_closed_at", "TEXT NOT NULL DEFAULT ''"),
+                ("last_synced_at", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if col_name not in fb_cols:
+                    conn.execute(f"ALTER TABLE feedback_items ADD COLUMN {col_name} {col_def}")
 
             goal_cols = {row["name"] for row in conn.execute("PRAGMA table_info(goals)").fetchall()}
             goal_migrations = [

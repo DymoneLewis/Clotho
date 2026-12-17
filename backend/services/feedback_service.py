@@ -302,6 +302,92 @@ async def _push_item_to_github(item: Dict[str, Any], cfg: Dict[str, Any]) -> Dic
         }
 
 
+_REPORTER_MARKER_RE = re.compile(r"<!--\s*clotho-reporter:([^>]+?)\s*-->\s*(?:\*\*用户补充（[^）]*）：\*\*\s*)?", re.S)
+_ADMIN_MARKER_RE = re.compile(r"<!--\s*clotho-admin:([^>]+?)\s*-->\s*", re.S)
+
+
+def _normalize_github_comment(raw: Dict[str, Any]) -> Dict[str, Any]:
+    body = str(raw.get("body") or "").strip()
+    user_obj = raw.get("user") or {}
+    gh_login = str(user_obj.get("login") or "开发者")
+    role = "developer"
+    author_name = gh_login
+
+    m_rep = _REPORTER_MARKER_RE.match(body)
+    if m_rep:
+        role = "reporter"
+        author_name = m_rep.group(1).strip() or "我"
+        body = body[m_rep.end() :].strip()
+    else:
+        m_adm = _ADMIN_MARKER_RE.match(body)
+        if m_adm:
+            role = "developer"
+            author_name = m_adm.group(1).strip() or gh_login
+            body = body[m_adm.end() :].strip()
+
+    return {
+        "id": str(raw.get("id") or new_id("cm")),
+        "author_name": author_name,
+        "author_role": role,
+        "body": body,
+        "created_at": str(raw.get("created_at") or utc_now_iso()),
+    }
+
+
+def _derive_progress_info(item: Dict[str, Any]) -> Dict[str, Any]:
+    sync_status = item.get("sync_status") or "pending_config"
+    issue_num = int(item.get("github_issue_number") or 0)
+    state = str(item.get("github_issue_state") or "").lower()
+    reason = str(item.get("github_state_reason") or "").lower()
+    labels = [str(lb).lower() for lb in (item.get("github_labels") or [])]
+    comments = item.get("comments") or []
+    dev_comments = [c for c in comments if c.get("author_role") != "reporter" and str(c.get("body") or "").strip()]
+    latest_dev_reply = dev_comments[-1]["body"] if dev_comments else ""
+
+    if state == "closed":
+        if reason == "not_planned" or any(x in labels for x in ("wontfix", "invalid", "duplicate", "not planned")):
+            return {
+                "progress_stage": "not_planned",
+                "progress_step": 3,
+                "progress_label": "已评估 · 暂不采纳",
+                "resolution_title": "处理结论：暂不纳入当前计划",
+                "resolution_summary": latest_dev_reply or "经评估暂不纳入当前开发计划，感谢你的建议。",
+            }
+        return {
+            "progress_stage": "completed",
+            "progress_step": 3,
+            "progress_label": "已解决",
+            "resolution_title": "处理结论：已修复 / 已上线",
+            "resolution_summary": latest_dev_reply or "该反馈已处理完成并关闭，感谢支持！",
+        }
+
+    if dev_comments or any(x in labels for x in ("in-progress", "in progress", "wip", "working", "accepted")):
+        return {
+            "progress_stage": "in_progress",
+            "progress_step": 2,
+            "progress_label": "跟进处理中",
+            "resolution_title": "",
+            "resolution_summary": latest_dev_reply,
+        }
+
+    if issue_num <= 0 and sync_status != "synced":
+        return {
+            "progress_stage": "failed" if sync_status == "failed" else "pending",
+            "progress_step": 1,
+            "progress_label": "提交受阻 · 待重试" if sync_status == "failed" else "已提交 · 等待受理",
+            "resolution_title": "",
+            "resolution_summary": "",
+        }
+
+    return {
+        "progress_stage": "open",
+        "progress_step": 2,
+        "progress_label": "已受理 · 排队处理",
+        "resolution_title": "",
+        "resolution_summary": "",
+    }
+
+
 def _serialize_row(row: Any, default_repo: str) -> Dict[str, Any]:
     d = dict(row)
     try:
@@ -310,10 +396,25 @@ def _serialize_row(row: Any, default_repo: str) -> Dict[str, Any]:
         client_meta = {}
     if not isinstance(client_meta, dict):
         client_meta = {}
+
+    try:
+        gh_labels = json.loads(d.get("github_labels_json") or "[]")
+    except Exception:
+        gh_labels = []
+    if not isinstance(gh_labels, list):
+        gh_labels = []
+
+    try:
+        comments = json.loads(d.get("github_comments_json") or "[]")
+    except Exception:
+        comments = []
+    if not isinstance(comments, list):
+        comments = []
+
     cat = d.get("category") or "bug"
     cat_meta = CATEGORY_META.get(cat, CATEGORY_META["bug"])
     repo = d.get("github_repo") or default_repo
-    out = {
+    out: Dict[str, Any] = {
         "id": d["id"],
         "user_id": d["user_id"],
         "username": d.get("username") or "",
@@ -329,11 +430,18 @@ def _serialize_row(row: Any, default_repo: str) -> Dict[str, Any]:
         "github_issue_number": int(d.get("github_issue_number") or 0),
         "github_issue_url": d.get("github_issue_url") or "",
         "github_issue_state": d.get("github_issue_state") or "",
+        "github_state_reason": d.get("github_state_reason") or "",
+        "github_labels": [str(x) for x in gh_labels if str(x).strip()],
+        "github_closed_at": d.get("github_closed_at") or "",
+        "last_synced_at": d.get("last_synced_at") or "",
+        "comments": comments,
+        "comments_count": len(comments),
         "sync_status": d.get("sync_status") or "pending_config",
         "sync_error": d.get("sync_error") or "",
         "created_at": d.get("created_at") or "",
         "updated_at": d.get("updated_at") or "",
     }
+    out.update(_derive_progress_info(out))
     if not out["github_issue_url"]:
         out["manual_github_url"] = build_manual_github_issue_url(out, repo)
     else:
@@ -505,6 +613,244 @@ def list_feedback(
     return [_serialize_row(r, cfg["repo"]) for r in rows]
 
 
+async def _sync_single_issue_from_github(
+    client: httpx.AsyncClient,
+    row: Any,
+    default_repo: str,
+    headers: Dict[str, str],
+) -> bool:
+    repo = row["github_repo"] or default_repo
+    num = int(row["github_issue_number"] or 0)
+    if not num or not GITHUB_REPO_RE.match(repo):
+        return False
+
+    try:
+        resp = await client.get(f"{GITHUB_API_BASE}/repos/{repo}/issues/{num}", headers=headers)
+        if resp.status_code != 200:
+            return False
+        data = resp.json()
+        if not isinstance(data, dict):
+            return False
+        new_state = str(data.get("state") or row["github_issue_state"] or "open")
+        new_reason = str(data.get("state_reason") or "")
+        new_url = str(data.get("html_url") or "")
+        new_closed_at = str(data.get("closed_at") or "")
+        raw_labels = data.get("labels") or []
+        label_names = [
+            str(lb.get("name") if isinstance(lb, dict) else lb).strip()
+            for lb in raw_labels
+            if (lb.get("name") if isinstance(lb, dict) else lb)
+        ]
+
+        # Pull issue comments timeline so users see developer replies directly in Clotho
+        comments_json = row["github_comments_json"] or "[]"
+        try:
+            c_resp = await client.get(f"{GITHUB_API_BASE}/repos/{repo}/issues/{num}/comments?per_page=100", headers=headers)
+            if c_resp.status_code == 200:
+                c_data = c_resp.json()
+                if isinstance(c_data, list):
+                    norm_comments = [_normalize_github_comment(c) for c in c_data if isinstance(c, dict)]
+                    comments_json = json.dumps(norm_comments, ensure_ascii=False)
+        except Exception:
+            pass
+
+        changed = (
+            new_state != (row["github_issue_state"] or "")
+            or new_reason != (row["github_state_reason"] or "")
+            or comments_json != (row["github_comments_json"] or "[]")
+        )
+        now = utc_now_iso()
+        with db.auth_session() as conn:
+            conn.execute(
+                """
+                UPDATE feedback_items
+                SET github_issue_state = ?,
+                    github_state_reason = ?,
+                    github_labels_json = ?,
+                    github_comments_json = ?,
+                    github_closed_at = ?,
+                    github_issue_url = COALESCE(NULLIF(?, ''), github_issue_url),
+                    last_synced_at = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    new_state,
+                    new_reason,
+                    json.dumps(label_names, ensure_ascii=False),
+                    comments_json,
+                    new_closed_at,
+                    new_url,
+                    now,
+                    now,
+                    row["id"],
+                ),
+            )
+        return changed
+    except Exception:
+        return False
+
+
+async def get_feedback_detail(
+    feedback_id: str,
+    requester_uid: str,
+    is_admin: bool,
+    refresh: bool = True,
+) -> Dict[str, Any]:
+    cfg = get_github_feedback_config(include_secret=True)
+    with db.auth_session() as conn:
+        row = conn.execute("SELECT * FROM feedback_items WHERE id = ?", (feedback_id,)).fetchone()
+    if not row:
+        raise LookupError("未找到该反馈记录。")
+    if not is_admin and row["user_id"] != requester_uid:
+        raise PermissionError("无权查看他人的反馈记录。")
+
+    if refresh and int(row["github_issue_number"] or 0) > 0:
+        headers = _github_headers(cfg.get("token") or "")
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            await _sync_single_issue_from_github(client, row, cfg["repo"], headers)
+        with db.auth_session() as conn:
+            row = conn.execute("SELECT * FROM feedback_items WHERE id = ?", (feedback_id,)).fetchone()
+
+    return _serialize_row(row, cfg["repo"])
+
+
+async def post_feedback_reply(
+    feedback_id: str,
+    actor: Dict[str, Any],
+    body_text: str,
+) -> Dict[str, Any]:
+    clean_body = (body_text or "").strip()[:4000]
+    if not clean_body:
+        raise ValueError("回复内容不能为空。")
+
+    cfg = get_github_feedback_config(include_secret=True)
+    with db.auth_session() as conn:
+        row = conn.execute("SELECT * FROM feedback_items WHERE id = ?", (feedback_id,)).fetchone()
+    if not row:
+        raise LookupError("未找到该反馈记录。")
+    if not actor.get("is_admin") and row["user_id"] != actor["id"]:
+        raise PermissionError("无权回复他人的反馈记录。")
+
+    is_dev_reply = bool(actor.get("is_admin") and row["user_id"] != actor["id"]) or bool(
+        actor.get("is_admin") and actor.get("as_developer", False)
+    )
+    role_tag = "developer" if is_dev_reply else "reporter"
+    display = actor.get("display_name") or actor.get("username") or "Clotho 用户"
+    uname = actor.get("username") or ""
+    if role_tag == "reporter":
+        gh_body = f"<!-- clotho-reporter:{uname or display} -->\n**用户补充（{display}）：**\n\n{clean_body}"
+    else:
+        gh_body = f"<!-- clotho-admin:{display} -->\n{clean_body}"
+
+    repo = row["github_repo"] or cfg["repo"]
+    num = int(row["github_issue_number"] or 0)
+    token = cfg.get("token") or ""
+    new_comment_obj = {
+        "id": new_id("cm"),
+        "author_name": display if role_tag == "developer" else (uname or display),
+        "author_role": role_tag,
+        "body": clean_body,
+        "created_at": utc_now_iso(),
+    }
+
+    if num > 0 and token and GITHUB_REPO_RE.match(repo):
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            resp = await client.post(
+                f"{GITHUB_API_BASE}/repos/{repo}/issues/{num}/comments",
+                headers=_github_headers(token),
+                json={"body": gh_body},
+            )
+            if resp.status_code not in (200, 201):
+                err_msg = ""
+                try:
+                    err_msg = str(resp.json().get("message") or "")
+                except Exception:
+                    err_msg = resp.text[:160]
+                raise RuntimeError(f"同步回复失败（HTTP {resp.status_code}）：{err_msg or '请检查 GitHub Token 权限'}")
+            created = resp.json()
+            if isinstance(created, dict):
+                new_comment_obj = _normalize_github_comment(created)
+
+    try:
+        cur_comments = json.loads(row["github_comments_json"] or "[]")
+        if not isinstance(cur_comments, list):
+            cur_comments = []
+    except Exception:
+        cur_comments = []
+    cur_comments.append(new_comment_obj)
+
+    now = utc_now_iso()
+    with db.auth_session() as conn:
+        conn.execute(
+            "UPDATE feedback_items SET github_comments_json = ?, last_synced_at = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(cur_comments, ensure_ascii=False), now, now, feedback_id),
+        )
+        updated = conn.execute("SELECT * FROM feedback_items WHERE id = ?", (feedback_id,)).fetchone()
+    return _serialize_row(updated, cfg["repo"])
+
+
+async def resolve_feedback_issue(
+    feedback_id: str,
+    actor: Dict[str, Any],
+    action: str,
+    resolution_note: str = "",
+) -> Dict[str, Any]:
+    if action not in ("completed", "not_planned", "reopen"):
+        raise ValueError("action 必须为 completed / not_planned / reopen。")
+
+    cfg = get_github_feedback_config(include_secret=True)
+    with db.auth_session() as conn:
+        row = conn.execute("SELECT * FROM feedback_items WHERE id = ?", (feedback_id,)).fetchone()
+    if not row:
+        raise LookupError("未找到该反馈记录。")
+
+    note = (resolution_note or "").strip()
+    if note:
+        await post_feedback_reply(feedback_id, {**actor, "as_developer": True}, note)
+        with db.auth_session() as conn:
+            row = conn.execute("SELECT * FROM feedback_items WHERE id = ?", (feedback_id,)).fetchone()
+
+    target_state = "open" if action == "reopen" else "closed"
+    target_reason = "reopened" if action == "reopen" else action
+    repo = row["github_repo"] or cfg["repo"]
+    num = int(row["github_issue_number"] or 0)
+    token = cfg.get("token") or ""
+
+    if num > 0 and token and GITHUB_REPO_RE.match(repo):
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            resp = await client.patch(
+                f"{GITHUB_API_BASE}/repos/{repo}/issues/{num}",
+                headers=_github_headers(token),
+                json={"state": target_state, "state_reason": target_reason},
+            )
+            if resp.status_code not in (200, 201):
+                err_msg = ""
+                try:
+                    err_msg = str(resp.json().get("message") or "")
+                except Exception:
+                    err_msg = resp.text[:160]
+                raise RuntimeError(f"更新处理状态失败（HTTP {resp.status_code}）：{err_msg}")
+
+    now = utc_now_iso()
+    closed_at = "" if target_state == "open" else now
+    with db.auth_session() as conn:
+        conn.execute(
+            """
+            UPDATE feedback_items
+            SET github_issue_state = ?,
+                github_state_reason = ?,
+                github_closed_at = ?,
+                last_synced_at = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (target_state, target_reason, closed_at, now, now, feedback_id),
+        )
+        updated = conn.execute("SELECT * FROM feedback_items WHERE id = ?", (feedback_id,)).fetchone()
+    return _serialize_row(updated, cfg["repo"])
+
+
 async def refresh_feedback_issue_states(
     *,
     requester_uid: str,
@@ -521,7 +867,7 @@ async def refresh_feedback_issue_states(
 
     with db.auth_session() as conn:
         rows = conn.execute(
-            f"SELECT id, github_repo, github_issue_number, github_issue_state FROM feedback_items WHERE {where} ORDER BY created_at DESC LIMIT 20",
+            f"SELECT * FROM feedback_items WHERE {where} ORDER BY created_at DESC LIMIT 20",
             tuple(params),
         ).fetchall()
 
@@ -530,29 +876,10 @@ async def refresh_feedback_issue_states(
         return {"checked": 0, "updated": 0}
 
     headers = _github_headers(token)
-    now = utc_now_iso()
     async with httpx.AsyncClient(timeout=10.0) as client:
         for r in rows:
-            repo = r["github_repo"] or cfg["repo"]
-            num = int(r["github_issue_number"] or 0)
-            if not num or not GITHUB_REPO_RE.match(repo):
-                continue
-            try:
-                resp = await client.get(f"{GITHUB_API_BASE}/repos/{repo}/issues/{num}", headers=headers)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    new_state = str(data.get("state") or r["github_issue_state"] or "open")
-                    new_url = str(data.get("html_url") or "")
-                    if new_state != r["github_issue_state"] or new_url:
-                        with db.auth_session() as conn:
-                            conn.execute(
-                                "UPDATE feedback_items SET github_issue_state = ?, github_issue_url = COALESCE(NULLIF(?, ''), github_issue_url), updated_at = ? WHERE id = ?",
-                                (new_state, new_url, now, r["id"]),
-                            )
-                        if new_state != r["github_issue_state"]:
-                            updated_count += 1
-            except Exception:
-                continue
+            if await _sync_single_issue_from_github(client, r, cfg["repo"], headers):
+                updated_count += 1
 
     return {"checked": len(rows), "updated": updated_count}
 

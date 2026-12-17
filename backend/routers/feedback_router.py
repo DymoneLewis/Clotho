@@ -9,9 +9,12 @@ from backend.auth import is_admin_identity, require_admin, require_auth_payload
 from backend.database import OWNER_USER_ID, db
 from backend.services.feedback_service import (
     delete_feedback,
+    get_feedback_detail,
     get_github_feedback_config,
     list_feedback,
+    post_feedback_reply,
     refresh_feedback_issue_states,
+    resolve_feedback_issue,
     retry_sync_feedback,
     save_github_feedback_config,
     submit_feedback,
@@ -63,6 +66,15 @@ class FeedbackConfigUpdateBody(BaseModel):
 class FeedbackConfigTestBody(BaseModel):
     repo: Optional[str] = None
     token: Optional[str] = None
+
+
+class FeedbackReplyBody(BaseModel):
+    body: str = Field(min_length=1, max_length=4000)
+
+
+class FeedbackResolveBody(BaseModel):
+    action: str = Field(pattern="^(completed|not_planned|reopen)$")
+    resolution_note: str = Field(default="", max_length=4000)
 
 
 @router.get("")
@@ -190,3 +202,57 @@ async def api_test_feedback_config(body: FeedbackConfigTestBody):
         return res
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/{feedback_id}")
+async def api_get_feedback_detail(
+    feedback_id: str,
+    refresh: bool = Query(default=True),
+    payload: dict = Depends(require_auth_payload),
+):
+    actor = _resolve_actor(payload)
+    try:
+        item = await get_feedback_detail(feedback_id, actor["id"], actor["is_admin"], refresh=refresh)
+        return {"item": item}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+
+
+@router.post("/{feedback_id}/comments")
+async def api_post_feedback_reply(
+    feedback_id: str,
+    body: FeedbackReplyBody,
+    payload: dict = Depends(require_auth_payload),
+):
+    actor = _resolve_actor(payload)
+    try:
+        item = await post_feedback_reply(feedback_id, actor, body.body)
+        return {"item": item}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/{feedback_id}/resolve", dependencies=[Depends(require_admin)])
+async def api_resolve_feedback_issue(
+    feedback_id: str,
+    body: FeedbackResolveBody,
+    payload: dict = Depends(require_auth_payload),
+):
+    actor = _resolve_actor(payload)
+    try:
+        item = await resolve_feedback_issue(feedback_id, actor, body.action, body.resolution_note)
+        return {"item": item}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
