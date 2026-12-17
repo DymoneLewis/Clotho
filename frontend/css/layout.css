@@ -49,10 +49,12 @@
   margin-bottom: 28px;
 }
 .login-logo {
-  width: 52px;
-  height: 52px;
-  border-radius: 12px;
+  width: 64px;
+  height: 64px;
+  border-radius: 15px;
+  object-fit: cover;
   margin-bottom: 12px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
 }
 .login-header h1 {
   margin: 0 0 6px;
@@ -289,17 +291,14 @@ body.sidebar-collapsed .liquid-quick-btn {
   opacity: 1;
 }
 .workspace-avatar {
-  width: 24px;
-  height: 24px;
-  border-radius: 5px;
-  background: var(--text);
-  color: var(--bg);
-  font-size: 13px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: #fefefe;
+  object-fit: cover;
+  display: block;
   flex-shrink: 0;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
 }
 .workspace-name {
   font-size: 14px;

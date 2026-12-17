@@ -1025,7 +1025,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     return `
       <div class="agent-msg agent-msg-assistant agent-challenge-prompt-wrap" data-agent-chl-wrap>
         <div class="agent-avatar-mark" aria-hidden="true">
-          <img src="/icons/icon.svg?v=6" alt="" width="20" height="20" />
+          <img src="/icons/icon.svg?v=7" alt="" width="20" height="20" />
         </div>
         <div class="agent-msg-body">
           <div class="agent-draft-card agent-challenge-card">
@@ -1201,7 +1201,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
         <div class="agent-drawer-sheet" id="agent-drawer-sheet">
           <div class="agent-drawer-topbar">
             <div class="agent-drawer-topbar-title">
-              <img src="/icons/icon.svg?v=6" alt="" width="18" height="18" aria-hidden="true" />
+              <img src="/icons/icon.svg?v=7" alt="" width="18" height="18" aria-hidden="true" />
               <span>${isGoals ? "新建 / 继续目标对话" : "新建 / 继续计划对话"}</span>
             </div>
             <button type="button" class="modal-close-btn agent-drawer-close-btn" id="agent-drawer-close-btn" aria-label="收起对话窗口" title="收起对话窗口">
@@ -2363,7 +2363,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
         return `
           <div class="agent-msg agent-msg-assistant">
             <div class="agent-avatar-mark" aria-hidden="true">
-              <img src="/icons/icon.svg?v=6" alt="" width="20" height="20" />
+              <img src="/icons/icon.svg?v=7" alt="" width="20" height="20" />
             </div>
             <div class="agent-msg-body">
               ${isOffTopic ? `<div class="agent-offtopic-pill">话题范围提示</div>` : ""}
@@ -2585,7 +2585,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                 ? `
               <div class="agent-welcome-hero">
                 <div class="agent-welcome-logo-wrap">
-                  <img src="/icons/icon.svg?v=6" alt="Clotho" class="agent-welcome-logo" />
+                  <img src="/icons/icon.svg?v=7" alt="Clotho" class="agent-welcome-logo" />
                 </div>
                 <h1 class="agent-welcome-title">${escapeHtml(welcomeTitle)}</h1>
                 <p class="agent-welcome-sub">${escapeHtml(welcomeSub)}</p>
@@ -2629,7 +2629,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                 ${retryBarHtml}
                 <div class="agent-msg agent-msg-assistant agent-stream-row ${inFlight && inFlight.streamText ? "" : "hidden"}" data-agent-stream-row>
                   <div class="agent-avatar-mark" aria-hidden="true">
-                    <img src="/icons/icon.svg?v=6" alt="" width="20" height="20" />
+                    <img src="/icons/icon.svg?v=7" alt="" width="20" height="20" />
                   </div>
                   <div class="agent-msg-body">
                     <div class="agent-msg-prose md-body" data-agent-stream-body>${inFlight && inFlight.streamText ? renderMarkdown(inFlight.streamText) : ""}</div>
@@ -2637,7 +2637,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                 </div>
                 <div class="agent-thinking-row ${inFlight && !(inFlight.streamText) ? "" : "hidden"}" data-agent-thinking-row>
                   <div class="agent-avatar-mark" aria-hidden="true">
-                    <img src="/icons/icon.svg?v=6" alt="" width="20" height="20" />
+                    <img src="/icons/icon.svg?v=7" alt="" width="20" height="20" />
                   </div>
                   <div class="agent-thinking-bubble">
                     <span class="agent-thinking-dots"><i></i><i></i><i></i></span>
@@ -2947,11 +2947,11 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                 </div>
               </div>
               <div class="agent-msg agent-msg-assistant agent-stream-row hidden" data-agent-stream-row>
-                <div class="agent-avatar-mark" aria-hidden="true"><img src="/icons/icon.svg?v=6" alt="" width="20" height="20" /></div>
+                <div class="agent-avatar-mark" aria-hidden="true"><img src="/icons/icon.svg?v=7" alt="" width="20" height="20" /></div>
                 <div class="agent-msg-body"><div class="agent-msg-prose md-body" data-agent-stream-body></div></div>
               </div>
               <div class="agent-thinking-row" data-agent-thinking-row>
-                <div class="agent-avatar-mark" aria-hidden="true"><img src="/icons/icon.svg?v=6" alt="" width="20" height="20" /></div>
+                <div class="agent-avatar-mark" aria-hidden="true"><img src="/icons/icon.svg?v=7" alt="" width="20" height="20" /></div>
                 <div class="agent-thinking-bubble">
                   <span class="agent-thinking-dots"><i></i><i></i><i></i></span>
                   <span data-agent-thinking-text>Clotho 正在核对日程、目标与近期负载…</span>

@@ -3133,7 +3133,7 @@
           <div class="agent-sched-popover ${state.agentTodayOrbOpen ? "" : "hidden"}" id="agent-sched-popover" role="dialog" aria-label="Clotho 日程助手">
             <div class="agent-sched-popover-head">
               <div style="display:flex;align-items:center;gap:8px;min-width:0">
-                <img src="/icons/icon.svg?v=6" alt="" width="18" height="18" style="flex-shrink:0" />
+                <img src="/icons/icon.svg?v=7" alt="" width="18" height="18" style="flex-shrink:0" />
                 <strong style="font-size:13.5px;color:var(--text-strong)">日程助手</strong>
                 <span class="badge badge-draft">新建 / 重排</span>
               </div>
