@@ -1,4 +1,4 @@
-/* Clotho — Zen Particle Focus Clock (命运织丝 · 正计时/倒计时/番茄钟 + 粒子汇聚成闪光命运之线特效) */
+/* Clotho — 专注时钟 (Theme-Adaptive Particles + Liquid Glass Digit Morph + Momentum Layout + Bottom-Right Floating Orb) */
 window.ClothoFocusClock = function initClothoFocusClock(ctx) {
   const { request, escapeHtml } = window.ClothoAPI;
   const { CLOSE_ICON_BTN, openModal, closeModal, toast } = window.ClothoUI;
@@ -10,6 +10,7 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
     { id: "countup", label: "正计时", desc: "自由沉浸不设限" },
   ];
 
+  let _orbMounted = false;
   let _activeSession = null; // server focus_session row
   let _silkProfile = null;
   let _minimized = false;
@@ -19,12 +20,33 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
   let _isPaused = false;
   let _dissolving = false;
   let _dissolveStart = 0;
-  let _particles = [];
-  let _haloParticles = [];
+  let _enterStart = 0;
   let _lastRenderedTimeStr = "";
+  let _lastCanvasBgMode = "";
   let _mouse = { x: -9999, y: -9999, active: false };
   let _origTitle = document.title;
   let _onChatCompleteHook = null;
+
+  // Theme particle pools
+  let _enterParticles = []; // Page-shrinks-into-particles burst on enter
+  let _snowFlakes = [];     // Snow theme: crystals drifting onto clock digits & attaching
+  let _orbitStars = [];     // Stars theme: stars orbiting around clock
+  let _clockAnchors = [];   // Sampled surface points on rendered clock digits
+  let _clockRect = null;    // Cached bounding rect of #focus-lg-clock
+  let _dissolvePts = [];    // Unified particles used for Silk Thread completion finale
+
+  function _getThemeBgMode() {
+    const attr = document.documentElement.getAttribute("data-bg-effect");
+    if (attr === "snow" || attr === "stars" || attr === "off") return attr;
+    if (state && (state.bgEffect === "snow" || state.bgEffect === "stars" || state.bgEffect === "off")) {
+      return state.bgEffect;
+    }
+    return "stars";
+  }
+
+  function _isDarkTheme() {
+    return document.documentElement.getAttribute("data-theme") === "dark";
+  }
 
   function _formatMMSS(totalSec) {
     const s = Math.max(0, Math.floor(totalSec));
@@ -51,20 +73,25 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
     return Math.min(1, _elapsedSec / targetSec);
   }
 
+  // Particle count scales steadily upward as focus time increases (noticeable within seconds, lush by 25m)
+  function _getTargetParticleCount() {
+    return Math.min(200, Math.round(18 + Math.sqrt(Math.max(0, _elapsedSec)) * 2.5 + _elapsedSec * 0.065));
+  }
+
   function _playSilkChime() {
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return;
       const ac = new AudioCtx();
       const now = ac.currentTime;
-      const notes = [523.25, 659.25, 783.99, 1046.5]; // C5 E5 G5 C6 gentle harp arpeggio
+      const notes = [523.25, 659.25, 783.99, 1046.5];
       notes.forEach((freq, idx) => {
         const osc = ac.createOscillator();
         const gain = ac.createGain();
         osc.type = "sine";
         osc.frequency.setValueAtTime(freq, now + idx * 0.11);
         gain.gain.setValueAtTime(0.0001, now + idx * 0.11);
-        gain.gain.exponentialRampToValueAtTime(0.09, now + idx * 0.11 + 0.04);
+        gain.gain.exponentialRampToValueAtTime(0.085, now + idx * 0.11 + 0.04);
         gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.11 + 0.85);
         osc.connect(gain);
         gain.connect(ac.destination);
@@ -77,146 +104,145 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
     } catch {}
   }
 
-  function _getParticlePalette() {
-    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
-    const isSnow = (state.bgEffect || "stars") === "snow";
+  function _getPalette(bgMode) {
+    const isDark = _isDarkTheme();
     const tier = (_silkProfile && _silkProfile.tier) || 1;
-    if (isSnow) {
+    if (bgMode === "snow") {
       return {
-        bg: isDark ? "rgba(15, 22, 34, 0.95)" : "rgba(242, 248, 255, 0.96)",
-        primary: isDark ? "#bfe4ff" : "#1d4f82",
-        accent: tier >= 3 ? "#60a5fa" : isDark ? "#e0f2fe" : "#2563eb",
-        silkCore: isDark ? "#ffffff" : "#1e40af",
-        silkGlow: isDark ? "rgba(147, 197, 253, 0.92)" : "rgba(59, 130, 246, 0.75)",
+        flakeFill: isDark ? "#eef7ff" : "#5e92c2",
+        flakeStroke: isDark ? "rgba(224, 242, 254, 0.95)" : "rgba(59, 114, 173, 0.92)",
+        flakeGlow: isDark ? "rgba(186, 230, 253, 0.72)" : "rgba(125, 179, 232, 0.45)",
+        silkCore: isDark ? "#ffffff" : "#1d4ed8",
+        silkGlow: isDark ? "rgba(147, 197, 253, 0.92)" : "rgba(59, 130, 246, 0.72)",
       };
     }
     return {
-      bg: isDark ? "rgba(14, 14, 17, 0.96)" : "rgba(248, 248, 250, 0.97)",
-      primary: isDark ? "#f8fafc" : "#18181b",
-      accent: tier >= 3 ? "#f5c451" : tier >= 2 ? "#cbd5e1" : isDark ? "#e2e8f0" : "#3f3f46",
+      starColors: isDark
+        ? ["#fff9e6", "#f8dfa0", "#e2e8f0", "#fde68a", "#ffffff"]
+        : ["#27272a", "#9a6714", "#52525b", "#b47b1c", "#3f3f46"],
+      starGlow: isDark
+        ? (tier >= 3 ? "rgba(250, 204, 107, 0.75)" : "rgba(248, 250, 252, 0.55)")
+        : "rgba(180, 123, 28, 0.35)",
       silkCore: isDark ? "#fff8dc" : "#18181b",
       silkGlow: isDark ? "rgba(250, 204, 107, 0.95)" : "rgba(217, 119, 6, 0.72)",
     };
   }
 
-  function _sampleDigitTargets(timeStr, canvasW, canvasH) {
-    const off = document.createElement("canvas");
-    const boxW = Math.min(640, Math.max(300, Math.floor(canvasW * 0.62)));
-    const boxH = Math.min(220, Math.max(110, Math.floor(boxW * 0.32)));
-    off.width = boxW;
-    off.height = boxH;
-    const octx = off.getContext("2d");
-    const fontSize = Math.floor(boxH * 0.72);
-    octx.clearRect(0, 0, boxW, boxH);
-    octx.fillStyle = "#ffffff";
-    octx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", sans-serif`;
-    octx.textAlign = "center";
-    octx.textBaseline = "middle";
-    octx.fillText(timeStr, boxW / 2, boxH / 2);
-
-    const img = octx.getImageData(0, 0, boxW, boxH).data;
-    const step = boxW > 460 ? 5 : 4;
-    const pts = [];
-    const offsetX = (canvasW - boxW) / 2;
-    const offsetY = (canvasH - boxH) / 2 - 14;
-    for (let y = 0; y < boxH; y += step) {
-      for (let x = 0; x < boxW; x += step) {
-        const a = img[(y * boxW + x) * 4 + 3];
-        if (a > 128) {
-          pts.push({ x: offsetX + x, y: offsetY + y });
-        }
-      }
-    }
-    // Cap neatly around 480 particles for silky 60fps across all devices
-    if (pts.length > 480) {
-      const stride = pts.length / 480;
-      const slim = [];
-      for (let i = 0; i < 480; i += 1) slim.push(pts[Math.floor(i * stride)]);
-      return slim;
-    }
-    return pts;
+  // ---------- Unified Fixed Bottom-Right Floating Orb ----------
+  function _pickDefaultFocusTask() {
+    const tasks = Array.isArray(state && state.tasks) ? state.tasks : [];
+    const active =
+      tasks.find((t) => t.status === "in_progress") ||
+      tasks.find((t) => t.status === "pending" || t.status === "not_started" || t.status === "todo") ||
+      null;
+    if (!active) return { taskId: null, taskTitle: "", durationMinutes: 25 };
+    const cleanTitle = String(active.title || "").replace(/^\[[^\]]+?[:：]\s*/, "").replace(/\]$/, "").trim() || active.title || "";
+    return {
+      taskId: active.id || null,
+      taskTitle: cleanTitle,
+      durationMinutes: Number(active.duration_minutes || 25) || 25,
+    };
   }
 
-  function _syncParticleTargets(timeStr, canvasW, canvasH) {
-    const targets = _sampleDigitTargets(timeStr, canvasW, canvasH);
-    if (!targets.length) return;
-    const cx = canvasW / 2;
-    const cy = canvasH / 2 - 14;
-    while (_particles.length < targets.length) {
-      const ang = Math.random() * Math.PI * 2;
-      const rad = 110 + Math.random() * 160;
-      _particles.push({
-        x: cx + Math.cos(ang) * rad,
-        y: cy + Math.sin(ang) * rad,
-        vx: 0,
-        vy: 0,
-        tx: cx,
-        ty: cy,
-        size: 1.5 + Math.random() * 1.4,
-        phase: Math.random() * Math.PI * 2,
-        isAccent: Math.random() < 0.28,
-      });
-    }
-    if (_particles.length > targets.length) {
-      _particles.length = targets.length;
-    }
-    for (let i = 0; i < targets.length; i += 1) {
-      _particles[i].tx = targets[i].x;
-      _particles[i].ty = targets[i].y;
-    }
-  }
-
-  function _initHaloParticles(canvasW, canvasH) {
-    const tier = (_silkProfile && _silkProfile.tier) || 1;
-    const count = tier >= 3 ? 130 : 92;
-    const cx = canvasW / 2;
-    const cy = canvasH / 2 - 14;
-    const baseR = Math.min(canvasW, canvasH) * 0.31;
-    _haloParticles = [];
-    for (let i = 0; i < count; i += 1) {
-      const ang = (i / count) * Math.PI * 2;
-      const rOff = (Math.random() - 0.5) * (tier >= 2 ? 24 : 12);
-      _haloParticles.push({
-        ang,
-        radius: baseR + rOff,
-        speed: (0.0022 + Math.random() * 0.0024) * (i % 3 === 0 ? -1 : 1),
-        x: cx + Math.cos(ang) * (baseR + rOff),
-        y: cy + Math.sin(ang) * (baseR + rOff),
-        vx: 0,
-        vy: 0,
-        size: 1.2 + Math.random() * 1.5,
-        phase: Math.random() * Math.PI * 2,
-      });
-    }
-  }
-
-  function _renderTopbarCapsule() {
-    let cap = document.getElementById("clotho-focus-capsule");
-    if (!_activeSession || !_minimized) {
-      if (cap) cap.remove();
+  function _renderFloatingOrb() {
+    let wrap = document.getElementById("clotho-focus-orb-wrap");
+    if (!_orbMounted) {
+      if (wrap) wrap.remove();
       return;
     }
-    if (!cap) {
-      cap = document.createElement("button");
-      cap.type = "button";
-      cap.id = "clotho-focus-capsule";
-      cap.className = "focus-topbar-capsule";
-      cap.title = "点击展开粒子专注时钟";
-      cap.onclick = () => {
-        _minimized = false;
-        _renderTopbarCapsule();
-        _mountZenOverlay();
+
+    if (!wrap) {
+      wrap = document.createElement("div");
+      wrap.id = "clotho-focus-orb-wrap";
+      wrap.className = "focus-orb-wrap";
+      wrap.innerHTML = `
+        <span class="focus-orb-tooltip" id="clotho-focus-orb-tooltip" role="tooltip">专注时钟</span>
+        <button type="button" id="clotho-focus-orb" class="focus-floating-orb" aria-label="打开专注时钟" title="专注时钟">
+          <svg class="focus-orb-ring" viewBox="0 0 56 56" aria-hidden="true">
+            <circle class="focus-orb-ring-bg" cx="28" cy="28" r="24" />
+            <circle class="focus-orb-ring-fg" id="clotho-focus-orb-ring-fg" cx="28" cy="28" r="24" />
+          </svg>
+          <span class="focus-orb-inner" id="clotho-focus-orb-inner"></span>
+        </button>
+      `;
+      document.body.appendChild(wrap);
+
+      const btn = wrap.querySelector("#clotho-focus-orb");
+      btn.onclick = () => {
+        if (_activeSession) {
+          _minimized = false;
+          _renderFloatingOrb();
+          _mountZenOverlay({ animatePageDissolve: true });
+        } else {
+          const def = _pickDefaultFocusTask();
+          openFocusLauncher(def);
+        }
       };
-      const topRight = document.querySelector(".topbar-right");
-      if (topRight) topRight.insertBefore(cap, topRight.firstChild);
-      else document.body.appendChild(cap);
     }
-    const timeStr = _formatMMSS(_getDisplaySeconds());
-    cap.innerHTML = `
-      <span class="focus-cap-dot ${_isPaused ? "is-paused" : ""}"></span>
-      <span class="focus-cap-time">${escapeHtml(timeStr)}</span>
-      <span class="focus-cap-title">${escapeHtml((_activeSession.task_title || "专注中").slice(0, 12))}</span>
-    `;
+
+    const btn = wrap.querySelector("#clotho-focus-orb");
+    const inner = wrap.querySelector("#clotho-focus-orb-inner");
+    const tip = wrap.querySelector("#clotho-focus-orb-tooltip");
+    const ringFg = wrap.querySelector("#clotho-focus-orb-ring-fg");
+
+    const isRunningMinimized = Boolean(_activeSession && _minimized);
+    wrap.classList.toggle("is-running", isRunningMinimized);
+    wrap.classList.toggle("is-paused", isRunningMinimized && _isPaused);
+    wrap.classList.toggle("is-hidden-zen", Boolean(_activeSession && !_minimized));
+
+    if (isRunningMinimized) {
+      const timeStr = _formatMMSS(_getDisplaySeconds());
+      const pct = _getProgressRatio();
+      const circ = 2 * Math.PI * 24; // ~150.796
+      if (ringFg) {
+        ringFg.style.strokeDasharray = `${circ}`;
+        ringFg.style.strokeDashoffset = `${circ * (1 - pct)}`;
+      }
+      const taskLabel = (_activeSession.task_title || "专注中").slice(0, 14);
+      if (tip) tip.textContent = `${taskLabel} · 点击展开专注时钟`;
+      if (btn) {
+        btn.title = `${taskLabel} (${timeStr}) · 点击展开专注时钟`;
+        btn.setAttribute("aria-label", `展开专注时钟，剩余 ${timeStr}`);
+      }
+      if (inner) {
+        inner.innerHTML = `
+          <span class="focus-orb-live-dot ${_isPaused ? "is-paused" : ""}" aria-hidden="true"></span>
+          <span class="focus-orb-live-time">${escapeHtml(timeStr)}</span>
+        `;
+      }
+    } else {
+      if (ringFg) {
+        ringFg.style.strokeDasharray = "151";
+        ringFg.style.strokeDashoffset = "151";
+      }
+      if (tip) tip.textContent = "专注时钟";
+      if (btn) {
+        btn.title = "专注时钟";
+        btn.setAttribute("aria-label", "打开专注时钟");
+      }
+      if (inner) {
+        inner.innerHTML = `
+          <svg class="focus-orb-clock-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="8.5" />
+            <path d="M12 7.5v4.8l3.2 1.9" />
+            <path d="M9.5 2.5h5" />
+          </svg>
+        `;
+      }
+    }
+  }
+
+  function mountFocusOrb() {
+    _orbMounted = true;
+    _renderFloatingOrb();
+  }
+
+  function unmountFocusOrb() {
+    _orbMounted = false;
+    _stopLoops();
+    _unmountOverlayDom();
+    const wrap = document.getElementById("clotho-focus-orb-wrap");
+    if (wrap) wrap.remove();
   }
 
   function _updateDocumentTitle() {
@@ -242,11 +268,364 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
     const ov = document.getElementById("clotho-focus-overlay");
     if (ov) ov.remove();
     document.body.classList.remove("focus-zen-open");
+    _renderFloatingOrb();
   }
 
-  function _mountZenOverlay() {
+  // ---------- Liquid Glass Digit Morph Renderer ----------
+  function _renderLiquidGlassClock(clockEl, timeStr, animate) {
+    if (!clockEl) return;
+    const chars = Array.from(timeStr);
+    const existingSlots = Array.from(clockEl.children);
+
+    if (existingSlots.length !== chars.length) {
+      clockEl.innerHTML = chars
+        .map((ch, idx) => {
+          const isColon = ch === ":";
+          return `
+            <span class="focus-lg-slot ${isColon ? "is-colon" : "is-digit"}" data-slot-idx="${idx}" data-char="${escapeHtml(ch)}">
+              <span class="focus-lg-sheen" aria-hidden="true"></span>
+              <span class="focus-lg-char is-current">${escapeHtml(ch)}</span>
+            </span>
+          `;
+        })
+        .join("");
+      return;
+    }
+
+    chars.forEach((ch, idx) => {
+      const slot = existingSlots[idx];
+      if (!slot) return;
+      const prevChar = slot.getAttribute("data-char");
+      if (prevChar === ch) return;
+      slot.setAttribute("data-char", ch);
+
+      if (!animate) {
+        const cur = slot.querySelector(".focus-lg-char.is-current");
+        if (cur) cur.textContent = ch;
+        return;
+      }
+
+      // Clean any stale leaving nodes
+      slot.querySelectorAll(".focus-lg-char.is-leaving").forEach((el) => el.remove());
+
+      const oldEl = slot.querySelector(".focus-lg-char.is-current");
+      if (oldEl) {
+        oldEl.classList.remove("is-current", "is-entering");
+        oldEl.classList.add("is-leaving");
+        setTimeout(() => {
+          if (oldEl.parentNode === slot) oldEl.remove();
+        }, 460);
+      }
+
+      const newEl = document.createElement("span");
+      newEl.className = "focus-lg-char is-current is-entering";
+      newEl.textContent = ch;
+      slot.appendChild(newEl);
+
+      // Re-trigger Liquid Glass caustic sheen ripple on this digit slot
+      slot.classList.remove("is-morphing");
+      void slot.offsetWidth;
+      slot.classList.add("is-morphing");
+    });
+  }
+
+  // ---------- Sample Exact Glyph Surface Points of #focus-lg-clock (for Snow Attachment) ----------
+  function _sampleClockGlyphAnchors(timeStr, clockEl) {
+    if (!clockEl) return [];
+    const rect = clockEl.getBoundingClientRect();
+    if (!rect || rect.width < 20 || rect.height < 20) return [];
+    _clockRect = rect;
+
+    const cs = window.getComputedStyle(clockEl);
+    const fontSize = parseFloat(cs.fontSize) || 108;
+    const fontWeight = cs.fontWeight || "600";
+    const fontFamily = cs.fontFamily || '-apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif';
+
+    const w = Math.max(40, Math.ceil(rect.width));
+    const h = Math.max(40, Math.ceil(rect.height));
+    const off = document.createElement("canvas");
+    off.width = w;
+    off.height = h;
+    const octx = off.getContext("2d");
+    octx.clearRect(0, 0, w, h);
+    octx.fillStyle = "#ffffff";
+    octx.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
+    octx.textAlign = "center";
+    octx.textBaseline = "middle";
+
+    // Draw each character aligned to its actual DOM slot so snow attaches right onto each digit!
+    const slots = Array.from(clockEl.querySelectorAll(".focus-lg-slot"));
+    if (slots.length === timeStr.length) {
+      slots.forEach((slot, idx) => {
+        const sr = slot.getBoundingClientRect();
+        const localX = sr.left - rect.left + sr.width / 2;
+        const localY = sr.top - rect.top + sr.height / 2;
+        octx.fillText(timeStr[idx], localX, localY);
+      });
+    } else {
+      octx.fillText(timeStr, w / 2, h / 2);
+    }
+
+    const img = octx.getImageData(0, 0, w, h).data;
+    const topEdges = [];
+    const innerPts = [];
+    const stepX = Math.max(3, Math.floor(w / 140));
+    const stepY = Math.max(3, Math.floor(h / 45));
+    const slotBounds = slots.map((s) => {
+      const sr = s.getBoundingClientRect();
+      return { left: sr.left - rect.left, right: sr.right - rect.left };
+    });
+
+    const getSlotIdx = (lx) => {
+      for (let i = 0; i < slotBounds.length; i += 1) {
+        if (lx >= slotBounds[i].left && lx <= slotBounds[i].right) return i;
+      }
+      return -1;
+    };
+
+    for (let x = 2; x < w - 2; x += stepX) {
+      for (let y = 2; y < h - 2; y += stepY) {
+        const a = img[(y * w + x) * 4 + 3];
+        if (a > 120) {
+          const aboveA = img[(Math.max(0, y - stepY) * w + x) * 4 + 3];
+          const pt = {
+            x: rect.left + x,
+            y: rect.top + y,
+            slotIdx: getSlotIdx(x),
+            isTopEdge: aboveA <= 80,
+          };
+          if (pt.isTopEdge) topEdges.push(pt);
+          else innerPts.push(pt);
+        }
+      }
+    }
+
+    // Prioritize top-edge points (70%) + stroke points (30%) so snow visibly perches on top & clings across digits
+    const combined = topEdges.slice();
+    const stride = Math.max(1, Math.floor(innerPts.length / Math.max(40, topEdges.length)));
+    for (let i = 0; i < innerPts.length; i += stride) {
+      combined.push(innerPts[i]);
+    }
+    return combined;
+  }
+
+  // ---------- Page-Shrinks-Into-Particles Burst (Captured Before #app-shell Shrinks) ----------
+  function _capturePageDissolveParticles(bgMode) {
+    if (bgMode === "off") return [];
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const cx = w / 2;
+    const cy = h / 2 - 12;
+    const appShell = document.getElementById("app-shell");
+    const rects = [];
+
+    if (appShell && !appShell.classList.contains("hidden")) {
+      const selectors = ".sidebar, .topbar, .card, .momentum-hero, .agent-composer-box, .task-item, .dash-card, .agent-now-focus-bar";
+      appShell.querySelectorAll(selectors).forEach((el) => {
+        const r = el.getBoundingClientRect();
+        if (r.width > 24 && r.height > 20 && r.bottom > 0 && r.top < h && r.right > 0 && r.left < w) {
+          rects.push(r);
+        }
+      });
+    }
+
+    const total = 128;
+    const pts = [];
+    for (let i = 0; i < total; i += 1) {
+      let sx;
+      let sy;
+      if (rects.length > 0) {
+        const r = rects[i % rects.length];
+        sx = r.left + Math.random() * r.width;
+        sy = r.top + Math.random() * r.height;
+      } else {
+        sx = Math.random() * w;
+        sy = Math.random() * h;
+      }
+      const ang = Math.atan2(sy - cy, sx - cx);
+      const dist = Math.hypot(sx - cx, sy - cy);
+      // Target point around the center clock
+      const targetR = bgMode === "snow" ? 20 + Math.random() * 140 : 120 + Math.random() * 110;
+      const targetAng = ang + (Math.random() - 0.5) * 0.9;
+      pts.push({
+        sx,
+        sy,
+        x: sx,
+        y: sy,
+        tx: cx + Math.cos(targetAng) * targetR,
+        ty: cy + Math.sin(targetAng) * (targetR * 0.62),
+        delay: Math.min(180, (dist / Math.max(w, h)) * 220 + Math.random() * 70),
+        dur: 560 + Math.random() * 260,
+        size: bgMode === "snow" ? 2.4 + Math.random() * 3.4 : 2.2 + Math.random() * 3.2,
+        rot: Math.random() * Math.PI * 2,
+        rotSpeed: (Math.random() - 0.5) * 0.08,
+        colorIdx: i % 5,
+      });
+    }
+    return pts;
+  }
+
+  // ---------- Snow Theme Particle Spawner & Renderer ----------
+  function _pickSnowAnchor() {
+    if (!_clockAnchors.length) {
+      const cx = window.innerWidth / 2;
+      const cy = window.innerHeight / 2 - 20;
+      return { x: cx + (Math.random() - 0.5) * 260, y: cy + (Math.random() - 0.5) * 70, slotIdx: -1, isTopEdge: true };
+    }
+    // 70% prefer top-edge anchors so snow visibly rests on top of digits
+    const preferTop = Math.random() < 0.7;
+    if (preferTop) {
+      const tops = _clockAnchors.filter((a) => a.isTopEdge);
+      if (tops.length) return tops[Math.floor(Math.random() * tops.length)];
+    }
+    return _clockAnchors[Math.floor(Math.random() * _clockAnchors.length)];
+  }
+
+  function _createSnowflake(w, h, startAtTop = true) {
+    const anchor = _pickSnowAnchor();
+    const spreadX = anchor.x + (Math.random() - 0.5) * 180;
+    const startX = Math.max(20, Math.min(w - 20, spreadX));
+    const startY = startAtTop ? -12 - Math.random() * 140 : Math.random() * Math.max(80, anchor.y - 20);
+    return {
+      x: startX,
+      y: startY,
+      tx: anchor.x + (Math.random() - 0.5) * 3,
+      ty: anchor.y + (Math.random() - 0.5) * 2,
+      slotIdx: anchor.slotIdx,
+      state: "falling", // "falling" | "attached" | "melting"
+      vy: 0.72 + Math.random() * 0.92,
+      swayAmp: 0.35 + Math.random() * 0.75,
+      swaySpeed: 0.0014 + Math.random() * 0.0018,
+      phase: Math.random() * Math.PI * 2,
+      r: 2.6 + Math.random() * 4.0,
+      rot: Math.random() * Math.PI * 2,
+      rotSpeed: (Math.random() - 0.5) * 0.025,
+      alpha: 0.01,
+      targetAlpha: 0.65 + Math.random() * 0.33,
+      attachedAt: 0,
+      lifespan: 24000 + Math.random() * 26000,
+    };
+  }
+
+  function _drawSnowflakeCrystal(ctx2d, x, y, r, rot, alpha, pal, isAttached) {
+    ctx2d.save();
+    ctx2d.translate(x, y);
+    ctx2d.rotate(rot);
+    ctx2d.globalAlpha = alpha;
+    ctx2d.strokeStyle = pal.flakeStroke;
+    ctx2d.fillStyle = pal.flakeFill;
+    ctx2d.lineWidth = Math.max(0.8, r * 0.2);
+    ctx2d.lineCap = "round";
+
+    if (isAttached) {
+      ctx2d.shadowColor = pal.flakeGlow;
+      ctx2d.shadowBlur = r * 2.2;
+    }
+
+    // Crisp 6-branch dendritic snowflake crystal
+    for (let b = 0; b < 6; b += 1) {
+      ctx2d.save();
+      ctx2d.rotate((b * Math.PI) / 3);
+      ctx2d.beginPath();
+      ctx2d.moveTo(0, 0);
+      ctx2d.lineTo(0, -r);
+      if (r >= 3.2) {
+        const b1 = -r * 0.58;
+        const arm = r * 0.34;
+        ctx2d.moveTo(0, b1);
+        ctx2d.lineTo(-arm * 0.75, b1 - arm * 0.68);
+        ctx2d.moveTo(0, b1);
+        ctx2d.lineTo(arm * 0.75, b1 - arm * 0.68);
+      }
+      ctx2d.stroke();
+      ctx2d.restore();
+    }
+
+    // Tiny luminous core crystal
+    ctx2d.beginPath();
+    ctx2d.arc(0, 0, Math.max(0.7, r * 0.2), 0, Math.PI * 2);
+    ctx2d.fill();
+    ctx2d.restore();
+  }
+
+  // ---------- Stars Theme Particle Spawner & Renderer ----------
+  function _createOrbitStar(w, h, idx, total) {
+    const rect = _clockRect;
+    const halfW = rect ? rect.width / 2 : 160;
+    const halfH = rect ? rect.height / 2 : 60;
+    const ringTier = Math.random(); // 0..1 radial spread from inner clock halo to outer celestial belt
+    const minRx = halfW + 42;
+    const maxRx = Math.min(w * 0.46, halfW + 255);
+    const minRy = halfH + 54;
+    const maxRy = Math.min(h * 0.42, halfH + 185);
+    const rx = minRx + ringTier * Math.max(36, maxRx - minRx);
+    const ry = minRy + ringTier * Math.max(36, maxRy - minRy);
+    const angle = total > 0 ? (idx / total) * Math.PI * 2 + (Math.random() - 0.5) * 0.5 : Math.random() * Math.PI * 2;
+    // Keplerian feel: outer rings orbit slightly slower
+    const baseSpeed = (0.0042 - ringTier * 0.0022) * (idx % 5 === 0 ? -0.75 : 1);
+    return {
+      rx,
+      ry,
+      angle,
+      speed: baseSpeed * (0.8 + Math.random() * 0.45),
+      tilt: (Math.random() - 0.5) * 0.36,
+      size: 2.6 + Math.pow(Math.random(), 1.35) * 5.2,
+      points: Math.random() < 0.22 ? 8 : 4,
+      phase: Math.random() * Math.PI * 2,
+      twinkleSpeed: 0.0022 + Math.random() * 0.0032,
+      colorIdx: idx % 5,
+      bornAt: performance.now(),
+      x: w / 2,
+      y: h / 2,
+      ox: 0,
+      oy: 0,
+    };
+  }
+
+  function _drawStarShape(ctx2d, x, y, outerR, points, rot, alpha, color, glowColor) {
+    const innerR = outerR * (points === 8 ? 0.28 : 0.24);
+    ctx2d.save();
+    ctx2d.translate(x, y);
+    ctx2d.rotate(rot);
+    ctx2d.globalAlpha = alpha;
+    ctx2d.fillStyle = color;
+    if (outerR >= 4.2) {
+      ctx2d.shadowColor = glowColor;
+      ctx2d.shadowBlur = outerR * 2.4;
+    }
+    ctx2d.beginPath();
+    const totalVerts = points * 2;
+    for (let i = 0; i < totalVerts; i += 1) {
+      const r = i % 2 === 0 ? outerR : innerR;
+      const a = (i * Math.PI) / points - Math.PI / 2;
+      const px = Math.cos(a) * r;
+      const py = Math.sin(a) * r;
+      if (i === 0) ctx2d.moveTo(px, py);
+      else ctx2d.lineTo(px, py);
+    }
+    ctx2d.closePath();
+    ctx2d.fill();
+    ctx2d.restore();
+  }
+
+  // ---------- Main Full-Screen Momentum Focus Clock Overlay ----------
+  function _mountZenOverlay({ animatePageDissolve = true } = {}) {
     if (!_activeSession) return;
-    _unmountOverlayDom();
+
+    // Close any open floating theme picker card cleanly before shrinking page
+    const themeCloseBtn = document.getElementById("btn-theme-picker-close");
+    if (themeCloseBtn) themeCloseBtn.click();
+
+    const bgMode = _getThemeBgMode();
+    _enterParticles = animatePageDissolve ? _capturePageDissolveParticles(bgMode) : [];
+    _enterStart = performance.now();
+    _snowFlakes = [];
+    _orbitStars = [];
+    _clockAnchors = [];
+    _lastCanvasBgMode = bgMode;
+
+    const existing = document.getElementById("clotho-focus-overlay");
+    if (existing) existing.remove();
 
     const tierName = (_silkProfile && _silkProfile.tier_name) || "微光初丝";
     const totalMeters = (_silkProfile && _silkProfile.total_silk_meters) || 0;
@@ -257,40 +636,59 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
     overlay.className = "focus-zen-overlay";
     overlay.setAttribute("role", "dialog");
     overlay.setAttribute("aria-modal", "true");
-    overlay.setAttribute("aria-label", "Clotho 粒子专注时钟");
+    overlay.setAttribute("aria-label", "Clotho 专注时钟");
     overlay.innerHTML = `
-      <canvas id="clotho-focus-canvas" class="focus-zen-canvas"></canvas>
-      <div class="focus-zen-hud-top">
-        <div class="focus-zen-silk-pill">
-          <span class="focus-silk-star">✦</span>
-          <strong>${escapeHtml(tierName)}</strong>
-          <span>· 已织 ${totalMeters} 米星丝</span>
-        </div>
-        <div class="focus-zen-task-banner">
-          <span class="badge badge-draft">${escapeHtml(modeObj.label)}</span>
-          <span class="focus-zen-task-name">${escapeHtml(_activeSession.task_title || "专注时刻")}</span>
-        </div>
-        <div class="focus-zen-top-actions">
-          <button type="button" class="btn btn-sm" id="btn-focus-minimize" title="最小化到顶栏继续计时">收起胶囊</button>
-          <button type="button" class="btn btn-ghost btn-sm" id="btn-focus-abort" title="放弃本次计时">取消</button>
-        </div>
-      </div>
+      <canvas id="clotho-focus-canvas" class="focus-zen-canvas" aria-hidden="true"></canvas>
 
-      <div class="focus-zen-hud-bottom" id="focus-zen-hud-bottom">
-        <button type="button" class="btn btn-sm" id="btn-focus-toggle-pause">${_isPaused ? "继续专注" : "暂停"}</button>
-        ${
-          _activeSession.mode !== "countup"
-            ? `<button type="button" class="btn btn-sm" id="btn-focus-plus5">+5 分钟</button>`
-            : ""
-        }
-        <button type="button" class="btn btn-primary btn-sm" id="btn-focus-complete">完成并织丝结算</button>
+      <div class="focus-zen-stage" id="focus-zen-stage">
+        <div class="focus-zen-meta-pill">
+          <span class="badge badge-draft">${escapeHtml(modeObj.label)}</span>
+          <span class="focus-zen-silk-text">✦ ${escapeHtml(tierName)} · 已织 ${totalMeters} 米</span>
+        </div>
+
+        <div class="focus-lg-clock-wrap">
+          <div id="focus-lg-clock" class="focus-lg-clock" aria-label="当前计时"></div>
+        </div>
+
+        <h2 class="focus-zen-headline">${escapeHtml(_activeSession.task_title || "专注时刻")}</h2>
+
+        <div class="focus-zen-progress-track" aria-hidden="true">
+          <div class="focus-zen-progress-fill" id="focus-zen-progress-fill"></div>
+        </div>
+
+        <div class="focus-zen-controls" id="focus-zen-controls">
+          <button type="button" class="btn btn-sm focus-ctrl-btn" id="btn-focus-toggle-pause">${_isPaused ? "继续专注" : "暂停"}</button>
+          ${
+            _activeSession.mode !== "countup"
+              ? `<button type="button" class="btn btn-sm focus-ctrl-btn" id="btn-focus-plus5">+5 分钟</button>`
+              : ""
+          }
+          <button type="button" class="btn btn-sm focus-ctrl-btn" id="btn-focus-minimize" title="收起为右下角悬浮球并回到页面">收起</button>
+          <button type="button" class="btn btn-primary btn-sm focus-ctrl-btn" id="btn-focus-complete">完成专注</button>
+          <button type="button" class="btn btn-ghost btn-sm focus-ctrl-btn" id="btn-focus-abort" title="放弃本次计时">取消</button>
+        </div>
       </div>
     `;
     document.body.appendChild(overlay);
     document.body.classList.add("focus-zen-open");
+    _renderFloatingOrb();
 
     const canvas = overlay.querySelector("#clotho-focus-canvas");
     const ctx2d = canvas.getContext("2d");
+    const clockEl = overlay.querySelector("#focus-lg-clock");
+    const progressFill = overlay.querySelector("#focus-zen-progress-fill");
+
+    _lastRenderedTimeStr = _formatMMSS(_getDisplaySeconds());
+    _renderLiquidGlassClock(clockEl, _lastRenderedTimeStr, false);
+    if (progressFill) {
+      progressFill.style.transform = `scaleX(${_getProgressRatio()})`;
+    }
+
+    const syncClockGeometry = () => {
+      if (!clockEl || !document.body.contains(overlay)) return;
+      _clockRect = clockEl.getBoundingClientRect();
+      _clockAnchors = _sampleClockGlyphAnchors(_lastRenderedTimeStr, clockEl);
+    };
 
     const resize = () => {
       const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -301,11 +699,12 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
       canvas.style.width = `${w}px`;
       canvas.style.height = `${h}px`;
       ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
-      _lastRenderedTimeStr = _formatMMSS(_getDisplaySeconds());
-      _syncParticleTargets(_lastRenderedTimeStr, w, h);
-      _initHaloParticles(w, h);
+      syncClockGeometry();
     };
     resize();
+    // Re-measure right after layout/transition settles so snow attaches cleanly to digit strokes
+    requestAnimationFrame(() => syncClockGeometry());
+    setTimeout(() => syncClockGeometry(), 360);
 
     const onResize = () => {
       if (!document.body.contains(overlay)) {
@@ -316,6 +715,18 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
     };
     window.addEventListener("resize", onResize);
 
+    const onKeyDown = (e) => {
+      if (!document.body.contains(overlay)) {
+        window.removeEventListener("keydown", onKeyDown);
+        return;
+      }
+      if (e.key === "Escape" && !_dissolving) {
+        e.preventDefault();
+        _minimizeToOrb();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+
     overlay.addEventListener("pointermove", (e) => {
       _mouse.x = e.clientX;
       _mouse.y = e.clientY;
@@ -325,19 +736,18 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
       _mouse.active = false;
     });
 
-    // Bind controls
+    const _minimizeToOrb = () => {
+      _minimized = true;
+      if (_rafId) {
+        cancelAnimationFrame(_rafId);
+        _rafId = null;
+      }
+      _unmountOverlayDom();
+      _renderFloatingOrb();
+    };
+
     const minBtn = overlay.querySelector("#btn-focus-minimize");
-    if (minBtn) {
-      minBtn.onclick = () => {
-        _minimized = true;
-        if (_rafId) {
-          cancelAnimationFrame(_rafId);
-          _rafId = null;
-        }
-        _unmountOverlayDom();
-        _renderTopbarCapsule();
-      };
-    }
+    if (minBtn) minBtn.onclick = _minimizeToOrb;
 
     const pauseBtn = overlay.querySelector("#btn-focus-toggle-pause");
     if (pauseBtn) {
@@ -373,7 +783,7 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
         _activeSession = null;
         _minimized = false;
         _unmountOverlayDom();
-        _renderTopbarCapsule();
+        _renderFloatingOrb();
         _updateDocumentTitle();
         try {
           await request(`/api/focus/${encodeURIComponent(fid)}/finish`, {
@@ -381,7 +791,7 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
             body: JSON.stringify({ cancel: true }),
           });
         } catch {}
-        toast("已取消本次计时", "info");
+        toast("已取消本次专注", "info");
       };
     }
 
@@ -390,36 +800,66 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
       compBtn.onclick = () => triggerSilkThreadCompletion();
     }
 
-    // Main 60fps Zen Particle Animation Loop
+    // Seed initial theme particles immediately (without waiting for second tick)
+    const initTarget = _getTargetParticleCount();
+    if (bgMode === "snow") {
+      for (let i = 0; i < initTarget; i += 1) {
+        _snowFlakes.push(_createSnowflake(window.innerWidth, window.innerHeight, false));
+      }
+    } else if (bgMode === "stars") {
+      for (let i = 0; i < initTarget; i += 1) {
+        _orbitStars.push(_createOrbitStar(window.innerWidth, window.innerHeight, i, initTarget));
+      }
+    }
+
+    // Main 60fps Transparent Theme-Adaptive Particle Loop
     const drawFrame = (ts) => {
       if (!document.body.contains(overlay)) return;
       const w = window.innerWidth;
       const h = window.innerHeight;
-      const pal = _getParticlePalette();
+      const curBgMode = _getThemeBgMode();
+      const pal = _getPalette(curBgMode);
 
+      // Transparent clear — reveals live Starry Sky / Snowfall / Static background underneath!
       ctx2d.clearRect(0, 0, w, h);
-      ctx2d.fillStyle = pal.bg;
-      ctx2d.fillRect(0, 0, w, h);
 
-      const cx = w / 2;
-      const cy = h / 2 - 14;
+      // Handle live theme switches seamlessly
+      if (curBgMode !== _lastCanvasBgMode) {
+        _lastCanvasBgMode = curBgMode;
+        _snowFlakes = [];
+        _orbitStars = [];
+        _enterParticles = [];
+        syncClockGeometry();
+      }
 
+      const cx = _clockRect ? _clockRect.left + _clockRect.width / 2 : w / 2;
+      const cy = _clockRect ? _clockRect.top + _clockRect.height / 2 : h / 2 - 20;
+
+      // ---------- Finale: Luminous Silk Thread Convergence ----------
       if (_dissolving) {
-        // Signature Effect: Particles converge into ONE shimmering luminous Clotho silk line, then dissolve!
         const dt = ts - _dissolveStart;
-        const gatherDur = 1150;
-        const fadeDur = 850;
+        if (curBgMode === "off") {
+          // Static theme: clean quiet fade with zero particles
+          if (dt >= 420) {
+            _completeAfterDissolve();
+            return;
+          }
+          _rafId = requestAnimationFrame(drawFrame);
+          return;
+        }
+
+        const gatherDur = 1050;
+        const fadeDur = 780;
         const gatherT = Math.min(1, dt / gatherDur);
         const fadeT = dt > gatherDur ? Math.min(1, (dt - gatherDur) / fadeDur) : 0;
         const lineY = h / 2;
-        const lineSpan = w * (0.68 + gatherT * 0.14 + fadeT * 0.12);
-        const lineLeft = cx - lineSpan / 2;
+        const lineSpan = w * (0.64 + gatherT * 0.16 + fadeT * 0.12);
+        const lineLeft = w / 2 - lineSpan / 2;
         const alpha = Math.max(0, 1 - fadeT * fadeT);
 
-        const allPts = _particles.concat(_haloParticles);
-        const totalN = Math.max(1, allPts.length);
+        const totalN = Math.max(1, _dissolvePts.length);
         for (let i = 0; i < totalN; i += 1) {
-          const p = allPts[i];
+          const p = _dissolvePts[i];
           const frac = i / totalN;
           const targetX = lineLeft + frac * lineSpan;
           const targetY = lineY + Math.sin(frac * Math.PI * 6 + ts * 0.012) * (1 - gatherT) * 14;
@@ -428,15 +868,14 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
 
           const sparkle = 0.65 + 0.35 * Math.sin(ts * 0.02 + p.phase * 3);
           ctx2d.globalAlpha = alpha * sparkle;
-          ctx2d.fillStyle = i % 3 === 0 ? pal.silkCore : pal.accent;
+          ctx2d.fillStyle = i % 3 === 0 ? pal.silkCore : pal.silkGlow;
           ctx2d.beginPath();
-          ctx2d.arc(p.x, p.y, (p.size || 1.8) * (1 - fadeT * 0.55), 0, Math.PI * 2);
+          ctx2d.arc(p.x, p.y, (p.size || 2) * (1 - fadeT * 0.55), 0, Math.PI * 2);
           ctx2d.fill();
         }
 
-        // Draw the radiant horizontal Clotho Silk Thread forming along the center axis
-        if (gatherT > 0.35) {
-          const lineStrength = Math.min(1, (gatherT - 0.35) / 0.5) * alpha;
+        if (gatherT > 0.34) {
+          const lineStrength = Math.min(1, (gatherT - 0.34) / 0.5) * alpha;
           ctx2d.save();
           ctx2d.globalAlpha = lineStrength;
           const grad = ctx2d.createLinearGradient(lineLeft, lineY, lineLeft + lineSpan, lineY);
@@ -446,9 +885,8 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
           grad.addColorStop(0.82, pal.silkGlow);
           grad.addColorStop(1, "rgba(255,255,255,0)");
 
-          // Soft outer luminous halo
           ctx2d.strokeStyle = grad;
-          ctx2d.lineWidth = Math.max(1, (7 - fadeT * 5.5) * lineStrength);
+          ctx2d.lineWidth = Math.max(1, (6.5 - fadeT * 5) * lineStrength);
           ctx2d.shadowColor = pal.silkGlow;
           ctx2d.shadowBlur = 22;
           ctx2d.beginPath();
@@ -456,8 +894,7 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
           ctx2d.lineTo(lineLeft + lineSpan, lineY);
           ctx2d.stroke();
 
-          // Crisp radiant inner filament
-          ctx2d.lineWidth = Math.max(0.8, 2.2 * (1 - fadeT * 0.6));
+          ctx2d.lineWidth = Math.max(0.8, 2 * (1 - fadeT * 0.6));
           ctx2d.strokeStyle = pal.silkCore;
           ctx2d.beginPath();
           ctx2d.moveTo(lineLeft + lineSpan * 0.08, lineY);
@@ -475,79 +912,208 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
         return;
       }
 
-      // Active Focus Timer: update digit targets when second ticks
+      // ---------- Sync Liquid Glass Clock DOM on Time Change ----------
       const nowStr = _formatMMSS(_getDisplaySeconds());
       if (nowStr !== _lastRenderedTimeStr) {
+        const prevStr = _lastRenderedTimeStr;
         _lastRenderedTimeStr = nowStr;
-        _syncParticleTargets(nowStr, w, h);
-      }
-
-      // Draw subtle circular orbital progress arc
-      const progress = _getProgressRatio();
-      const ringR = Math.min(w, h) * 0.31;
-      ctx2d.save();
-      ctx2d.strokeStyle = pal.accent;
-      ctx2d.globalAlpha = 0.14;
-      ctx2d.lineWidth = 1.5;
-      ctx2d.beginPath();
-      ctx2d.arc(cx, cy, ringR, 0, Math.PI * 2);
-      ctx2d.stroke();
-
-      ctx2d.globalAlpha = 0.72;
-      ctx2d.lineWidth = 2.4;
-      ctx2d.lineCap = "round";
-      ctx2d.beginPath();
-      ctx2d.arc(cx, cy, ringR, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
-      ctx2d.stroke();
-      ctx2d.restore();
-
-      // Update & render orbital halo particles
-      for (let i = 0; i < _haloParticles.length; i += 1) {
-        const hp = _haloParticles[i];
-        if (!_isPaused) hp.ang += hp.speed;
-        const tx = cx + Math.cos(hp.ang) * hp.radius;
-        const ty = cy + Math.sin(hp.ang) * hp.radius;
-        hp.x += (tx - hp.x) * 0.08;
-        hp.y += (ty - hp.y) * 0.08;
-        const glow = 0.35 + 0.45 * Math.sin(ts * 0.003 + hp.phase);
-        ctx2d.globalAlpha = glow;
-        ctx2d.fillStyle = pal.accent;
-        ctx2d.beginPath();
-        ctx2d.arc(hp.x, hp.y, hp.size, 0, Math.PI * 2);
-        ctx2d.fill();
-      }
-
-      // Update & render luminous clock digit particles
-      for (let i = 0; i < _particles.length; i += 1) {
-        const p = _particles[i];
-        const wobbleX = Math.sin(ts * 0.0024 + p.phase) * 0.9;
-        const wobbleY = Math.cos(ts * 0.0021 + p.phase) * 0.9;
-        p.vx += (p.tx + wobbleX - p.x) * 0.095;
-        p.vy += (p.ty + wobbleY - p.y) * 0.095;
-
-        if (_mouse.active) {
-          const dx = p.x - _mouse.x;
-          const dy = p.y - _mouse.y;
-          const d2 = dx * dx + dy * dy;
-          if (d2 > 1 && d2 < 6800) {
-            const f = (1 - Math.sqrt(d2) / 82) * 3.2;
-            p.vx += (dx / Math.sqrt(d2)) * f;
-            p.vy += (dy / Math.sqrt(d2)) * f;
+        _renderLiquidGlassClock(clockEl, nowStr, true);
+        if (progressFill) {
+          progressFill.style.transform = `scaleX(${_getProgressRatio()})`;
+        }
+        // Refresh glyph surface anchors for snow attachment; gently detach flakes only on changed digits!
+        if (curBgMode === "snow") {
+          const changedSlots = new Set();
+          for (let i = 0; i < Math.max(prevStr.length, nowStr.length); i += 1) {
+            if (prevStr[i] !== nowStr[i]) changedSlots.add(i);
+          }
+          syncClockGeometry();
+          for (let i = 0; i < _snowFlakes.length; i += 1) {
+            const f = _snowFlakes[i];
+            if (f.state === "attached" && changedSlots.has(f.slotIdx)) {
+              // Flutter loose and re-target the new digit
+              const nextAnchor = _pickSnowAnchor();
+              f.state = "falling";
+              f.tx = nextAnchor.x + (Math.random() - 0.5) * 3;
+              f.ty = nextAnchor.y + (Math.random() - 0.5) * 2;
+              f.slotIdx = nextAnchor.slotIdx;
+              f.y = Math.min(f.y - 12, f.ty - 36);
+            }
           }
         }
-        p.vx *= 0.78;
-        p.vy *= 0.78;
-        p.x += p.vx;
-        p.y += p.vy;
-
-        const pulse = 0.74 + 0.26 * Math.sin(ts * 0.004 + p.phase);
-        ctx2d.globalAlpha = pulse;
-        ctx2d.fillStyle = p.isAccent ? pal.accent : pal.primary;
-        ctx2d.beginPath();
-        ctx2d.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-        ctx2d.fill();
       }
-      ctx2d.globalAlpha = 1;
+
+      // ---------- Render Page-Shrinks-Into-Particles Enter Swirl ----------
+      if (_enterParticles.length > 0 && curBgMode !== "off") {
+        const elapsedEnter = ts - _enterStart;
+        let aliveCount = 0;
+        for (let i = 0; i < _enterParticles.length; i += 1) {
+          const ep = _enterParticles[i];
+          const localT = (elapsedEnter - ep.delay) / ep.dur;
+          if (localT >= 1) continue;
+          aliveCount += 1;
+          if (localT < 0) continue;
+          // Cubic ease-in-out inward convergence with gentle swirl
+          const ease = 1 - Math.pow(1 - localT, 3);
+          const swirl = Math.sin(localT * Math.PI) * 26 * (i % 2 === 0 ? 1 : -1);
+          const curX = ep.sx + (ep.tx - ep.sx) * ease + swirl * (1 - ease);
+          const curY = ep.sy + (ep.ty - ep.sy) * ease - Math.sin(localT * Math.PI) * 18;
+          const alpha = localT < 0.2 ? localT / 0.2 : Math.max(0, 1 - (localT - 0.2) / 0.8);
+          ep.rot += ep.rotSpeed;
+          if (curBgMode === "snow") {
+            _drawSnowflakeCrystal(ctx2d, curX, curY, ep.size, ep.rot, alpha * 0.9, pal, false);
+          } else {
+            const col = pal.starColors[ep.colorIdx % pal.starColors.length];
+            _drawStarShape(ctx2d, curX, curY, ep.size, 4, ep.rot, alpha * 0.92, col, pal.starGlow);
+          }
+        }
+        if (aliveCount === 0) _enterParticles = [];
+      }
+
+      // ---------- Theme 3: Static ("off") -> Zero Particles ----------
+      if (curBgMode === "off") {
+        _rafId = requestAnimationFrame(drawFrame);
+        return;
+      }
+
+      const desiredCount = _getTargetParticleCount();
+
+      // ---------- Theme 1: Snow -> Snowflakes Drift Down & Attach Onto Time Digits ----------
+      if (curBgMode === "snow") {
+        if (!_clockAnchors.length) syncClockGeometry();
+
+        // Grow snowflake population steadily as focus time increases
+        while (_snowFlakes.length < desiredCount) {
+          _snowFlakes.push(_createSnowflake(w, h, true));
+        }
+
+        let attachedCount = 0;
+        for (let i = 0; i < _snowFlakes.length; i += 1) {
+          if (_snowFlakes[i].state === "attached") attachedCount += 1;
+        }
+        const maxAttached = Math.floor(desiredCount * 0.68);
+
+        for (let i = 0; i < _snowFlakes.length; i += 1) {
+          const f = _snowFlakes[i];
+
+          if (f.state === "falling") {
+            f.alpha = Math.min(f.targetAlpha, f.alpha + 0.025);
+            if (!_isPaused) {
+              const dy = f.ty - f.y;
+              const dx = f.tx - f.x;
+              // Gently guide snowflake onto its digit anchor as it approaches the clock
+              const pull = dy < 160 ? 0.032 : 0.008;
+              const sway = Math.sin(ts * f.swaySpeed + f.phase) * f.swayAmp;
+              f.x += dx * pull + sway;
+              f.y += Math.max(0.55, Math.min(f.vy * 1.35, dy > 0 ? f.vy : f.vy * 1.4));
+              f.rot += f.rotSpeed;
+
+              // Pointer breeze pushes falling flakes softly
+              if (_mouse.active) {
+                const mdx = f.x - _mouse.x;
+                const mdy = f.y - _mouse.y;
+                const md2 = mdx * mdx + mdy * mdy;
+                if (md2 > 1 && md2 < 6400) {
+                  const md = Math.sqrt(md2);
+                  f.x += (mdx / md) * (1 - md / 80) * 2.2;
+                  f.y += (mdy / md) * (1 - md / 80) * 1.2;
+                }
+              }
+
+              // Attach cleanly when reaching digit anchor (or respawn if passed below clock)
+              if (Math.hypot(f.tx - f.x, f.ty - f.y) <= 6.5 && attachedCount < maxAttached) {
+                f.state = "attached";
+                f.attachedAt = ts;
+                attachedCount += 1;
+              } else if (f.y > h + 24 || (dy < -28 && attachedCount >= maxAttached)) {
+                const fresh = _createSnowflake(w, h, true);
+                _snowFlakes[i] = fresh;
+                continue;
+              }
+            }
+            _drawSnowflakeCrystal(ctx2d, f.x, f.y, f.r, f.rot, f.alpha, pal, false);
+          } else if (f.state === "attached") {
+            // Soft spring lock onto digit stroke + subtle frost sparkle
+            f.x += (f.tx - f.x) * 0.18;
+            f.y += (f.ty - f.y) * 0.18;
+            const glint = 0.78 + 0.22 * Math.sin(ts * 0.0035 + f.phase);
+            const age = ts - f.attachedAt;
+            if (age > f.lifespan && attachedCount > Math.max(12, maxAttached - 8)) {
+              f.state = "melting";
+            }
+            _drawSnowflakeCrystal(ctx2d, f.x, f.y, f.r * 0.94, f.rot, f.targetAlpha * glint, pal, true);
+          } else {
+            // Gentle melt-out then recycle to top so snow continuously falls
+            f.alpha -= 0.015;
+            if (f.alpha <= 0.02) {
+              _snowFlakes[i] = _createSnowflake(w, h, true);
+              continue;
+            }
+            _drawSnowflakeCrystal(ctx2d, f.x, f.y, f.r * 0.9, f.rot, f.alpha, pal, true);
+          }
+        }
+      }
+
+      // ---------- Theme 2: Stars -> Celestial Stars Orbiting Around the Clock ----------
+      if (curBgMode === "stars") {
+        while (_orbitStars.length < desiredCount) {
+          _orbitStars.push(_createOrbitStar(w, h, _orbitStars.length, desiredCount));
+        }
+
+        for (let i = 0; i < _orbitStars.length; i += 1) {
+          const s = _orbitStars[i];
+          if (!_isPaused) s.angle += s.speed;
+
+          // Tilted elliptical orbit around the centered Liquid Glass clock
+          const ux = Math.cos(s.angle) * s.rx;
+          const uy = Math.sin(s.angle) * s.ry;
+          const cosT = Math.cos(s.tilt);
+          const sinT = Math.sin(s.tilt);
+          const tx = cx + ux * cosT - uy * sinT;
+          const ty = cy + ux * sinT + uy * cosT;
+
+          // Subtle pointer ripple
+          if (_mouse.active) {
+            const mdx = tx - _mouse.x;
+            const mdy = ty - _mouse.y;
+            const md2 = mdx * mdx + mdy * mdy;
+            if (md2 > 1 && md2 < 8100) {
+              const md = Math.sqrt(md2);
+              const push = (1 - md / 90) * 18;
+              s.ox += ((mdx / md) * push - s.ox) * 0.14;
+              s.oy += ((mdy / md) * push - s.oy) * 0.14;
+            } else {
+              s.ox *= 0.92;
+              s.oy *= 0.92;
+            }
+          } else {
+            s.ox *= 0.92;
+            s.oy *= 0.92;
+          }
+
+          s.x = tx + s.ox;
+          s.y = ty + s.oy;
+
+          // Smooth birth bloom for newly added stars as focus time grows
+          const birthT = Math.min(1, (ts - s.bornAt) / 720);
+          const birthScale = birthT < 1 ? 0.2 + 0.8 * (1 - Math.pow(1 - birthT, 3)) : 1;
+          const depthScale = 0.82 + 0.24 * Math.sin(s.angle);
+          const twinkle = 0.52 + 0.48 * Math.sin(ts * s.twinkleSpeed + s.phase);
+          const col = pal.starColors[s.colorIdx % pal.starColors.length];
+
+          _drawStarShape(
+            ctx2d,
+            s.x,
+            s.y,
+            s.size * birthScale * depthScale,
+            s.points,
+            s.angle * 0.35,
+            birthT * twinkle,
+            col,
+            pal.starGlow
+          );
+        }
+      }
 
       _rafId = requestAnimationFrame(drawFrame);
     };
@@ -566,11 +1132,39 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
     _playSilkChime();
     if (_minimized) {
       _minimized = false;
-      _renderTopbarCapsule();
-      _mountZenOverlay();
+      _renderFloatingOrb();
+      _mountZenOverlay({ animatePageDissolve: false });
     }
-    const hudBot = document.getElementById("focus-zen-hud-bottom");
-    if (hudBot) hudBot.style.opacity = "0";
+
+    // Collect active theme particles (or generate a subtle burst around clock) to converge into the silk thread
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const cx = w / 2;
+    const cy = h / 2;
+    _dissolvePts = [];
+    const bgMode = _getThemeBgMode();
+    if (bgMode === "snow") {
+      _snowFlakes.forEach((f) => {
+        _dissolvePts.push({ x: f.x, y: f.y, size: Math.min(3.2, f.r * 0.65), phase: f.phase });
+      });
+    } else if (bgMode === "stars") {
+      _orbitStars.forEach((s) => {
+        _dissolvePts.push({ x: s.x, y: s.y, size: Math.min(3.2, s.size * 0.55), phase: s.phase });
+      });
+    }
+    while (bgMode !== "off" && _dissolvePts.length < 90) {
+      const a = Math.random() * Math.PI * 2;
+      const r = 40 + Math.random() * 190;
+      _dissolvePts.push({
+        x: cx + Math.cos(a) * r,
+        y: cy + Math.sin(a) * (r * 0.55),
+        size: 1.8 + Math.random() * 1.4,
+        phase: Math.random() * Math.PI * 2,
+      });
+    }
+
+    const stage = document.getElementById("focus-zen-stage");
+    if (stage) stage.classList.add("is-dissolving");
   }
 
   async function _completeAfterDissolve() {
@@ -583,12 +1177,11 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
     _minimized = false;
     _onChatCompleteHook = null;
     _unmountOverlayDom();
-    _renderTopbarCapsule();
+    _renderFloatingOrb();
     _updateDocumentTitle();
 
     if (!finishedSession) return;
 
-    // If launched from Today Agent Chat, smoothly hand off reflection right inside chat!
     if (typeof chatHook === "function") {
       try {
         const res = await request(`/api/focus/${encodeURIComponent(finishedSession.id)}/finish`, {
@@ -601,17 +1194,16 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
       } catch {}
     }
 
-    // Otherwise show a serene Reflection Check-in Modal to record thoughts & auto-update task status!
     const mins = Math.max(1, Math.round(finalElapsed / 60));
     openModal(
       `
       <div class="card-header">
-        <h2 class="card-title">✦ 已织成 ${mins} 米星丝 · 记录本次感想</h2>
+        <h2 class="card-title">专注完成 · 已累计 ${mins} 分钟</h2>
         ${CLOSE_ICON_BTN}
       </div>
       <div class="focus-reflect-modal">
         <p class="page-sub" style="margin:0 0 12px">
-          刚完成「<strong>${escapeHtml(finishedSession.task_title || "专注时刻")}</strong>」的沉浸专注。写一句感想或点选状态，Clotho 会自动更新日程并沉淀成长值。
+          刚完成「<strong>${escapeHtml(finishedSession.task_title || "专注时刻")}</strong>」的专注。写一句感想或点选状态，Clotho 会自动更新日程并沉淀成长值。
         </p>
         <div class="focus-reflect-chips">
           <button type="button" class="chip-btn active" data-rf-status="done" data-rf-text="全部搞定，做得很顺手！">全部搞定</button>
@@ -653,7 +1245,7 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
         });
         _silkProfile = res.silk || _silkProfile;
         closeModal();
-        toast(`✦ 织丝结算完成！累计 ${(_silkProfile && _silkProfile.total_silk_meters) || mins} 米星丝`, "success");
+        toast(`专注已结算，累计 ${(_silkProfile && _silkProfile.total_silk_meters) || mins} 米专注记录`, "success");
         if (typeof onFocusFinished === "function") onFocusFinished(res);
       } catch (err) {
         toast((err && err.message) || "结算失败", "error");
@@ -670,7 +1262,7 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
       if (!_activeSession || _isPaused || _dissolving) return;
       _elapsedSec += 1;
       _updateDocumentTitle();
-      if (_minimized) _renderTopbarCapsule();
+      if (_minimized) _renderFloatingOrb();
       if (_activeSession.mode !== "countup" && _getDisplaySeconds() <= 0) {
         triggerSilkThreadCompletion();
       }
@@ -686,9 +1278,8 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
     _minimized = false;
     _dissolving = false;
     _onChatCompleteHook = onChatComplete;
-    _renderTopbarCapsule();
     _updateDocumentTitle();
-    _mountZenOverlay();
+    _mountZenOverlay({ animatePageDissolve: true });
     _startTickLoop();
   }
 
@@ -705,7 +1296,7 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
     openModal(
       `
       <div class="card-header">
-        <h2 class="card-title">✦ 开启命运织丝 · 粒子专注时钟</h2>
+        <h2 class="card-title">专注时钟</h2>
         ${CLOSE_ICON_BTN}
       </div>
       <div class="focus-launcher-body">
@@ -749,7 +1340,7 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
 
         <div class="form-row" style="justify-content:flex-end;margin-top:16px">
           <button type="button" class="btn btn-sm" id="btn-focus-launch-cancel">取消</button>
-          <button type="button" class="btn btn-primary btn-sm" id="btn-focus-launch-go">进入沉浸粒子时钟</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-focus-launch-go">开启专注时钟</button>
         </div>
       </div>
       `
@@ -799,6 +1390,7 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
   }
 
   async function restoreActiveFocusClockIfRunning() {
+    mountFocusOrb();
     try {
       const st = await request("/api/focus/status");
       _silkProfile = st.silk || null;
@@ -806,19 +1398,38 @@ window.ClothoFocusClock = function initClothoFocusClock(ctx) {
         _activeSession = st.active_session;
         _elapsedSec = Number(_activeSession.live_elapsed_seconds || 0);
         _isPaused = _activeSession.status === "paused";
-        _minimized = true; // Restore gently as topbar capsule without hijacking screen on reload!
-        _renderTopbarCapsule();
+        _minimized = true; // Restore gently into bottom-right floating orb without hijacking screen on reload
+        _renderFloatingOrb();
         _updateDocumentTitle();
         _startTickLoop();
       }
     } catch {}
   }
 
-  return {
+  function getDebugState() {
+    const bgMode = _getThemeBgMode();
+    return {
+      running: Boolean(_activeSession),
+      minimized: _minimized,
+      bgMode,
+      elapsedSec: _elapsedSec,
+      targetParticleCount: _getTargetParticleCount(),
+      snowCount: _snowFlakes.length,
+      snowAttachedCount: _snowFlakes.filter((f) => f.state === "attached").length,
+      starCount: _orbitStars.length,
+    };
+  }
+
+  const api = {
     openFocusLauncher,
     launchDirect,
     triggerSilkThreadCompletion,
     restoreActiveFocusClockIfRunning,
+    mountFocusOrb,
+    unmountFocusOrb,
     isRunning: () => Boolean(_activeSession),
+    getDebugState,
   };
+  window.__clothoFocusClock = api;
+  return api;
 };

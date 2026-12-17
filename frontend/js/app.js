@@ -899,6 +899,8 @@
         openFocusLauncher: () => {},
         launchDirect: () => {},
         restoreActiveFocusClockIfRunning: () => {},
+        mountFocusOrb: () => {},
+        unmountFocusOrb: () => {},
       };
 
   const _appCtx = {
@@ -1211,6 +1213,9 @@
   function showLogin(errText = "") {
     if (typeof _clearActiveViewPush === "function") _clearActiveViewPush();
     if (typeof unmountAgentEdgeChrome === "function") unmountAgentEdgeChrome();
+    if (_focusClockApi && typeof _focusClockApi.unmountFocusOrb === "function") {
+      _focusClockApi.unmountFocusOrb();
+    }
     resetClientUserState();
     document.getElementById("app-shell").classList.add("hidden");
     document.getElementById("login-screen").classList.remove("hidden");
@@ -2984,7 +2989,7 @@
                 <div class="agent-now-focus-title">${escapeHtml(splitTaskTagAndTitle(focusTask.title || "").title)}</div>
               </div>
               <div class="agent-focus-btns">
-                <button type="button" class="btn btn-sm" id="agent-focus-clock-btn" title="开启沉浸粒子专注时钟">✦ 粒子专注</button>
+                <button type="button" class="btn btn-sm" id="agent-focus-clock-btn" title="开启专注时钟">专注时钟</button>
                 ${
                   focusTask.status !== "in_progress"
                     ? `<button type="button" class="btn btn-sm" id="agent-focus-start">开始做</button>`

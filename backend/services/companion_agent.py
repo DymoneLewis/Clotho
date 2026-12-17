@@ -371,7 +371,7 @@ def try_handle_today_companion_turn(
         next_state.pop("awaiting_reflection_task_id", None)
         return {
             "intent": "companion_focus_started",
-            "reply": f"好嘞！已为你开启「{target_task['title']}」的粒子专注时钟（当前织丝境界：**{silk['tier_name']}**）。专注结束后直接对我说「结束了」或点击时钟完成即可。",
+            "reply": f"好嘞！已为你开启「{target_task['title']}」的专注时钟（当前织丝境界：**{silk['tier_name']}**）。专注结束后直接对我说「结束了」或点击时钟完成即可。",
             "companion_card": {
                 "type": "focus_started",
                 "task": {
@@ -489,7 +489,7 @@ def try_handle_today_companion_turn(
                 f"已按此刻（{proposal['window_start']}）为你自动重排好今日日程（更新至 **v{ver['version_num']}**），"
                 f"{mem_hint}共安排 {len(kept)} 项任务"
                 + (f"（温和顺延 {len(overflow)} 项至明日）" if overflow else "")
-                + (f"。第一项建议先做「**{next_task['title']}**」，准备好就点下方按钮或直接说「开始吧」开启粒子专注时钟！" if next_task else "。")
+                + (f"。第一项建议先做「**{next_task['title']}**」，准备好就点下方按钮或直接说「开始吧」开启专注时钟！" if next_task else "。")
             )
             return {
                 "intent": "companion_reschedule_applied",

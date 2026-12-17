@@ -493,7 +493,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
             nextT
               ? `<div class="agent-draft-footer">
                    <span class="agent-draft-hint">准备好先推「${escapeHtml(nextT.title)}」了吗？</span>
-                   <button type="button" class="btn btn-primary btn-sm" data-comp-open-focus="${escapeHtml(nextT.id)}" data-comp-focus-title="${escapeHtml(nextT.title)}" data-comp-focus-dur="${escapeHtml(String(nextT.duration_minutes || 25))}">✦ 开启粒子专注时钟</button>
+                   <button type="button" class="btn btn-primary btn-sm" data-comp-open-focus="${escapeHtml(nextT.id)}" data-comp-focus-title="${escapeHtml(nextT.title)}" data-comp-focus-dur="${escapeHtml(String(nextT.duration_minutes || 25))}">开启专注时钟</button>
                  </div>`
               : ""
           }
@@ -544,14 +544,14 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
         <div class="agent-draft-card companion-card">
           <div class="agent-draft-head">
             <div>
-              <div class="agent-draft-kicker">命运织丝 · 粒子专注时钟进行中</div>
+              <div class="agent-draft-kicker">专注时钟进行中</div>
               <h3 class="agent-draft-title">${escapeHtml(t.title || "专注时刻")}</h3>
             </div>
             <span class="badge badge-approved">${escapeHtml(silk.tier_name || "微光初丝")} · ${silk.total_silk_meters || 0}m</span>
           </div>
           <div class="agent-draft-footer" style="margin-top:8px;padding-top:10px">
-            <span class="agent-draft-hint">完成后对我说「结束了」，或直接在粒子时钟里点完成</span>
-            <button type="button" class="btn btn-primary btn-sm" data-comp-open-focus="${escapeHtml(t.id || "")}" data-comp-focus-title="${escapeHtml(t.title || "")}" data-comp-focus-dur="${escapeHtml(String(t.duration_minutes || 25))}">展开粒子时钟</button>
+            <span class="agent-draft-hint">完成后对我说「结束了」，或直接在专注时钟里点完成</span>
+            <button type="button" class="btn btn-primary btn-sm" data-comp-open-focus="${escapeHtml(t.id || "")}" data-comp-focus-title="${escapeHtml(t.title || "")}" data-comp-focus-dur="${escapeHtml(String(t.duration_minutes || 25))}">展开专注时钟</button>
           </div>
         </div>
       `;
