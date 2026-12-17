@@ -1129,20 +1129,24 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     const pushLeft = direction === "left";
     const mainArea = container.closest(".main-area") || document.body;
     const rect = container.getBoundingClientRect();
+    const cs = window.getComputedStyle(container);
     const origScroll = container.querySelector("[data-agent-chat-scroll]");
     const savedInnerScroll = origScroll ? origScroll.scrollTop : 0;
 
-    // 1. Freeze outgoing view inside a viewport-aligned overlay (zero blank frame while async fetch runs!)
+    // 1. Freeze outgoing view at exact pixel-for-pixel screen position & padding (ZERO upward lift / shift!)
     const overlay = document.createElement("div");
     overlay.className = "clotho-push-overlay";
-    overlay.style.top = `${Math.max(0, rect.top)}px`;
-    overlay.style.left = `${rect.left}px`;
-    overlay.style.width = `${rect.width}px`;
-    overlay.style.height = `${Math.max(rect.height, window.innerHeight - Math.max(0, rect.top))}px`;
 
     const ghost = document.createElement("div");
     ghost.className = "clotho-push-outgoing";
-    ghost.style.width = "100%";
+    ghost.style.top = `${rect.top}px`;
+    ghost.style.left = `${rect.left}px`;
+    ghost.style.width = `${rect.width}px`;
+    ghost.style.height = `${rect.height}px`;
+    ghost.style.paddingTop = cs.paddingTop;
+    ghost.style.paddingRight = cs.paddingRight;
+    ghost.style.paddingBottom = cs.paddingBottom;
+    ghost.style.paddingLeft = cs.paddingLeft;
     ghost.innerHTML = container.innerHTML;
     // Strip duplicate IDs in visual ghost so real DOM queries inside renderNextFn never hit the ghost
     ghost.querySelectorAll("[id]").forEach((node) => node.removeAttribute("id"));
