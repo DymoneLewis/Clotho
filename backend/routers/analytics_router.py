@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Set
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from backend.auth import require_auth
+from backend.auth import is_current_context_user_admin, require_admin, require_auth
 from backend.database import DEFAULT_SOP_PERSONA, db, new_id, utc_now_iso
 from backend.services.llm_router import LLMError
 from backend.services.notifier import notifier
@@ -178,7 +178,7 @@ def get_settings():
     return {
         "settings": all_cfg,
         "default_sop_persona": DEFAULT_SOP_PERSONA,
-        "scheduler_jobs": sop_scheduler.list_jobs(),
+        "scheduler_jobs": sop_scheduler.list_jobs() if is_current_context_user_admin() else [],
     }
 
 
@@ -250,7 +250,7 @@ def update_settings(payload: SettingsUpdate):
     return get_settings()
 
 
-@router.get("/scheduler/jobs")
+@router.get("/scheduler/jobs", dependencies=[Depends(require_admin)])
 def get_scheduler_jobs():
     return {"jobs": sop_scheduler.list_jobs()}
 

@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+import json
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 
 from backend.auth import (
+    ADMIN_ROSTER_SETTING_KEY,
     create_access_token,
     hash_user_password,
     is_admin_identity,
+    require_admin,
     require_auth_payload,
     verify_password,
     verify_user_password,
@@ -364,6 +367,75 @@ def api_reset_password_by_recovery_key(body: PasswordResetByRecoveryKeyBody, req
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+class AdminRosterUpdateRequest(BaseModel):
+    usernames: List[str] = Field(default_factory=list)
+
+
+@router.get("/admins", dependencies=[Depends(require_admin)])
+def get_admin_roster(payload: dict = Depends(require_auth_payload)):
+    actor = _resolve_user_from_payload(payload)
+    actor_uname_lower = actor["username"].strip().lower()
+    with db.auth_session() as conn:
+        rows = conn.execute("SELECT * FROM users ORDER BY created_at ASC").fetchall()
+    users = []
+    admins: List[str] = []
+    for r in rows:
+        u = _serialize_user(r)
+        uname_l = u["username"].strip().lower()
+        locked = uname_l == "owner" or uname_l == actor_uname_lower
+        if u["is_admin"]:
+            admins.append(u["username"])
+        users.append(
+            {
+                "id": u["id"],
+                "username": u["username"],
+                "display_name": u["display_name"],
+                "is_admin": u["is_admin"],
+                "is_locked": locked,
+                "lock_reason": "内置主管理员" if uname_l == "owner" else ("当前登录账号" if uname_l == actor_uname_lower else ""),
+            }
+        )
+    return {"admins": admins, "users": users}
+
+
+@router.put("/admins", dependencies=[Depends(require_admin)])
+def update_admin_roster(body: AdminRosterUpdateRequest, payload: dict = Depends(require_auth_payload)):
+    actor = _resolve_user_from_payload(payload)
+    actor_uname_lower = actor["username"].strip().lower()
+    requested_lower = {str(u).strip().lower() for u in (body.usernames or []) if str(u).strip()}
+    # Always preserve root owner and currently acting admin to prevent self-lockout
+    requested_lower.add("owner")
+    requested_lower.add(actor_uname_lower)
+
+    now = utc_now_iso()
+    with db.auth_session() as conn:
+        rows = conn.execute("SELECT id, username, role FROM users ORDER BY created_at ASC").fetchall()
+        valid_by_lower = {str(r["username"]).strip().lower(): r for r in rows}
+        selected_usernames: List[str] = []
+        for uname_l, row in valid_by_lower.items():
+            is_sel = uname_l in requested_lower
+            if is_sel:
+                selected_usernames.append(str(row["username"]))
+            cur_role = str(row["role"] or "member").strip().lower()
+            if row["id"] == "usr_owner" or uname_l == "owner":
+                target_role = "owner"
+            else:
+                target_role = "admin" if is_sel else "member"
+            if target_role != cur_role:
+                conn.execute("UPDATE users SET role = ?, updated_at = ? WHERE id = ?", (target_role, now, row["id"]))
+
+        conn.execute(
+            """
+            INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+            """,
+            (ADMIN_ROSTER_SETTING_KEY, json.dumps(selected_usernames, ensure_ascii=False), now),
+        )
+
+    auth_logger.info("Admin roster updated by=%s admins=%s", actor["username"], selected_usernames)
+    return get_admin_roster(payload)
 
 
 @router.get("/users")

@@ -604,13 +604,9 @@
   function isCurrentUserAdmin() {
     const p = state.userProfile;
     if (!p) return false;
+    if (typeof p.is_admin === "boolean") return p.is_admin;
     const uname = String(p.username || "").trim().toLowerCase();
-    return Boolean(
-      p.is_admin ||
-      String(p.role || "").trim().toLowerCase() === "admin" ||
-      uname === "dymone" ||
-      uname === "owner"
-    );
+    return Boolean(String(p.role || "").trim().toLowerCase() === "admin" || uname === "owner");
   }
 
   function initTheme() {

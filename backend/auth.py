@@ -94,11 +94,68 @@ def require_auth(payload: dict = Depends(_extract_token)) -> str:
     return str(payload.get("sub", "owner"))
 
 
+import json
+from typing import List, Optional, Set
+
+ADMIN_ROSTER_SETTING_KEY = "admin_usernames"
+
+
+def get_configured_admin_usernames() -> Optional[Set[str]]:
+    """Return explicitly saved lowercase admin usernames from central DB, or None if not configured yet."""
+    from backend.database import db
+
+    try:
+        with db.auth_session() as conn:
+            row = conn.execute(
+                "SELECT value FROM settings WHERE key = ?",
+                (ADMIN_ROSTER_SETTING_KEY,),
+            ).fetchone()
+            if row and row["value"]:
+                parsed = json.loads(row["value"])
+                if isinstance(parsed, list):
+                    names = {str(x).strip().lower() for x in parsed if str(x).strip()}
+                    names.add("owner")
+                    return names
+    except Exception:
+        pass
+    return None
+
+
+def get_effective_admin_usernames() -> Set[str]:
+    configured = get_configured_admin_usernames()
+    if configured is not None:
+        return configured
+    return set(settings.admin_usernames) | {"owner"}
+
+
 def is_admin_identity(username: Optional[str], role: Optional[str] = None) -> bool:
+    uname = (username or "").strip().lower()
+    if not uname:
+        return False
+    if uname == "owner":
+        return True
+    configured = get_configured_admin_usernames()
+    if configured is not None:
+        return uname in configured
     if (role or "").strip().lower() == "admin":
         return True
-    uname = (username or "").strip().lower()
-    return bool(uname and uname in settings.admin_usernames)
+    return uname in settings.admin_usernames
+
+
+def is_current_context_user_admin() -> bool:
+    from backend.database import OWNER_USER_ID, db, get_current_user_id
+
+    uid = get_current_user_id()
+    if uid == OWNER_USER_ID:
+        return True
+    try:
+        with db.auth_session() as conn:
+            row = conn.execute("SELECT username, role FROM users WHERE id = ?", (uid,)).fetchone()
+        if row:
+            return is_admin_identity(row["username"], row["role"])
+    except Exception:
+        pass
+    return False
 
 
 def require_admin(payload: dict = Depends(_extract_token)) -> dict:
@@ -115,6 +172,6 @@ def require_admin(payload: dict = Depends(_extract_token)) -> dict:
     if not row or not is_admin_identity(row["username"], row["role"]):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="权限不足：仅管理员账号（Dymone / owner）可查看或操作系统运行日志。",
+            detail="权限不足：仅管理员账号可访问或操作此功能。",
         )
     return payload

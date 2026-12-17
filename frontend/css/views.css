@@ -5673,3 +5673,185 @@
   font-size: 13.5px;
   color: var(--text-strong);
 }
+
+/* =========================================================================
+ * Admin Roster Multi-Select Dropdown Picker (管理员名单下拉多选选择器)
+ * ========================================================================= */
+.admin-ms-wrap {
+  position: relative;
+  width: 100%;
+}
+.admin-ms-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-control, var(--border-strong));
+  background: var(--glass-bg-subtle, var(--surface));
+  cursor: pointer;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.admin-ms-trigger:hover,
+.admin-ms-wrap.is-open .admin-ms-trigger {
+  border-color: var(--text-strong);
+}
+.admin-ms-trigger:focus-visible {
+  outline: none;
+  border-color: var(--focus-ring-solid);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+.admin-ms-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+.admin-ms-placeholder {
+  font-size: 13px;
+  color: var(--text-faint);
+}
+.admin-ms-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-strong);
+  font-size: 12.5px;
+  font-weight: 560;
+  line-height: 1.3;
+}
+.admin-ms-tag.is-locked {
+  border-color: var(--border);
+  background: var(--surface-subtle);
+}
+.admin-ms-lock {
+  color: var(--text-faint);
+  font-size: 12px;
+  line-height: 1;
+}
+.admin-ms-tag-rm {
+  border: none;
+  background: transparent;
+  padding: 0 2px;
+  margin: 0 -2px 0 0;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.admin-ms-tag-rm:hover {
+  color: var(--danger);
+}
+.admin-ms-chevron {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.admin-ms-wrap.is-open .admin-ms-chevron {
+  transform: rotate(180deg);
+}
+.admin-ms-dropdown {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 150;
+  border-radius: 14px;
+  border: 1px solid var(--glass-border, var(--border-strong));
+  background: var(--modal-bg, var(--surface));
+  backdrop-filter: saturate(185%) blur(24px);
+  -webkit-backdrop-filter: saturate(185%) blur(24px);
+  box-shadow: var(--glass-shadow-float);
+  overflow: hidden;
+}
+.admin-ms-search-row {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.admin-ms-search {
+  height: 32px;
+  font-size: 12.5px;
+}
+.admin-ms-options {
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.admin-ms-opt {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: none;
+  background: transparent;
+  color: var(--text-strong);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+.admin-ms-opt:hover:not(.is-locked) {
+  background: var(--surface-hover);
+}
+.admin-ms-opt.is-selected {
+  background: var(--surface-active);
+}
+.admin-ms-opt.is-locked {
+  cursor: default;
+  opacity: 0.85;
+}
+.admin-ms-check {
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+  border: 1.5px solid var(--border-control, var(--border-strong));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+.admin-ms-opt.is-selected .admin-ms-check {
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+}
+.admin-ms-opt-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+.admin-ms-opt-main strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+.admin-ms-opt-main small {
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.admin-ms-empty {
+  padding: 16px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}

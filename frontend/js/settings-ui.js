@@ -62,7 +62,8 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
         { id: "storage_sync", label: "数据存储与云同步" },
         { id: "security", label: "安全与加密" },
         { id: "backup_export", label: "备份与导出" },
-        { id: "scheduler_jobs", label: "后台活跃定时任务" },
+        { id: "admin_roster", label: "管理员名单", adminOnly: true },
+        { id: "scheduler_jobs", label: "后台活跃定时任务", adminOnly: true },
         { id: "logs", label: "运行日志", adminOnly: true },
       ],
     },
@@ -83,13 +84,14 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     storage_sync: { group: "security_ops", anchor: "storage_sync" },
     security: { group: "security_ops", anchor: "security" },
     backup_export: { group: "security_ops", anchor: "backup_export" },
+    admin_roster: { group: "security_ops", anchor: "admin_roster" },
     scheduler_jobs: { group: "security_ops", anchor: "scheduler_jobs" },
     logs: { group: "security_ops", anchor: "logs" },
   };
 
   function resolveSettingsGroupAndAnchor(rawTab, isAdmin) {
     const mapped = LEGACY_TAB_TO_GROUP[rawTab] || { group: "system", anchor: null };
-    if (mapped.anchor === "logs" && !isAdmin) {
+    if ((mapped.anchor === "logs" || mapped.anchor === "scheduler_jobs" || mapped.anchor === "admin_roster") && !isAdmin) {
       return { group: "security_ops", anchor: "security" };
     }
     return mapped;
@@ -147,6 +149,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       storage_sync: () => renderStorageSyncSettingsTab(document.getElementById("sec-body-storage_sync")),
       security: () => renderSecuritySettingsTab(document.getElementById("sec-body-security")),
       backup_export: () => renderBackupExportSettingsTab(document.getElementById("sec-body-backup_export")),
+      admin_roster: () => renderAdminRosterSettingsTab(document.getElementById("sec-body-admin_roster")),
       scheduler_jobs: () => renderSchedulerJobsSettingsTab(document.getElementById("sec-body-scheduler_jobs")),
       logs: () => renderLogsSettingsTab(document.getElementById("sec-body-logs")),
     };
@@ -2495,9 +2498,211 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     });
   }
 
+  async function renderAdminRosterSettingsTab(targetEl = null) {
+    const body = targetEl || document.getElementById("sec-body-admin_roster") || document.getElementById("settings-body");
+    if (!body || !isCurrentUserAdmin()) return;
+
+    let rosterUsers = [];
+    try {
+      const res = await request("/api/auth/admins");
+      rosterUsers = Array.isArray(res && res.users) ? res.users : [];
+    } catch (err) {
+      if (!document.body.contains(body)) return;
+      body.innerHTML = `<div class="card"><div class="empty-state">${escapeHtml((err && err.message) || "加载管理员名单失败")}</div></div>`;
+      return;
+    }
+    if (state.view !== "settings" || !document.body.contains(body)) return;
+
+    const selectedSet = new Set(rosterUsers.filter((u) => u.is_admin).map((u) => u.username));
+    let dropdownOpen = false;
+    let searchKw = "";
+
+    body.innerHTML = `
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">管理员名单 ${renderInfoTip("管理员可查看后台活跃定时任务、系统运行日志、配置 GitHub 反馈仓库以及管理管理员名单。内置主管理员与当前登录账号受保护，不可移除。")}</h2>
+          <span class="badge badge-draft" id="admin-ms-count-badge">已选 ${selectedSet.size} 人</span>
+        </div>
+        <p class="page-sub" style="margin:0 0 12px">从当前系统已注册用户名中选择授予管理员权限的账号，保存后立即生效。</p>
+
+        <div class="admin-ms-wrap" id="admin-ms-wrap">
+          <div class="admin-ms-trigger" id="admin-ms-trigger" role="combobox" aria-haspopup="listbox" aria-expanded="false" tabindex="0">
+            <div class="admin-ms-tags" id="admin-ms-tags"></div>
+            <svg class="admin-ms-chevron" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+          </div>
+
+          <div class="admin-ms-dropdown hidden" id="admin-ms-dropdown" role="listbox" aria-multiselectable="true" aria-label="选择管理员用户名">
+            <div class="admin-ms-search-row">
+              <input type="text" id="admin-ms-search" class="input admin-ms-search" placeholder="搜索用户名或昵称…" autocomplete="off" />
+            </div>
+            <div class="admin-ms-options" id="admin-ms-options"></div>
+          </div>
+        </div>
+
+        <div class="form-row" style="justify-content:space-between;align-items:center;margin-top:14px">
+          <span class="page-sub" style="margin:0;font-size:12px">共 ${rosterUsers.length} 个系统账号</span>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-save-admin-roster">保存管理员名单</button>
+        </div>
+      </div>
+    `;
+
+    const wrapEl = document.getElementById("admin-ms-wrap");
+    const triggerEl = document.getElementById("admin-ms-trigger");
+    const tagsEl = document.getElementById("admin-ms-tags");
+    const dropdownEl = document.getElementById("admin-ms-dropdown");
+    const searchEl = document.getElementById("admin-ms-search");
+    const optionsEl = document.getElementById("admin-ms-options");
+    const countBadge = document.getElementById("admin-ms-count-badge");
+
+    const setDropdown = (open) => {
+      dropdownOpen = Boolean(open);
+      if (dropdownEl) dropdownEl.classList.toggle("hidden", !dropdownOpen);
+      if (wrapEl) wrapEl.classList.toggle("is-open", dropdownOpen);
+      if (triggerEl) triggerEl.setAttribute("aria-expanded", dropdownOpen ? "true" : "false");
+      if (dropdownOpen && searchEl) {
+        setTimeout(() => searchEl.focus(), 20);
+      }
+    };
+
+    const renderTags = () => {
+      if (!tagsEl) return;
+      const ordered = rosterUsers.filter((u) => selectedSet.has(u.username));
+      if (countBadge) countBadge.textContent = `已选 ${ordered.length} 人`;
+      if (!ordered.length) {
+        tagsEl.innerHTML = `<span class="admin-ms-placeholder">点击选择系统管理员用户名…</span>`;
+        return;
+      }
+      tagsEl.innerHTML = ordered
+        .map(
+          (u) => `
+          <span class="admin-ms-tag ${u.is_locked ? "is-locked" : ""}" title="${u.is_locked ? escapeHtml(u.lock_reason || "受保护账号") : escapeHtml(u.display_name || u.username)}">
+            <span>${escapeHtml(u.username)}</span>
+            ${
+              u.is_locked
+                ? `<span class="admin-ms-lock" aria-label="受保护">•</span>`
+                : `<button type="button" class="admin-ms-tag-rm" data-rm-admin="${escapeHtml(u.username)}" aria-label="移除 ${escapeHtml(u.username)}">×</button>`
+            }
+          </span>`
+        )
+        .join("");
+
+      tagsEl.querySelectorAll("[data-rm-admin]").forEach((btn) => {
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          const uname = btn.dataset.rmAdmin;
+          selectedSet.delete(uname);
+          renderTags();
+          renderOptions();
+        };
+      });
+    };
+
+    const renderOptions = () => {
+      if (!optionsEl) return;
+      const kw = searchKw.trim().toLowerCase();
+      const filtered = rosterUsers.filter((u) => {
+        if (!kw) return true;
+        return u.username.toLowerCase().includes(kw) || (u.display_name || "").toLowerCase().includes(kw);
+      });
+      if (!filtered.length) {
+        optionsEl.innerHTML = `<div class="admin-ms-empty">未匹配到对应用户名</div>`;
+        return;
+      }
+      optionsEl.innerHTML = filtered
+        .map((u) => {
+          const checked = selectedSet.has(u.username);
+          const showNick = u.display_name && u.display_name !== u.username;
+          return `
+            <button type="button" class="admin-ms-opt ${checked ? "is-selected" : ""} ${u.is_locked ? "is-locked" : ""}" role="option" aria-selected="${checked ? "true" : "false"}" data-opt-admin="${escapeHtml(u.username)}">
+              <span class="admin-ms-check" aria-hidden="true">${checked ? "✓" : ""}</span>
+              <span class="admin-ms-opt-main">
+                <strong>${escapeHtml(u.username)}</strong>
+                ${showNick ? `<small>${escapeHtml(u.display_name)}</small>` : ""}
+              </span>
+              ${u.is_locked ? `<span class="badge badge-draft">${escapeHtml(u.lock_reason || "受保护")}</span>` : ""}
+            </button>
+          `;
+        })
+        .join("");
+
+      optionsEl.querySelectorAll("[data-opt-admin]").forEach((btn) => {
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          const uname = btn.dataset.optAdmin;
+          const uObj = rosterUsers.find((x) => x.username === uname);
+          if (!uObj || uObj.is_locked) return;
+          if (selectedSet.has(uname)) selectedSet.delete(uname);
+          else selectedSet.add(uname);
+          renderTags();
+          renderOptions();
+        };
+      });
+    };
+
+    renderTags();
+    renderOptions();
+
+    if (triggerEl) {
+      triggerEl.onclick = () => setDropdown(!dropdownOpen);
+      triggerEl.onkeydown = (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          setDropdown(!dropdownOpen);
+        } else if (e.key === "Escape") {
+          setDropdown(false);
+        }
+      };
+    }
+
+    if (searchEl) {
+      searchEl.oninput = () => {
+        searchKw = searchEl.value || "";
+        renderOptions();
+      };
+      searchEl.onclick = (e) => e.stopPropagation();
+    }
+
+    const onOutsideClick = (e) => {
+      if (!document.body.contains(wrapEl)) {
+        document.removeEventListener("click", onOutsideClick);
+        return;
+      }
+      if (dropdownOpen && !wrapEl.contains(e.target)) {
+        setDropdown(false);
+      }
+    };
+    document.addEventListener("click", onOutsideClick);
+
+    const saveBtn = document.getElementById("btn-save-admin-roster");
+    if (saveBtn) {
+      saveBtn.onclick = async () => {
+        saveBtn.disabled = true;
+        saveBtn.textContent = "保存中…";
+        try {
+          const res = await request("/api/auth/admins", {
+            method: "PUT",
+            body: JSON.stringify({ usernames: Array.from(selectedSet) }),
+          });
+          rosterUsers = Array.isArray(res && res.users) ? res.users : rosterUsers;
+          selectedSet.clear();
+          rosterUsers.filter((u) => u.is_admin).forEach((u) => selectedSet.add(u.username));
+          renderTags();
+          renderOptions();
+          setDropdown(false);
+          toast(`管理员名单已更新（共 ${selectedSet.size} 位管理员）`, "success");
+        } catch (err) {
+          toast((err && err.message) || "保存管理员名单失败", "error");
+        } finally {
+          saveBtn.disabled = false;
+          saveBtn.textContent = "保存管理员名单";
+        }
+      };
+    }
+  }
+
   async function renderSchedulerJobsSettingsTab(targetEl = null) {
     const body = targetEl || document.getElementById("sec-body-scheduler_jobs") || document.getElementById("settings-body");
-    if (!body) return;
+    if (!body || !isCurrentUserAdmin()) return;
     let jobs = state.schedulerJobs || [];
     try {
       const sRes = await request("/api/settings");
