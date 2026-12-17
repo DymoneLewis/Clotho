@@ -3026,12 +3026,13 @@
   align-items: flex-start;
 }
 .guide-blog-article {
-  padding: 40px 48px 56px;
+  padding: 28px 32px 42px;
 }
 .guide-article-header {
-  max-width: 780px;
-  margin: 0 auto 36px;
-  padding-bottom: 28px;
+  width: 100%;
+  max-width: none;
+  margin: 0 0 26px;
+  padding-bottom: 22px;
   border-bottom: 1px solid var(--border);
 }
 .guide-article-kicker {
@@ -3041,20 +3042,20 @@
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--text-muted);
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 .guide-article-title {
-  margin: 0 0 14px;
-  font-size: clamp(26px, 3vw, 34px);
+  margin: 0 0 12px;
+  font-size: clamp(26px, 3vw, 32px);
   font-weight: 750;
   line-height: 1.22;
   letter-spacing: -0.025em;
   color: var(--text-strong);
 }
 .guide-article-lead {
-  margin: 0 0 18px;
-  font-size: 15.5px;
-  line-height: 1.8;
+  margin: 0 0 14px;
+  font-size: 15px;
+  line-height: 1.78;
   color: var(--text);
 }
 .guide-article-meta {
@@ -3064,7 +3065,7 @@
   gap: 8px;
   font-size: 12.5px;
   color: var(--text-muted);
-  margin-bottom: 20px;
+  margin-bottom: 16px;
 }
 .guide-article-actions {
   display: flex;
@@ -3072,8 +3073,9 @@
   gap: 10px;
 }
 .guide-article-content {
-  max-width: 780px;
-  margin: 0 auto;
+  width: 100%;
+  max-width: none;
+  margin: 0;
 }
 .guide-chapter {
   scroll-margin-top: 86px;
@@ -3081,7 +3083,7 @@
 .guide-chapter-divider {
   border: none;
   border-top: 1px solid var(--border);
-  margin: 42px 0 34px;
+  margin: 30px 0 24px;
 }
 .guide-chapter-head {
   display: flex;
