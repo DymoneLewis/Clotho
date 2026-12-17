@@ -453,7 +453,7 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
                 <span>附带客户端环境信息</span>
                 ${renderInfoTip("仅包含主题模式、交互模式、视口尺寸、语言与系统平台，不包含任何个人日程、目标或密码信息。")}
               </label>
-              <button type="submit" class="btn btn-primary" id="btn-fb-submit">提交并创建 Issue</button>
+              <button type="submit" class="btn btn-primary" id="btn-fb-submit">提交</button>
             </div>
           </form>
         </section>
@@ -609,7 +609,7 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
           toast((err && err.message) || "提交反馈失败", "error");
         } finally {
           submitBtn.disabled = false;
-          submitBtn.textContent = "提交并创建 Issue";
+          submitBtn.textContent = "提交";
         }
       };
     }

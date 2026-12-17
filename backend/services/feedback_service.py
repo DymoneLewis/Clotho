@@ -220,12 +220,17 @@ async def test_github_connection(repo: Optional[str] = None, token: Optional[str
             has_issues = bool(data.get("has_issues", True))
             if not has_issues:
                 return {"ok": False, "detail": f"仓库 {target_repo} 未开启 Issues 功能，请先在 GitHub 仓库设置中启用 Issues。", "repo": target_repo}
+            perms = data.get("permissions") or {}
+            # Fine-grained PATs scoped to "Public Repositories (read-only)" return push=false/triage=false
+            note = ""
+            if isinstance(perms, dict) and not perms.get("push") and not perms.get("admin") and not perms.get("triage"):
+                note = "（提醒：若使用 Fine-grained Token，请确保已选择 Only select repositories 勾选该仓库，且 Repository permissions → Issues 设为 Read and write，否则提交会报 403。）"
             return {
                 "ok": True,
                 "repo": data.get("full_name") or target_repo,
                 "private": bool(data.get("private", False)),
                 "open_issues_count": int(data.get("open_issues_count") or 0),
-                "detail": f"连接成功！已连通仓库 {data.get('full_name') or target_repo}，可直接创建 Issue。",
+                "detail": f"已连通仓库 {data.get('full_name') or target_repo}。{note}",
             }
         if resp.status_code in (401, 403):
             return {"ok": False, "detail": f"GitHub Token 鉴权失败（HTTP {resp.status_code}），请确认 Token 未过期且具备该仓库 Issues: Read and write 权限。", "repo": target_repo}
@@ -276,6 +281,13 @@ async def _push_item_to_github(item: Dict[str, Any], cfg: Dict[str, Any]) -> Dic
             err_msg = str(resp.json().get("message") or "")
         except Exception:
             err_msg = resp.text[:160]
+        if resp.status_code == 403 and "not accessible by personal access token" in err_msg.lower():
+            err_msg = (
+                "Token 缺少该仓库的 Issues 写入权限（HTTP 403）。"
+                "请在 GitHub Fine-grained Token 设置中：① Repository access 选择「Only select repositories」并勾选目标仓库（不能选 Public Repositories read-only）；"
+                "② Repository permissions → Issues 改为「Read and write」。"
+            )
+            return {"ok": False, "sync_status": "failed", "error": err_msg}
         return {
             "ok": False,
             "sync_status": "failed",
