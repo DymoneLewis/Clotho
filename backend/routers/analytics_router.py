@@ -159,6 +159,7 @@ class SettingsUpdate(BaseModel):
     notification_config: Optional[Dict[str, Any]] = None
     appearance_config: Optional[Dict[str, Any]] = None
     sync_config: Optional[Dict[str, Any]] = None
+    agent_quick_prompts: Optional[Dict[str, Any]] = None
     sop_persona: Optional[str] = None
 
 
@@ -197,6 +198,7 @@ def update_settings(payload: SettingsUpdate):
         "notification_config",
         "appearance_config",
         "sync_config",
+        "agent_quick_prompts",
         "sop_persona",
     ):
         val = getattr(payload, field)

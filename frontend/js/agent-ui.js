@@ -6,6 +6,8 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     PACING_MODE_META,
     showConfirmDialog,
     showDiscardReasonDialog,
+    openModal,
+    closeModal,
     toast,
     getTimeGreeting,
     defaultPeriodForAgentLevel,
@@ -47,8 +49,34 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       docLabel: "计划草案",
       defaultLevel: "week",
       levelOptions: ["day", "week", "month", "year"],
-      welcomeSub: "告诉我你最近想推的事或者哪天比较忙，我帮你结合现有目标出三档方案；右侧边缘书签可随时翻页查阅最新计划。",
+      welcomeSub: "告诉我你最近想推的事或者哪天比较忙，我帮你结合现有目标出三档方案；右侧边缘书签可随时查阅最新计划。",
       placeholder: "说说这段时间想重点做什么、或者哪天比较忙（支持 Markdown，Enter 发送）…",
+      icebreakersByLevel: {
+        day: [
+          { title: "按当前精力排好今天", text: "帮我结合活跃目标和今天实际状态，排一份节奏舒服的今日时间块清单。" },
+          { title: "高能上午 + 轻松下午", text: "今天上午精力最好，把最重要的 P0 放上午深度推进，下午留给沟通和收尾。" },
+          { title: "半天临时占满后的精简日计划", text: "今天有临时事务占了半天，帮我挑最核心的 1–2 件事出硬核、普通、休闲三档日计划。" },
+          { title: "提前为明天打一份清爽草稿", text: "结合今天没做完的事项和本周 OKR，提前帮我排好明天的三档时间安排。" },
+        ],
+        week: [
+          { title: "优先拉齐本周落后的 OKR", text: "帮我排一下这周的计划吧，优先把进度落后的目标往前推一推，每天别塞太满。" },
+          { title: "留足缓冲的抗打断周计划", text: "最近总有突发状况插进来，帮我排一份留有空档、不容易崩的弹性周计划。" },
+          { title: "工作日轻量 + 周末集中推进", text: "工作日每天只有 1–2 小时可自由支配，周末能投入半天，按这个节奏帮我拆解周计划。" },
+          { title: "从拖延中温和重启本周", text: "前几天落下了不少任务，想先用最轻松的节奏把本周推进感找回来。" },
+        ],
+        month: [
+          { title: "把本月里程碑拆到 4 周", text: "帮我把本月的几个核心目标拆成 4 周可验收的阶段交付物和清晰截止节点。" },
+          { title: "兼顾主业忙碌与个人成长", text: "这个月工作项目比较忙，但不想丢下运动和个人学习，帮我做一份不焦虑的月度分配。" },
+          { title: "本月冲刺与减法取舍", text: "帮我盘点本月各目标进度，标出必须保底冲刺的 P0 和可以主动延后的低优项。" },
+          { title: "基于上月执行率做月度三档规划", text: "结合上个月的真实完成情况，给我出硬核、普通、休闲三档本月推进计划。" },
+        ],
+        year: [
+          { title: "年度 Q1–Q4 四季度路线图", text: "帮我把今年的年度目标按四个季度拆成清晰里程碑，确保每个季度都有可见产出。" },
+          { title: "工作 / 健康 / 个人技能全年平衡", text: "今年想同时兼顾职业跃迁、身体健康和长期技能积累，帮我规划全年的节奏重点。" },
+          { title: "年度大方向做减法与聚焦", text: "今年想做的事情太多，帮我筛选出最值得押注的 3 条主线并排定年度推进顺序。" },
+          { title: "长期技能一万小时年度蓄力", text: "我想在今年为核心领域打下扎实基础，帮我估算全年可投入小时数并拆出月度里程碑。" },
+        ],
+      },
       icebreakers: [
         { title: "先帮我把这周的节奏理一理", text: "帮我排一下这周的计划吧，优先把进度落后的目标往前推一推，每天别塞太满。" },
         { title: "最近老被临时事情打断", text: "最近总有突发状况插进来，帮我排一份留有空档、不容易崩的周计划。" },
@@ -61,8 +89,28 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       docLabel: "目标 OKR",
       defaultLevel: "year",
       levelOptions: ["year", "month", "week"],
-      welcomeSub: "不用自己凑标准模板，随便说说你的想法，我用选择题帮你理清量化指标；右侧书签默认展示你的年度目标，随时翻页查看。",
+      welcomeSub: "不用自己凑标准模板，随便说说你的想法，我用选择题帮你理清量化指标；右侧书签默认展示你的年度目标，随时查阅。",
       placeholder: "想到什么目标或方向随便聊聊就行（支持 Markdown，Enter 发送）…",
+      icebreakersByLevel: {
+        year: [
+          { title: "工作、副业和健康都想顾上", text: "今年工作想再进一步，也想坚持运动和学点新东西，但老觉得时间不够分，帮我定一份靠谱的年度目标。" },
+          { title: "把模糊愿景梳理成年度 OKR", text: "我脑子里有今年大概想做的方向，你问我几道选择题帮我梳理成可量化的年度 OKR 吧。" },
+          { title: "年度想做的太多，帮我做减法", text: "每年列一堆目标最后都坚持不下来，帮我看看今年哪些必须聚焦、哪些先放放。" },
+          { title: "下班后 1 小时的全年成长目标", text: "工作日只有晚上 1 小时，周末能抽半天，想稳稳拿下一门核心技能，帮我定年度指标。" },
+        ],
+        month: [
+          { title: "从年度目标拆出本月核心 KR", text: "结合我现有的年度目标，帮我拆出这个月最值得推进的 2–3 个月度关键结果。" },
+          { title: "这个月想集中突破一件事", text: "这个月不想摊子铺太大，想集中精力啃下一块硬骨头，帮我定清月度验收标准。" },
+          { title: "忙碌月份的轻量保底目标", text: "这个月临时事务和出差比较多，帮我定一份不焦虑、能稳稳达成的月度保底目标。" },
+          { title: "补齐上月落后的目标进度", text: "上个月有几个 KR 进度落后了，帮我看看这个月该怎么重新定目标权重。" },
+        ],
+        week: [
+          { title: "把月度目标拆成本周小里程碑", text: "帮我承接当前月度目标，定出这周结束时能清晰验收的 2–3 个周度目标。" },
+          { title: "本周先破零启动一个拖延项", text: "有一件事拖了好久一直没开张，帮我定一个门槛极低、这周必能迈出第一步的周目标。" },
+          { title: "本周精力有限，只保最关键指标", text: "这周状态一般，帮我只保留 1–2 个高权重周度 KR，把其余指标先降档。" },
+          { title: "给本周定一个清晰交付物", text: "我希望这周日复盘时能看到实实在在的产出，帮我把想法量化成明确的周度交付指标。" },
+        ],
+      },
       icebreakers: [
         { title: "工作、副业和健康都想顾上", text: "今年工作想再进一步，也想坚持运动和学点新东西，但老觉得时间不够分，不知道怎么定目标靠谱。" },
         { title: "心里有个模糊想法，帮我理清楚", text: "我脑子里有个大概想做的方向，但不知道怎么拆成每月能看得到进展的小目标，你问我几道题帮我梳理下吧。" },
@@ -75,8 +123,28 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       docLabel: "周期复盘",
       defaultLevel: "week",
       levelOptions: ["week", "month", "year"],
-      welcomeSub: "随口聊聊这阵子做得顺的地方和卡点，我结合真实完成数据帮你提炼改进动作；右侧书签可随时翻页查看最新复盘报告。",
+      welcomeSub: "随口聊聊这阵子做得顺的地方和卡点，我结合真实完成数据帮你提炼改进动作；右侧书签可随时查看最新复盘报告。",
       placeholder: "聊聊这周哪些事推进得最顺、或者哪里老被拖延打断（Enter 发送）…",
+      icebreakersByLevel: {
+        week: [
+          { title: "复盘一下这周的真实节奏", text: "结合我这周的完成情况，帮我总结一下哪些目标推得不错、哪些节奏偏紧了。" },
+          { title: "找出老是顺延的卡点", text: "最近总有几项任务反复顺延，帮我一起分析一下是时间估少了还是排得太密？" },
+          { title: "给下周提 3 条落地微调建议", text: "基于这周的执行体验，给下周的计划安排提 2–3 条最容易落地的微调建议吧。" },
+          { title: "盘点本周专注投入与产出比", text: "看看这周我的专注时长主要花在了哪些标签上，有没有偏离高优 KR？" },
+        ],
+        month: [
+          { title: "核对本月 OKR 达成全景", text: "帮我过一遍这个月各个核心目标的达成情况，看看哪些需要冲刺、哪些该做减法。" },
+          { title: "复盘本月高频重排与打断规律", text: "汇总我这个月动态重排和顺延的原因，看看哪些规律可以沉淀为长期排程习惯。" },
+          { title: "总结本月最顺手的工作节奏", text: "分析这个月完成率最高的几天有什么共同点，帮我把好节奏复制到下个月。" },
+          { title: "为下月制定策略调整清单", text: "基于这个月的完成率和精力感受，帮我起草下个月的核心改进策略。" },
+        ],
+        year: [
+          { title: "年度成长轨迹与核心成就盘点", text: "结合今年的 OKR 进度和专注时长，帮我梳理今年最有价值的突破与里程碑。" },
+          { title: "复盘年度目标偏差与精力分配", text: "看看今年哪些领域投入最多、哪些目标长期停滞，帮我做一次诚实的年度复盘。" },
+          { title: "提炼可延续到明年的个人 SOP", text: "从今年一年的执行与重排记录中，帮我总结 3–5 条最适合我的个人时间管理原则。" },
+          { title: "为明年定调与优先级重排", text: "结合今年的执行体验，帮我聊聊明年哪些方向值得加码、哪些应该果断舍弃。" },
+        ],
+      },
       icebreakers: [
         { title: "复盘一下这周的真实节奏", text: "结合我这周的完成情况，帮我总结一下哪些目标推得不错、哪些节奏偏紧了。" },
         { title: "找出老是顺延的卡点", text: "最近总有几项任务反复顺延，帮我一起分析一下是时间估少了还是排得太密？" },
@@ -89,6 +157,180 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
   // =========================================================================
   //  Agent Conversational Workspace (Goals & Drafts in "对话模式")
   // =========================================================================
+
+  const CUSTOM_PROMPTS_STORAGE_KEY = "clotho_agent_custom_prompts_v1";
+
+  function _loadCustomQuickPromptsMap() {
+    const fromSettings = (state.appSettings && state.appSettings.agent_quick_prompts) || null;
+    if (fromSettings && typeof fromSettings === "object" && Object.keys(fromSettings).length) {
+      return fromSettings;
+    }
+    try {
+      const raw = localStorage.getItem(CUSTOM_PROMPTS_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  async function _saveCustomQuickPromptsMap(mapObj) {
+    const clean = mapObj && typeof mapObj === "object" ? mapObj : {};
+    try {
+      localStorage.setItem(CUSTOM_PROMPTS_STORAGE_KEY, JSON.stringify(clean));
+    } catch {}
+    if (!state.appSettings) state.appSettings = {};
+    state.appSettings.agent_quick_prompts = clean;
+    try {
+      await request("/api/settings", {
+        method: "PUT",
+        body: JSON.stringify({ agent_quick_prompts: clean }),
+      });
+    } catch {}
+  }
+
+  function _getDefaultIcebreakersFor(moduleName, level) {
+    const modMeta = AGENT_MOD_META[moduleName] || AGENT_MOD_META.drafts;
+    if (modMeta.icebreakersByLevel && modMeta.icebreakersByLevel[level]) {
+      return modMeta.icebreakersByLevel[level];
+    }
+    return modMeta.icebreakers || [];
+  }
+
+  function _getIcebreakersFor(moduleName, level) {
+    const key = `${moduleName}:${level}`;
+    const customMap = _loadCustomQuickPromptsMap();
+    const customList = customMap[key];
+    if (Array.isArray(customList) && customList.length) {
+      return customList;
+    }
+    return _getDefaultIcebreakersFor(moduleName, level);
+  }
+
+  function _renderIcebreakerGridInnerHtml(items) {
+    return (items || [])
+      .map(
+        (item) => `
+      <button type="button" class="agent-icebreaker-card" data-icebreaker="${escapeHtml(item.text || "")}">
+        <span class="agent-icebreaker-title">${escapeHtml(item.title || "")}</span>
+        <span class="agent-icebreaker-desc">${escapeHtml(item.text || "")}</span>
+      </button>`
+      )
+      .join("");
+  }
+
+  function openCustomizeQuickPromptsModal(moduleName, level, onSaved) {
+    const modMeta = AGENT_MOD_META[moduleName] || AGENT_MOD_META.drafts;
+    const scopeSuffix = moduleName === "goals" ? "目标" : moduleName === "reviews" ? "复盘" : moduleName === "today" ? "日程" : "计划";
+    const scopeLabel = `${modMeta.railTitle} · ${LEVEL_CN[level] || ""}${scopeSuffix}`;
+    const key = `${moduleName}:${level}`;
+    const currentItems = _getIcebreakersFor(moduleName, level).map((x) => ({
+      title: String(x.title || ""),
+      text: String(x.text || ""),
+    }));
+
+    const renderRows = (list) =>
+      list
+        .map(
+          (item, idx) => `
+        <div class="agent-qp-edit-row" data-qp-idx="${idx}">
+          <div class="agent-qp-edit-fields">
+            <input type="text" class="input agent-qp-title" value="${escapeHtml(item.title)}" placeholder="快捷按钮标题（例如：按精力排好今天）" maxlength="32" />
+            <textarea class="textarea agent-qp-text" rows="2" placeholder="点击后自动发送给 Clotho 的完整提示词…">${escapeHtml(item.text)}</textarea>
+          </div>
+          <button type="button" class="ghost-icon-btn agent-qp-del" data-qp-del="${idx}" title="删除这条快捷按钮" aria-label="删除">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3.5 4.5h9M6 4.5V3.2h4v1.3M4.8 4.5l.6 8.3h5.2l.6-8.3"/></svg>
+          </button>
+        </div>`
+        )
+        .join("");
+
+    let draftList = currentItems.slice();
+
+    const mountModalContent = () => {
+      openModal(
+        `
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">自定义快捷按钮</h2>
+            <p class="page-sub" style="margin:3px 0 0">当前范围：${escapeHtml(scopeLabel)}（支持按日 / 周 / 月 / 年分别定制）</p>
+          </div>
+        </div>
+        <div class="agent-qp-modal-list" id="agent-qp-modal-list">
+          ${renderRows(draftList)}
+        </div>
+        <div class="form-row" style="justify-content:space-between;margin-top:14px;flex-wrap:wrap;gap:8px">
+          <div class="form-row" style="gap:8px">
+            <button type="button" class="btn btn-sm" id="btn-qp-add">+ 新增快捷按钮</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-qp-reset">恢复默认推荐</button>
+          </div>
+          <div class="form-row" style="gap:8px">
+            <button type="button" class="btn btn-sm" id="btn-qp-cancel">取消</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-qp-save">保存自定义</button>
+          </div>
+        </div>
+      `,
+        { wide: true }
+      );
+
+      const syncDraftFromDom = () => {
+        const rows = Array.from(document.querySelectorAll("#agent-qp-modal-list .agent-qp-edit-row"));
+        draftList = rows.map((r) => ({
+          title: (r.querySelector(".agent-qp-title")?.value || "").trim(),
+          text: (r.querySelector(".agent-qp-text")?.value || "").trim(),
+        }));
+      };
+
+      document.querySelectorAll("#agent-qp-modal-list .agent-qp-del").forEach((btn) => {
+        btn.onclick = () => {
+          syncDraftFromDom();
+          const i = Number(btn.dataset.qpDel);
+          draftList.splice(i, 1);
+          mountModalContent();
+        };
+      });
+
+      document.getElementById("btn-qp-add").onclick = () => {
+        syncDraftFromDom();
+        if (draftList.length >= 8) {
+          toast("单个维度最多保留 8 个快捷按钮", "error");
+          return;
+        }
+        draftList.push({ title: "", text: "" });
+        mountModalContent();
+        const inputs = document.querySelectorAll("#agent-qp-modal-list .agent-qp-title");
+        if (inputs.length) inputs[inputs.length - 1].focus();
+      };
+
+      document.getElementById("btn-qp-reset").onclick = async () => {
+        const customMap = Object.assign({}, _loadCustomQuickPromptsMap());
+        delete customMap[key];
+        await _saveCustomQuickPromptsMap(customMap);
+        closeModal();
+        toast(`已恢复「${scopeLabel}」默认快捷按钮`, "success");
+        if (typeof onSaved === "function") onSaved();
+      };
+
+      document.getElementById("btn-qp-cancel").onclick = () => closeModal();
+
+      document.getElementById("btn-qp-save").onclick = async () => {
+        syncDraftFromDom();
+        const valid = draftList.filter((x) => x.title && x.text);
+        if (!valid.length) {
+          toast("请至少填写一条包含标题与内容的快捷按钮", "error");
+          return;
+        }
+        const customMap = Object.assign({}, _loadCustomQuickPromptsMap());
+        customMap[key] = valid;
+        await _saveCustomQuickPromptsMap(customMap);
+        closeModal();
+        toast(`已保存「${scopeLabel}」的 ${valid.length} 条自定义快捷按钮`, "success");
+        if (typeof onSaved === "function") onSaved();
+      };
+    };
+
+    mountModalContent();
+  }
 
   function getCurrentUserDisplayName() {
     const p = state.userProfile || {};
@@ -963,9 +1205,10 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                     <span class="agent-edge-tab-badge">${escapeHtml(badgeText)}</span>
                     ${metaLine ? `<span class="agent-edge-tab-period">${escapeHtml(metaLine)}</span>` : ""}
                   </span>
-                  <span class="agent-edge-tab-short">${escapeHtml(t.short_title || t.title || modMeta.docLabel)}</span>
-                  <span class="agent-edge-tab-full">${escapeHtml(t.title || modMeta.docLabel)}</span>
-                  <span class="agent-edge-tab-cta">点击翻页查看 →</span>
+                  <span class="agent-edge-tab-title-line">
+                    <span class="agent-edge-tab-label">${escapeHtml(t.title || t.short_title || modMeta.docLabel)}</span>
+                    <span class="agent-edge-tab-arrow" aria-hidden="true">→</span>
+                  </span>
                 </span>
               </button>
             `;
@@ -1155,7 +1398,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     };
     const welcomeTitle = welcomeTitleMap[moduleName] || welcomeTitleMap.drafts;
     const welcomeSub = modMeta.welcomeSub;
-    const icebreakers = modMeta.icebreakers;
+    const icebreakers = _getIcebreakersFor(moduleName, defaultLevel);
 
     const msgs = activeSession && Array.isArray(activeSession.messages) ? activeSession.messages : [];
     const inFlight = activeSession ? state.agentInFlightSessions[activeSession.id] || null : null;
@@ -1338,6 +1581,18 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
 
     mountEl.innerHTML = `
       <div class="agent-workspace ${isDrawer ? "is-drawer" : ""} ${isChatFirst ? "is-chat-first" : ""}" data-agent-module="${moduleName}" data-agent-workspace>
+        ${
+          isChatFirst
+            ? `
+          <button type="button" class="agent-history-orb" data-agent-rail-open aria-label="展开历史对话 (${sessions.length})" title="历史对话 (${sessions.length})">
+            <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="10" cy="10" r="7.2"/>
+              <path d="M10 6.2V10l2.6 1.8"/>
+            </svg>
+            ${sessions.length ? `<span class="agent-history-orb-count">${sessions.length > 99 ? "99+" : sessions.length}</span>` : ""}
+          </button>`
+            : ""
+        }
         <div class="agent-rail-backdrop" data-agent-rail-backdrop></div>
         <aside class="agent-sessions-rail" id="agent-sessions-rail" data-agent-sessions-rail>
           <div class="agent-rail-head">
@@ -1386,10 +1641,14 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
               ? `
             <div class="agent-stage-topbar">
               <div class="agent-stage-title-wrap">
-                <button type="button" class="btn btn-sm agent-mobile-rail-trigger" data-agent-rail-open aria-label="展开历史对话">
-                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 4h11M2.5 8h11M2.5 12h7.5"/></svg>
-                  <span>历史 (${sessions.length})</span>
-                </button>
+                ${
+                  !isChatFirst
+                    ? `<button type="button" class="btn btn-sm agent-mobile-rail-trigger" data-agent-rail-open aria-label="展开历史对话">
+                         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 4h11M2.5 8h11M2.5 12h7.5"/></svg>
+                         <span>历史 (${sessions.length})</span>
+                       </button>`
+                    : ""
+                }
                 <span class="agent-stage-title">${escapeHtml(activeSession.title || "对话共创")}</span>
                 <span class="badge ${isArchived ? "badge-approved" : "badge-draft"}">${isArchived ? "已采纳归档" : inFlight ? "生成中…" : "讨论中"}</span>
                 ${activeSession.period_key ? `<span class="agent-stage-scope">${escapeHtml(LEVEL_CN[activeSession.level] || "")} · ${escapeHtml(activeSession.period_key)}</span>` : ""}
@@ -1398,13 +1657,15 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                 <button type="button" class="btn btn-sm" data-agent-new-btn>+ 新对话</button>
               </div>
             </div>`
-              : `
+              : !isChatFirst
+              ? `
             <div class="agent-mobile-history-bar">
               <button type="button" class="btn btn-sm agent-mobile-rail-trigger" data-agent-rail-open aria-label="展开历史对话">
                 <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 4h11M2.5 8h11M2.5 12h7.5"/></svg>
                 <span>历史对话 (${sessions.length})</span>
               </button>
             </div>`
+              : ""
           }
 
           <div class="agent-chat-scroll ${showWelcome ? "is-welcome" : ""}" data-agent-chat-scroll>
@@ -1437,16 +1698,16 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                     : ""
                 }
 
-                <div class="agent-icebreaker-grid">
-                  ${icebreakers
-                    .map(
-                      (item) => `
-                    <button type="button" class="agent-icebreaker-card" data-icebreaker="${escapeHtml(item.text)}">
-                      <span class="agent-icebreaker-title">${escapeHtml(item.title)}</span>
-                      <span class="agent-icebreaker-desc">${escapeHtml(item.text)}</span>
-                    </button>`
-                    )
-                    .join("")}
+                <div class="agent-icebreaker-head">
+                  <span class="agent-icebreaker-head-label">${escapeHtml(LEVEL_CN[defaultLevel] || "")}${moduleName === "goals" ? "目标" : moduleName === "reviews" ? "复盘" : moduleName === "today" ? "日程" : "计划"}快捷指令</span>
+                  <button type="button" class="btn btn-ghost btn-sm agent-customize-qp-btn" data-customize-qp-btn>
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5l2 2-7.5 7.5-2.8.8.8-2.8 7.5-7.5z"/></svg>
+                    <span>自定义快捷按钮</span>
+                  </button>
+                </div>
+
+                <div class="agent-icebreaker-grid" data-agent-icebreaker-grid>
+                  ${_renderIcebreakerGridInnerHtml(icebreakers)}
                 </div>
               </div>`
                 : `
@@ -1874,13 +2135,16 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       retryLastBtn.onclick = () => retryAgentMessage(activeSession.id);
     }
 
-    // Bind mobile collapsible history rail drawer toggle
+    // Bind collapsible floating history orb & rail drawer toggle
     const workspaceEl = mountEl.querySelector("[data-agent-workspace]");
     const setMobileRailOpen = (open) => {
       if (workspaceEl) workspaceEl.classList.toggle("is-rail-open", Boolean(open));
     };
     mountEl.querySelectorAll("[data-agent-rail-open]").forEach((b) => {
-      b.onclick = () => setMobileRailOpen(true);
+      b.onclick = () => {
+        const willOpen = !(workspaceEl && workspaceEl.classList.contains("is-rail-open"));
+        setMobileRailOpen(willOpen);
+      };
     });
     mountEl.querySelectorAll("[data-agent-rail-close], [data-agent-rail-backdrop]").forEach((el) => {
       el.onclick = () => setMobileRailOpen(false);
@@ -1952,7 +2216,29 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
       };
     });
 
-    // Bind welcome scope pills
+    // Helper to bind cold-start icebreakers (reused on level switch & custom prompt save)
+    const bindIcebreakerClicks = () => {
+      mountEl.querySelectorAll("[data-icebreaker]").forEach((btn) => {
+        btn.onclick = () => {
+          const text = btn.dataset.icebreaker || "";
+          if (text) sendAgentMessage({ content: text });
+        };
+      });
+    };
+    const refreshWelcomeIcebreakers = (lvl) => {
+      const grid = mountEl.querySelector("[data-agent-icebreaker-grid]");
+      if (grid) {
+        grid.innerHTML = _renderIcebreakerGridInnerHtml(_getIcebreakersFor(moduleName, lvl));
+        bindIcebreakerClicks();
+      }
+      const headLabel = mountEl.querySelector(".agent-icebreaker-head-label");
+      if (headLabel) {
+        const suffix = moduleName === "goals" ? "目标" : moduleName === "reviews" ? "复盘" : moduleName === "today" ? "日程" : "计划";
+        headLabel.textContent = `${LEVEL_CN[lvl] || ""}${suffix}快捷指令`;
+      }
+    };
+
+    // Bind welcome scope pills -> immediately swap day/week/month/year tailored quick buttons!
     mountEl.querySelectorAll("[data-agent-lvl]").forEach((btn) => {
       btn.onclick = () => {
         const lvl = btn.dataset.agentLvl;
@@ -1960,16 +2246,26 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
         else if (moduleName === "reviews") state._agentReviewLevel = lvl;
         else state._agentDraftLevel = lvl;
         mountEl.querySelectorAll("[data-agent-lvl]").forEach((b) => b.classList.toggle("active", b.dataset.agentLvl === lvl));
+        refreshWelcomeIcebreakers(lvl);
       };
     });
 
-    // Bind cold-start icebreakers
-    mountEl.querySelectorAll("[data-icebreaker]").forEach((btn) => {
-      btn.onclick = () => {
-        const text = btn.dataset.icebreaker || "";
-        if (text) sendAgentMessage({ content: text });
+    const customQpBtn = mountEl.querySelector("[data-customize-qp-btn]");
+    if (customQpBtn) {
+      customQpBtn.onclick = () => {
+        const activeLvl =
+          moduleName === "goals"
+            ? state._agentGoalLevel || "year"
+            : moduleName === "drafts"
+            ? state._agentDraftLevel || "week"
+            : moduleName === "reviews"
+            ? state._agentReviewLevel || "week"
+            : "day";
+        openCustomizeQuickPromptsModal(moduleName, activeLvl, () => refreshWelcomeIcebreakers(activeLvl));
       };
-    });
+    }
+
+    bindIcebreakerClicks();
 
     // Bind interactive open-choice questions
     const liveQWrap = mountEl.querySelector(".agent-questions-wrap.is-live");

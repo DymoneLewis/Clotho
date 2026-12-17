@@ -4720,6 +4720,198 @@
   }
 }
 
+/* =========================================================================
+   Execution Dashboard — Asymmetric 12-Column Bento Box Grid & Spotlight FX
+   ========================================================================= */
+.dash-bento-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 14px;
+  --bento-spot-surface: rgba(0, 0, 0, 0.045);
+  --bento-spot-edge: rgba(0, 0, 0, 0.24);
+}
+[data-theme="dark"] .dash-bento-grid {
+  --bento-spot-surface: rgba(255, 255, 255, 0.085);
+  --bento-spot-edge: rgba(255, 255, 255, 0.42);
+}
+[data-bg-effect="snow"] .dash-bento-grid {
+  --bento-spot-surface: rgba(72, 148, 228, 0.085);
+  --bento-spot-edge: rgba(44, 116, 196, 0.36);
+}
+[data-theme="dark"][data-bg-effect="snow"] .dash-bento-grid {
+  --bento-spot-surface: rgba(140, 200, 255, 0.11);
+  --bento-spot-edge: rgba(158, 212, 255, 0.46);
+}
+.bento-tile {
+  position: relative;
+  border-radius: 20px;
+  padding: 18px 20px;
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-width: 0;
+  animation: clothoBentoDeal 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--bento-i, 0) * 36ms);
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.28s ease, background-color 0.28s ease;
+}
+.bento-tile > * {
+  position: relative;
+  z-index: 2;
+}
+/* Pointer-tracking inner surface spotlight */
+.bento-tile::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(
+    360px circle at var(--bx, -999px) var(--by, -999px),
+    var(--bento-spot-surface),
+    transparent 65%
+  );
+  opacity: 0;
+  pointer-events: none;
+  z-index: 1;
+  transition: opacity 0.32s ease;
+}
+/* Pointer-tracking luminous hairline border spotlight (lights up adjacent seams too!) */
+.bento-tile::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1.2px;
+  border-radius: inherit;
+  background: radial-gradient(
+    260px circle at var(--bx, -999px) var(--by, -999px),
+    var(--bento-spot-edge),
+    transparent 70%
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 3;
+  transition: opacity 0.32s ease;
+}
+.dash-bento-grid.is-pointer-active .bento-tile::before,
+.dash-bento-grid.is-pointer-active .bento-tile::after {
+  opacity: 1;
+}
+@media (hover: hover) {
+  .bento-tile:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--glass-shadow-hover);
+    background: var(--glass-bg-strong);
+  }
+}
+@keyframes clothoBentoDeal {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.986);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bento-tile {
+    animation: none;
+    transition: none;
+  }
+}
+
+.bento-span-2 { grid-column: span 2; }
+.bento-span-3 { grid-column: span 3; }
+.bento-span-5 { grid-column: span 5; }
+.bento-span-7 { grid-column: span 7; }
+.bento-span-12 { grid-column: span 12; }
+
+.bento-hero-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  height: 100%;
+}
+.bento-hero-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.bento-hero-val {
+  font-size: 32px;
+  line-height: 1.15;
+}
+.bento-ring-wrap {
+  position: relative;
+  width: 76px;
+  height: 76px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.bento-ring-svg {
+  width: 76px;
+  height: 76px;
+  transform: rotate(-90deg);
+}
+.bento-ring-track {
+  fill: none;
+  stroke: var(--border);
+  stroke-width: 6;
+}
+.bento-ring-fill {
+  fill: none;
+  stroke: var(--text-strong);
+  stroke-width: 6;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.7s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.bento-ring-num {
+  position: absolute;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 1080px) {
+  .bento-span-5,
+  .bento-span-7 {
+    grid-column: span 6;
+  }
+  .bento-span-3,
+  .bento-span-2 {
+    grid-column: span 6;
+  }
+}
+@media (max-width: 760px) {
+  .dash-bento-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .bento-span-2,
+  .bento-span-3,
+  .bento-span-5,
+  .bento-span-7,
+  .bento-span-12 {
+    grid-column: span 1;
+  }
+  .bento-tile {
+    padding: 15px 16px;
+    border-radius: 16px;
+  }
+}
+
+
 
 
 

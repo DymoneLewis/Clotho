@@ -183,6 +183,13 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
     const rsCatEntries = Object.entries(rs.category_breakdown || {}).sort((a, b) => b[1] - a[1]);
     const rsEvents = rs.events || [];
 
+    const { trendCardHtml, statusMixCardHtml } = renderTrendPanelParts(m, lvl);
+    const deferEntries = Object.entries(m.defer_reasons || {});
+    const compPct = Math.max(0, Math.min(100, Number(m.completion_rate || 0)));
+    const ringR = 30;
+    const ringC = 2 * Math.PI * ringR;
+    const ringOffset = ringC * (1 - compPct / 100);
+
     const container = document.getElementById("view-container");
     container.innerHTML = `
       <div class="notion-page-header">
@@ -219,177 +226,188 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
         </div>
       </div>
 
-      <div class="grid-4" style="margin-bottom:18px">
-        <div class="kpi-card">
-          <div class="kpi-label">任务总完成率</div>
-          <div class="kpi-value">${m.completion_rate}%</div>
-          <div class="kpi-sub">${m.completed_tasks} / ${m.total_tasks} 项任务${m.deferred_done_tasks ? `（含延期完成 ${m.deferred_done_tasks}）` : ""}</div>
-          <div class="progress-track"><div class="progress-fill" style="width:${m.completion_rate}%"></div></div>
+      <div class="dash-bento-grid" id="dash-bento-grid">
+        <div class="bento-tile bento-span-5 bento-hero-tile" style="--bento-i:0">
+          <div class="bento-hero-inner">
+            <div class="bento-hero-copy">
+              <div class="kpi-label">任务总完成率</div>
+              <div class="kpi-value bento-hero-val">${m.completion_rate}%</div>
+              <div class="kpi-sub">${m.completed_tasks} / ${m.total_tasks} 项任务${m.deferred_done_tasks ? `（含延期完成 ${m.deferred_done_tasks}）` : ""}</div>
+              <div class="progress-track" style="margin-top:10px"><div class="progress-fill" style="width:${compPct}%"></div></div>
+            </div>
+            <div class="bento-ring-wrap" aria-hidden="true">
+              <svg viewBox="0 0 76 76" class="bento-ring-svg">
+                <circle cx="38" cy="38" r="${ringR}" class="bento-ring-track"></circle>
+                <circle cx="38" cy="38" r="${ringR}" class="bento-ring-fill" stroke-dasharray="${ringC.toFixed(2)}" stroke-dashoffset="${ringOffset.toFixed(2)}"></circle>
+              </svg>
+              <span class="bento-ring-num">${Math.round(compPct)}%</span>
+            </div>
+          </div>
         </div>
-        <div class="kpi-card">
+
+        <div class="bento-tile bento-span-3" style="--bento-i:1">
           <div class="kpi-label">P0 高优达成率</div>
           <div class="kpi-value" style="color:var(--pill-red-text)">${m.p0_rate}%</div>
           <div class="kpi-sub">${m.p0_completed} / ${m.p0_total} 项 P0</div>
           <div class="progress-track"><div class="progress-fill" style="width:${m.p0_rate}%;background:var(--pill-red-text)"></div></div>
         </div>
-        <div class="kpi-card">
-          <div class="kpi-label">已完成专注时长</div>
+
+        <div class="bento-tile bento-span-2" style="--bento-i:2">
+          <div class="kpi-label">已完成专注</div>
           <div class="kpi-value">${(m.focus_minutes / 60).toFixed(1)}h</div>
           <div class="kpi-sub">共 ${m.focus_minutes} 分钟</div>
         </div>
-        <div class="kpi-card">
-          <div class="kpi-label">动态重排 / 顺延</div>
+
+        <div class="bento-tile bento-span-2" style="--bento-i:3">
+          <div class="kpi-label">重排 / 顺延</div>
           <div class="kpi-value">${rs.total_events} <span style="font-size:13px;font-weight:500;color:var(--text-muted)">次</span></div>
-          <div class="kpi-sub">顺延 ${m.deferred_tasks} 项 · 紧急插队 ${rs.total_urgent_inserted} 项</div>
+          <div class="kpi-sub">顺延 ${m.deferred_tasks} · 插队 ${rs.total_urgent_inserted}</div>
+        </div>
+
+        <div class="bento-tile bento-span-7" style="--bento-i:4">${trendCardHtml}</div>
+
+        <div class="bento-tile bento-span-5" style="--bento-i:5">
+          <div class="card-header"><h2 class="card-title">优先级达成分布</h2></div>
+          ${["P0", "P1", "P2"]
+            .map((p) => {
+              const info = (m.priority_breakdown && m.priority_breakdown[p]) || { total: 0, done: 0 };
+              const pct = info.total ? Math.round((info.done / info.total) * 100) : 0;
+              return `
+                <div style="margin-bottom:12px">
+                  <div style="display:flex;justify-content:space-between;font-size:12px">
+                    <span><span class="badge badge-${p}">${p}</span> &nbsp;${info.done} / ${info.total}</span>
+                    <span style="color:var(--text-muted)">${pct}%</span>
+                  </div>
+                  <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+                </div>`;
+            })
+            .join("")}
+        </div>
+
+        <div class="bento-tile bento-span-5" style="--bento-i:6">${statusMixCardHtml}</div>
+
+        <div class="bento-tile bento-span-7" style="--bento-i:7">
+          <div class="card-header">
+            <h2 class="card-title">动态重排概览与触发场景</h2>
+            <span class="badge badge-draft">累计 ${rs.total_events} 次</span>
+          </div>
+          <div class="dash-rs-mini-grid">
+            <div class="comment-item" style="margin-bottom:0">
+              <div class="kpi-label">涉及调整日程</div>
+              <div style="font-size:17px;font-weight:700;color:var(--text-strong)">${rs.total_affected_tasks}</div>
+            </div>
+            <div class="comment-item" style="margin-bottom:0">
+              <div class="kpi-label">紧急插入事务</div>
+              <div style="font-size:17px;font-weight:700;color:var(--pill-red-text)">${rs.total_urgent_inserted}</div>
+            </div>
+            <div class="comment-item" style="margin-bottom:0">
+              <div class="kpi-label">打断拆分续做</div>
+              <div style="font-size:17px;font-weight:700;color:var(--text-strong)">${rs.total_split_continuations}</div>
+            </div>
+            <div class="comment-item" style="margin-bottom:0">
+              <div class="kpi-label">重排顺延 / 提前</div>
+              <div style="font-size:17px;font-weight:700;color:var(--text-strong)">${rs.total_deferred_by_reschedule} / ${rs.total_early_finished}</div>
+            </div>
+          </div>
+          <div class="field-label" style="margin-top:14px">重排触发场景分布</div>
+          ${
+            rsCatEntries.length
+              ? rsCatEntries
+                  .map(([catLabel, cnt]) => {
+                    const pct = rs.total_events ? Math.round((cnt / rs.total_events) * 100) : 0;
+                    return `
+                      <div style="margin-bottom:9px">
+                        <div style="display:flex;justify-content:space-between;font-size:12.5px">
+                          <span>${escapeHtml(catLabel)}</span>
+                          <span style="color:var(--text-muted)">${cnt} 次 (${pct}%)</span>
+                        </div>
+                        <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+                      </div>`;
+                  })
+                  .join("")
+              : `<p class="page-sub" style="margin:4px 0 0">本周期暂无动态重排记录</p>`
+          }
+        </div>
+
+        <div class="bento-tile bento-span-5" style="--bento-i:8">
+          <div class="card-header">
+            <h2 class="card-title">延期原因归因</h2>
+            <span class="badge badge-P2">${deferEntries.reduce((a, [, v]) => a + v, 0)} 次</span>
+          </div>
+          ${
+            deferEntries.length
+              ? deferEntries
+                  .map(([k, v]) => `<div class="comment-item" style="display:flex;justify-content:space-between"><span>${escapeHtml(k)}</span><strong>${v} 次</strong></div>`)
+                  .join("")
+              : `<p class="page-sub" style="margin:4px 0 0">本周期暂无延期记录</p>`
+          }
+        </div>
+
+        <div class="bento-tile bento-span-7" style="--bento-i:9">
+          <div class="card-header">
+            <h2 class="card-title">近期动态重排明细</h2>
+            <span class="badge badge-P2">${rsEvents.length} 条</span>
+          </div>
+          ${
+            rsEvents.length
+              ? rsEvents
+                  .slice(0, 8)
+                  .map(
+                    (ev) => `
+                    <div class="comment-item">
+                      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px">
+                        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px">
+                          <span class="badge badge-P1">${escapeHtml(ev.category_cn)}</span>
+                          <strong style="font-size:12.5px">${escapeHtml(ev.target_date)}</strong>
+                          ${ev.window_start ? `<span style="font-size:11.5px;color:var(--text-muted)">${escapeHtml(ev.window_start)}${ev.window_end ? "–" + escapeHtml(ev.window_end) : ""}</span>` : ""}
+                        </div>
+                        <span style="font-size:11.5px;color:var(--text-muted)">
+                          调整 ${ev.kept_count} · 顺延 ${ev.deferred_count}${ev.new_urgent_count ? ` · 紧急 +${ev.new_urgent_count}` : ""}${ev.split_continuation_count ? ` · 拆分 +${ev.split_continuation_count}` : ""}${ev.deleted_count ? ` · 删除 ${ev.deleted_count}` : ""}
+                        </span>
+                      </div>
+                      <div style="font-size:12.5px;color:var(--text-muted)">${escapeHtml(ev.situation)}</div>
+                      ${
+                        ev.deleted_tasks && ev.deleted_tasks.length
+                          ? `<div style="font-size:11.5px;color:var(--danger);margin-top:4px">删除明细：${ev.deleted_tasks.map((d) => `「${escapeHtml(d.title)}」(${escapeHtml(d.delete_reason)})`).join("；")}</div>`
+                          : ""
+                      }
+                    </div>`
+                  )
+                  .join("")
+              : `<p class="page-sub" style="margin:4px 0 0">本周期尚未应用过动态重排</p>`
+          }
         </div>
       </div>
-
-      <div class="dash-masonry" id="dash-masonry"></div>
     `;
 
-    // Build 6 modular Liquid Glass waterfall cards and pack into shortest-column masonry
-    const { trendCardHtml, statusMixCardHtml } = renderTrendPanelParts(m, lvl);
-    const deferEntries = Object.entries(m.defer_reasons || {});
-
-    const cardHtmlList = [
-      `<div class="card dash-waterfall-card">${trendCardHtml}</div>`,
-      `<div class="card dash-waterfall-card">
-        <div class="card-header"><h2 class="card-title">优先级达成分布</h2></div>
-        ${["P0", "P1", "P2"]
-          .map((p) => {
-            const info = (m.priority_breakdown && m.priority_breakdown[p]) || { total: 0, done: 0 };
-            const pct = info.total ? Math.round((info.done / info.total) * 100) : 0;
-            return `
-              <div style="margin-bottom:10px">
-                <div style="display:flex;justify-content:space-between;font-size:12px">
-                  <span><span class="badge badge-${p}">${p}</span> &nbsp;${info.done} / ${info.total}</span>
-                  <span style="color:var(--text-muted)">${pct}%</span>
-                </div>
-                <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-              </div>`;
-          })
-          .join("")}
-      </div>`,
-      `<div class="card dash-waterfall-card">${statusMixCardHtml}</div>`,
-      `<div class="card dash-waterfall-card">
-        <div class="card-header">
-          <h2 class="card-title">延期原因归因</h2>
-          <span class="badge badge-P2">${deferEntries.reduce((a, [, v]) => a + v, 0)} 次</span>
-        </div>
-        ${
-          deferEntries.length
-            ? deferEntries
-                .map(([k, v]) => `<div class="comment-item" style="display:flex;justify-content:space-between"><span>${escapeHtml(k)}</span><strong>${v} 次</strong></div>`)
-                .join("")
-            : `<p class="page-sub" style="margin:4px 0 0">本周期暂无延期记录</p>`
+    // Bind Bento Box Pointer-Tracking Spotlight & Seamless Neighbor Edge Glow (rAF-throttled)
+    const bentoGrid = document.getElementById("dash-bento-grid");
+    if (bentoGrid) {
+      const tiles = Array.from(bentoGrid.querySelectorAll(".bento-tile"));
+      let rafId = 0;
+      let lastEvt = null;
+      const updateSpotlight = () => {
+        rafId = 0;
+        if (!lastEvt) return;
+        const cx = lastEvt.clientX;
+        const cy = lastEvt.clientY;
+        for (const tile of tiles) {
+          const r = tile.getBoundingClientRect();
+          tile.style.setProperty("--bx", `${(cx - r.left).toFixed(1)}px`);
+          tile.style.setProperty("--by", `${(cy - r.top).toFixed(1)}px`);
         }
-      </div>`,
-      `<div class="card dash-waterfall-card">
-        <div class="card-header">
-          <h2 class="card-title">动态重排概览与触发场景</h2>
-          <span class="badge badge-draft">累计 ${rs.total_events} 次</span>
-        </div>
-        <div class="dash-rs-mini-grid">
-          <div class="comment-item" style="margin-bottom:0">
-            <div class="kpi-label">涉及调整日程</div>
-            <div style="font-size:17px;font-weight:700;color:var(--text-strong)">${rs.total_affected_tasks}</div>
-          </div>
-          <div class="comment-item" style="margin-bottom:0">
-            <div class="kpi-label">紧急插入事务</div>
-            <div style="font-size:17px;font-weight:700;color:var(--pill-red-text)">${rs.total_urgent_inserted}</div>
-          </div>
-          <div class="comment-item" style="margin-bottom:0">
-            <div class="kpi-label">打断拆分续做</div>
-            <div style="font-size:17px;font-weight:700;color:var(--text-strong)">${rs.total_split_continuations}</div>
-          </div>
-          <div class="comment-item" style="margin-bottom:0">
-            <div class="kpi-label">重排顺延 / 提前</div>
-            <div style="font-size:17px;font-weight:700;color:var(--text-strong)">${rs.total_deferred_by_reschedule} / ${rs.total_early_finished}</div>
-          </div>
-        </div>
-        <div class="field-label" style="margin-top:14px">重排触发场景分布</div>
-        ${
-          rsCatEntries.length
-            ? rsCatEntries
-                .map(([catLabel, cnt]) => {
-                  const pct = rs.total_events ? Math.round((cnt / rs.total_events) * 100) : 0;
-                  return `
-                    <div style="margin-bottom:9px">
-                      <div style="display:flex;justify-content:space-between;font-size:12.5px">
-                        <span>${escapeHtml(catLabel)}</span>
-                        <span style="color:var(--text-muted)">${cnt} 次 (${pct}%)</span>
-                      </div>
-                      <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-                    </div>`;
-                })
-                .join("")
-            : `<p class="page-sub" style="margin:4px 0 0">本周期暂无动态重排记录</p>`
-        }
-      </div>`,
-      `<div class="card dash-waterfall-card">
-        <div class="card-header">
-          <h2 class="card-title">近期动态重排明细</h2>
-          <span class="badge badge-P2">${rsEvents.length} 条</span>
-        </div>
-        ${
-          rsEvents.length
-            ? rsEvents
-                .slice(0, 8)
-                .map(
-                  (ev) => `
-                  <div class="comment-item">
-                    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px">
-                      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px">
-                        <span class="badge badge-P1">${escapeHtml(ev.category_cn)}</span>
-                        <strong style="font-size:12.5px">${escapeHtml(ev.target_date)}</strong>
-                        ${ev.window_start ? `<span style="font-size:11.5px;color:var(--text-muted)">${escapeHtml(ev.window_start)}${ev.window_end ? "–" + escapeHtml(ev.window_end) : ""}</span>` : ""}
-                      </div>
-                      <span style="font-size:11.5px;color:var(--text-muted)">
-                        调整 ${ev.kept_count} · 顺延 ${ev.deferred_count}${ev.new_urgent_count ? ` · 紧急 +${ev.new_urgent_count}` : ""}${ev.split_continuation_count ? ` · 拆分 +${ev.split_continuation_count}` : ""}${ev.deleted_count ? ` · 删除 ${ev.deleted_count}` : ""}
-                      </span>
-                    </div>
-                    <div style="font-size:12.5px;color:var(--text-muted)">${escapeHtml(ev.situation)}</div>
-                    ${
-                      ev.deleted_tasks && ev.deleted_tasks.length
-                        ? `<div style="font-size:11.5px;color:var(--danger);margin-top:4px">删除明细：${ev.deleted_tasks.map((d) => `「${escapeHtml(d.title)}」(${escapeHtml(d.delete_reason)})`).join("；")}</div>`
-                        : ""
-                    }
-                  </div>`
-                )
-                .join("")
-            : `<p class="page-sub" style="margin:4px 0 0">本周期尚未应用过动态重排</p>`
-        }
-      </div>`,
-    ];
-
-    const masonryHost = document.getElementById("dash-masonry");
-    const tmpWrap = document.createElement("div");
-    tmpWrap.innerHTML = cardHtmlList.join("");
-    const cardNodes = Array.from(tmpWrap.children);
-
-    const packDashboardMasonry = () => {
-      if (!masonryHost || !document.body.contains(masonryHost)) return;
-      const colCount = window.innerWidth <= 860 ? 1 : 2;
-      masonryHost.innerHTML = "";
-      masonryHost.classList.toggle("is-single-col", colCount === 1);
-      const cols = [];
-      for (let i = 0; i < colCount; i += 1) {
-        const col = document.createElement("div");
-        col.className = "dash-masonry-col";
-        masonryHost.appendChild(col);
-        cols.push(col);
-      }
-      cardNodes.forEach((node) => {
-        if (colCount === 1) {
-          cols[0].appendChild(node);
-          return;
-        }
-        const targetCol = cols[0].offsetHeight <= cols[1].offsetHeight ? cols[0] : cols[1];
-        targetCol.appendChild(node);
+      };
+      bentoGrid.addEventListener("pointermove", (e) => {
+        if (e.pointerType === "touch") return;
+        lastEvt = e;
+        bentoGrid.classList.add("is-pointer-active");
+        if (!rafId) rafId = requestAnimationFrame(updateSpotlight);
       });
-    };
-    packDashboardMasonry();
-    state._repackDashMasonry = packDashboardMasonry;
+      bentoGrid.addEventListener("pointerleave", () => {
+        bentoGrid.classList.remove("is-pointer-active");
+      });
+    }
+    state._repackDashMasonry = null;
 
     document.getElementById("btn-dash-go-reviews").onclick = () => switchView("reviews");
     document.querySelectorAll("[data-dash-lvl]").forEach((btn) => {

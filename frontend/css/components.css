@@ -1828,7 +1828,7 @@ html[data-liquid-glass="off"] .dash-period-popover {
 .modal-dialog > .card-header {
   flex-shrink: 0;
   width: 100%;
-  background: var(--bg);
+  background: transparent;
   margin: 0;
   padding: 18px 56px 14px 24px;
   border-bottom: 1px solid var(--border-secondary);
@@ -2584,8 +2584,15 @@ html[data-liquid-glass="off"] .dash-period-popover {
   -webkit-backdrop-filter: none;
 }
 
-/* Elevated Liquid Glass Overlays (Modals, Login, Pickers — Dynamic Blur) */
+/* Elevated Liquid Glass Overlays (Modals, Login, Pickers — High-Legibility Frosted Glass) */
 .modal-dialog,
+.confirm-dialog {
+  background: var(--modal-bg, rgba(252, 252, 254, 0.93));
+  backdrop-filter: saturate(170%) blur(24px);
+  -webkit-backdrop-filter: saturate(170%) blur(24px);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow-float);
+}
 .login-card,
 .np-popover {
   background: var(--glass-bg-strong);
