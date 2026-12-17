@@ -5231,13 +5231,14 @@
     });
     if (!resDlg || !resDlg.confirmed) return false;
     try {
+      let discardRes = null;
       if (job && job.id) {
-        await request(`/api/reschedule/jobs/${job.id}/discard`, {
+        discardRes = await request(`/api/reschedule/jobs/${job.id}/discard`, {
           method: "POST",
           body: JSON.stringify({ reason: resDlg.reason }),
         });
       } else {
-        await request("/api/reschedule/discard", {
+        discardRes = await request("/api/reschedule/discard", {
           method: "POST",
           body: JSON.stringify({
             reason: resDlg.reason,
@@ -5254,12 +5255,94 @@
         state.rescheduleJobs = (state.rescheduleJobs || []).filter((x) => x.id !== job.id);
       }
       toast("重排方案已废弃，原因已记录至 AI 参考数据集", "success");
+      if (discardRes && discardRes.promotion_suggestion) {
+        showDiscardPromotionCard(discardRes.promotion_suggestion);
+      }
       await pollExtractionJobs(true);
       if (state.view === "today") await renderTodayView();
       return true;
     } catch (err) {
       toast(err.message || "废弃失败", "error");
       return false;
+    }
+  }
+
+  function showDiscardPromotionCard(suggestion) {
+    if (!suggestion || !suggestion.rule_text) return;
+    const existing = document.getElementById("discard-promote-card");
+    if (existing) existing.remove();
+
+    const catLabels = {
+      buffer: "路程缓冲",
+      energy_window: "精力时段",
+      block_rule: "时间块粒度",
+      habit_constraint: "作息禁忌",
+      general: "规划偏好",
+    };
+    const catLabel = catLabels[suggestion.category] || "长期习惯";
+    const hits = Number(suggestion.hit_count || 2);
+
+    const card = document.createElement("aside");
+    card.id = "discard-promote-card";
+    card.className = "discard-promote-card";
+    card.setAttribute("role", "status");
+    card.innerHTML = `
+      <div class="discard-promote-head">
+        <div class="discard-promote-title">
+          <span class="discard-promote-spark" aria-hidden="true">✦</span>
+          <span>发现高频排程偏好（已出现 ${hits} 次）</span>
+        </div>
+        <button type="button" class="discard-promote-close" id="btn-promote-close" aria-label="关闭">×</button>
+      </div>
+      <div class="discard-promote-body">
+        <div class="discard-promote-meta">
+          <span class="badge badge-draft">${escapeHtml(catLabel)}</span>
+          <span class="discard-promote-hint">是否固化为长期规则，后续排程自动执行？</span>
+        </div>
+        <div class="discard-promote-rule">${escapeHtml(suggestion.rule_text)}</div>
+      </div>
+      <div class="discard-promote-actions">
+        <button type="button" class="btn btn-sm" id="btn-promote-dismiss">暂不</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-promote-confirm">转为长期习惯规则</button>
+      </div>
+    `;
+    document.body.appendChild(card);
+    requestAnimationFrame(() => card.classList.add("is-visible"));
+
+    const dismiss = () => {
+      card.classList.remove("is-visible");
+      setTimeout(() => card.remove(), 220);
+    };
+    const closeBtn = card.querySelector("#btn-promote-close");
+    const disBtn = card.querySelector("#btn-promote-dismiss");
+    const okBtn = card.querySelector("#btn-promote-confirm");
+    if (closeBtn) closeBtn.onclick = dismiss;
+    if (disBtn) disBtn.onclick = dismiss;
+    if (okBtn) {
+      okBtn.onclick = async () => {
+        okBtn.disabled = true;
+        okBtn.textContent = "保存中…";
+        try {
+          await request("/api/memories", {
+            method: "POST",
+            body: JSON.stringify({
+              rule_text: suggestion.rule_text,
+              category: suggestion.category || "general",
+              scope: suggestion.scope || "all",
+              trigger_tags: Array.isArray(suggestion.trigger_tags) ? suggestion.trigger_tags : [],
+              structured_rule: suggestion.structured_rule || {},
+              source_type: "discard_promoted",
+              source_text: (suggestion.sample_reasons || []).join(" / ").slice(0, 200),
+            }),
+          });
+          toast("已转为长期习惯规则，后续排程将自动生效", "success");
+          dismiss();
+        } catch (err) {
+          toast(err.message || "保存规则失败", "error");
+          okBtn.disabled = false;
+          okBtn.textContent = "转为长期习惯规则";
+        }
+      };
     }
   }
 
@@ -5341,7 +5424,9 @@
 
     const fmtSlot = (t) => (t.start_time && t.end_time ? `${t.start_time}–${t.end_time}` : `${t.duration_minutes || 30}m`);
     const appliedMems = Array.isArray(proposal.applied_memories) ? proposal.applied_memories : [];
+    const qualityChecks = Array.isArray(proposal.quality_checks) ? proposal.quality_checks.filter(Boolean) : [];
     const totalPicked = selectedOldIds.size + selectedNewKeys.size;
+    const totalAuditCount = qualityChecks.length + appliedMems.length;
 
     slot.innerHTML = `
       <div class="resched-split-stage ${rev.entering ? "is-entering" : ""}" id="resched-split-stage">
@@ -5351,11 +5436,38 @@
               <strong>日程重排对比审阅</strong>
               <span class="badge">${escapeHtml(proposal.window_start || "")}–${escapeHtml(proposal.window_end || "")}</span>
               ${proposal.model_used ? `<span class="badge badge-draft">${escapeHtml(proposal.model_used)}</span>` : ""}
+              ${proposal.fallback_used ? `<span class="badge badge-P1">本地内核兜底</span>` : ""}
             </div>
             <div class="resched-split-rationale">${escapeHtml(proposal.rationale || "可整栏一键选旧/选新，也可在左右两栏中自由点选单条任务混搭生成新日程。")}</div>
             ${
-              appliedMems.length
-                ? `<div class="companion-mem-strip" style="margin-top:6px">已自动套用 ${appliedMems.length} 条长期习惯：${appliedMems.map((m) => escapeHtml(m.rule_text)).join(" · ")}</div>`
+              totalAuditCount > 0
+                ? `<details class="resched-quality-banner" id="resched-quality-banner">
+                    <summary class="resched-quality-summary">
+                      <span class="resched-quality-spark" aria-hidden="true">✦</span>
+                      <span class="resched-quality-label">系统自检与记忆生效（${totalAuditCount} 项）</span>
+                      <span class="resched-quality-preview">${escapeHtml((qualityChecks[0] || (appliedMems[0] && appliedMems[0].rule_text) || "").slice(0, 44))}</span>
+                      <span class="resched-quality-chev" aria-hidden="true">▾</span>
+                    </summary>
+                    <div class="resched-quality-body">
+                      ${
+                        qualityChecks.length
+                          ? `<ul class="resched-quality-list">${qualityChecks
+                              .map((q) => `<li>${escapeHtml(q)}</li>`)
+                              .join("")}</ul>`
+                          : ""
+                      }
+                      ${
+                        appliedMems.length
+                          ? `<div class="resched-quality-mems">
+                              <span class="resched-quality-mems-lbl">已套用长期记忆：</span>
+                              ${appliedMems
+                                .map((m) => `<span class="resched-mem-pill">${escapeHtml(m.rule_text)}</span>`)
+                                .join("")}
+                            </div>`
+                          : ""
+                      }
+                    </div>
+                  </details>`
                 : ""
             }
           </div>
@@ -6363,6 +6475,9 @@
         });
         const days = (res && res.retention_days) || 14;
         toast(`草案已废弃并记入 AI 参考数据集（可在废弃箱还原，${days} 天后自动清理）`, "success");
+        if (res && res.promotion_suggestion) {
+          showDiscardPromotionCard(res.promotion_suggestion);
+        }
         state.selectedDraftId = null;
         delete state._draftDetailCache[d.id];
         await refreshGlobalStatus();

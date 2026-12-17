@@ -243,10 +243,19 @@ class AgentChatService:
                 ]
             elif session.get("module") == "reviews":
                 recent_reviews = [
-                    dict(r)
+                    {
+                        "id": r["id"],
+                        "level": r["level"],
+                        "period_key": r["period_key"],
+                        "title": r["title"],
+                        "completion_rate": r["completion_rate"],
+                        "p0_rate": r["p0_rate"],
+                        "summary_excerpt": str(r["markdown_content"] or "")[:360],
+                        "created_at": r["created_at"],
+                    }
                     for r in conn.execute(
                         """
-                        SELECT id, level, period_key, title, summary, created_at
+                        SELECT id, level, period_key, title, completion_rate, p0_rate, markdown_content, created_at
                         FROM reviews
                         WHERE deleted_at = ''
                         ORDER BY created_at DESC
@@ -254,6 +263,43 @@ class AgentChatService:
                         """
                     ).fetchall()
                 ]
+            # Hierarchical cascading planning memory: inject parent-level approved/latest plan draft
+            parent_plan: Optional[Dict[str, Any]] = None
+            sess_mod = session.get("module") or ""
+            sess_lvl = (session.get("level") or "").strip().lower()
+            parent_lookup: Optional[Tuple[str, str]] = None
+            if sess_mod == "today" or (sess_mod == "plans" and sess_lvl == "day"):
+                parent_lookup = ("week", current_period_key("week", local_now))
+            elif sess_mod == "plans" and sess_lvl == "week":
+                parent_lookup = ("month", local_now.strftime("%Y-%m"))
+            elif sess_mod == "plans" and sess_lvl == "month":
+                parent_lookup = ("year", cur_year)
+            if parent_lookup:
+                p_lvl, p_key = parent_lookup
+                pr = conn.execute(
+                    """
+                    SELECT id, title, level, period_key, status, current_version
+                    FROM plan_drafts
+                    WHERE deleted_at = '' AND level = ? AND period_key = ? AND current_version > 0
+                    ORDER BY CASE WHEN status = 'approved' THEN 0 ELSE 1 END, updated_at DESC
+                    LIMIT 1
+                    """,
+                    (p_lvl, p_key),
+                ).fetchone()
+                if pr:
+                    pv = conn.execute(
+                        "SELECT summary, markdown_content FROM draft_versions WHERE draft_id = ? ORDER BY version DESC LIMIT 1",
+                        (pr["id"],),
+                    ).fetchone()
+                    parent_plan = {
+                        "id": pr["id"],
+                        "level": pr["level"],
+                        "period_key": pr["period_key"],
+                        "title": pr["title"],
+                        "status": pr["status"],
+                        "summary": str(pv["summary"] or "")[:300] if pv else "",
+                        "markdown_excerpt": str(pv["markdown_content"] or "")[:1200] if pv else "",
+                    }
             source_goal = None
             if session.get("source_goal_id"):
                 sg = conn.execute("SELECT * FROM goals WHERE id = ? AND deleted_at = ''", (session["source_goal_id"],)).fetchone()
@@ -277,6 +323,7 @@ class AgentChatService:
             "workload_stats_7d": self._gather_recent_workload_stats(),
             "active_goals": active_goals,
             "source_parent_goal": source_goal,
+            "parent_plan": parent_plan,
         }
         if today_tasks:
             out_ctx["today_tasks"] = today_tasks

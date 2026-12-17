@@ -6,7 +6,14 @@ from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from backend.database import new_id, utc_now_iso
-from backend.services.llm_router import extract_json_payload
+from backend.services.llm_router import LLMError, extract_json_payload
+from backend.services.schedule_kernel import (
+    build_deterministic_fallback_reschedule,
+    compile_schedule_constraints,
+    compress_discard_feedback_for_prompt,
+    enforce_all_memories_and_quality_gate,
+    normalize_llm_reschedule_payload,
+)
 from backend.services.sop_utils import (
     PRIORITY_RANK,
     RESCHEDULE_CATEGORY_CN,
@@ -196,37 +203,126 @@ class RescheduleMixin:
 
         is_fresh_mode = not in_progress_tasks and not movable_tasks
         now_hm = now.strftime("%H:%M")
-        tomorrow_str = (datetime.strptime(day_str, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+        target_dt = datetime.strptime(day_str, "%Y-%m-%d")
+        tomorrow_str = (target_dt + timedelta(days=1)).strftime("%Y-%m-%d")
+        week_key = current_period_key("week", target_dt)
+        month_key = target_dt.strftime("%Y-%m")
 
+        # Layer 1: Pre-LLM Input Constraint Compiler
+        constraints = compile_schedule_constraints(
+            situation=situation,
+            target_date=day_str,
+            win_start=win_start,
+            win_end=win_end,
+            lunch_start=lunch_start,
+            lunch_end=lunch_end,
+            evening_break_start=evening_break_start,
+            evening_break_end=evening_break_end,
+            existing_locked=locked_tasks,
+        )
+
+        # Layer 2: Full Memory & Hierarchical Parent Plan Gathering (both fresh & non-empty day!)
         try:
             from backend.services.discard_feedback_service import get_discard_feedback_for_prompt
             recent_discard_feedback = get_discard_feedback_for_prompt(target_type="reschedule", limit=10)
+            recent_discard_redlines = compress_discard_feedback_for_prompt(recent_discard_feedback, max_items=5)
         except Exception:
             recent_discard_feedback = []
+            recent_discard_redlines = []
+
+        active_memories: List[Dict[str, Any]] = []
+        detected_mems: List[Dict[str, Any]] = []
+        try:
+            from backend.services.memory_service import (
+                extract_and_save_memories_from_text,
+                get_memories_for_prompt,
+                list_memories,
+            )
+            if situation:
+                detected_mems = extract_and_save_memories_from_text(situation, source_type="auto")
+            active_memories = get_memories_for_prompt(scope="schedule", limit=12)
+            # Ensure newly detected memories are immediately visible to both LLM and Kernel
+            all_sched_mems = list_memories(scope="schedule", active_only=True)
+        except Exception:
+            all_sched_mems = []
+
+        user_long_term_memories = [
+            {
+                "category": m.get("category") or "general",
+                "rule_text": m.get("rule_text") or "",
+                "trigger_tags": m.get("trigger_tags") or [],
+            }
+            for m in active_memories
+            if m.get("rule_text")
+        ]
+
+        # Hierarchical cascading planning memory: current week parent_plan + active week/month OKRs + 7-day baseline
+        parent_week_plan: Optional[Dict[str, Any]] = None
+        active_goals: List[Dict[str, Any]] = []
+        seven_day_avg_focus_minutes: Optional[int] = None
+        with self.db.session() as conn:
+            active_goals = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT id, title, level, period_key, progress, description
+                    FROM goals
+                    WHERE deleted_at = '' AND status = 'active' AND is_draft = 0
+                    ORDER BY CASE WHEN period_key = ? THEN 0 WHEN period_key = ? THEN 1 ELSE 2 END,
+                             updated_at DESC
+                    LIMIT 12
+                    """,
+                    (week_key, month_key),
+                ).fetchall()
+            ]
+            pr = conn.execute(
+                """
+                SELECT id, title, period_key, status
+                FROM plan_drafts
+                WHERE deleted_at = '' AND level = 'week' AND period_key = ? AND current_version > 0
+                ORDER BY CASE WHEN status = 'approved' THEN 0 ELSE 1 END, updated_at DESC
+                LIMIT 1
+                """,
+                (week_key,),
+            ).fetchone()
+            if pr:
+                pv = conn.execute(
+                    "SELECT summary, markdown_content FROM draft_versions WHERE draft_id = ? ORDER BY version DESC LIMIT 1",
+                    (pr["id"],),
+                ).fetchone()
+                parent_week_plan = {
+                    "period_key": pr["period_key"],
+                    "title": pr["title"],
+                    "status": pr["status"],
+                    "summary": str(pv["summary"] or "")[:240] if pv else "",
+                    "excerpt": str(pv["markdown_content"] or "")[:800] if pv else "",
+                }
+            # 7-day actual completed focus baseline
+            seven_ago = (target_dt - timedelta(days=7)).strftime("%Y-%m-%d")
+            day_sums = conn.execute(
+                """
+                SELECT scheduled_date, SUM(COALESCE(duration_minutes, 30)) AS mins
+                FROM tasks
+                WHERE deleted_at = '' AND status IN ('done', 'deferred_done')
+                  AND scheduled_date >= ? AND scheduled_date < ?
+                GROUP BY scheduled_date
+                """,
+                (seven_ago, day_str),
+            ).fetchall()
+            if day_sums:
+                seven_day_avg_focus_minutes = int(round(sum(int(r["mins"] or 0) for r in day_sums) / len(day_sums)))
 
         if is_fresh_mode:
-            with self.db.session() as conn:
-                active_goals = [
-                    dict(r)
-                    for r in conn.execute(
-                        """
-                        SELECT id, title, level, period_key, progress, description
-                        FROM goals
-                        WHERE status = 'active' AND is_draft = 0
-                        ORDER BY updated_at DESC LIMIT 12
-                        """
-                    ).fetchall()
-                ]
             system_prompt = f"""{self._get_persona()}
 
 你正在处理用户的【AI 智能排程 · 新建今日日程清单】（目标日期：{day_str}，可用时间窗：{win_start}~{win_end}，系统当前时钟：{now_hm}）。
 
-当前日期暂无可重排的待办或进行中日程，请根据用户输入的安排描述（`situation`），结合其活跃目标（`active_goals`）与已锁定事件（`locked_events`），直接规划一份可执行、时间块不重叠的今日日程清单：
-1. 必须优先落实用户在 `situation` 中明确提到的所有事项、时间节点与约束；若用户描述较宽泛，可结合 `active_goals` 合理拆解 3–6 项具体可执行的时间块任务。
+当前日期暂无可重排的待办或进行中日程，请根据用户输入的安排描述（`situation`），结合其周计划（`parent_week_plan`）、活跃目标（`active_goals`）、长期偏好记忆（`user_long_term_memories`）与已锁定事件（`locked_events`、`pre_locked_events`），直接规划一份可执行、时间块不重叠的今日日程清单：
+1. 必须优先落实用户在 `situation` 中明确提到的所有事项、时间节点与约束；若用户描述较宽泛，可结合 `parent_week_plan` 与 `active_goals` 合理拆解 3–6 项具体可执行的时间块任务。
 2. 所有新建任务写入 `new_tasks`（`kind: "planned"`，明确标注 `priority` 为 `P0`/`P1`/`P2`、具体 `start_time`/`end_time`、`duration_minutes` 与简洁可执行的 `description`）。
-3. 严禁与 `locked_events` 时间重叠；尽量尊重午休 `{lunch_start}~{lunch_end}` 与晚休 `{evening_break_start}~{evening_break_end}`，把高价值 P0 任务排在精力最佳时段。
+3. 严禁与 `locked_events` / `pre_locked_events` 时间重叠；严格尊重午休 `{lunch_start}~{lunch_end}`、晚休 `{evening_break_start}~{evening_break_end}` 以及 `user_long_term_memories` 中的通勤缓冲、精力时段、最小连续时间块与作息禁忌。
 4. 仅当用户明确说明某事项有固定不可移动时间（如会议/外出/预约）时才将 `is_locked` 设为 `true`，普通任务设 `false`。
-5. 务必参考 `recent_discard_feedback`（用户以往废弃重排方案时写下的原因），避开用户明确不喜欢的排程习惯。
+5. 务必参考 `recent_discard_redlines`（用户以往废弃重排方案的核心雷区），避开用户明确不喜欢的排程习惯。
 
 请严格输出一个合法 JSON 对象：
 {{
@@ -257,13 +353,19 @@ class RescheduleMixin:
                     "available_window": {"start": win_start, "end": win_end},
                     "lunch_break": {"start": lunch_start, "end": lunch_end},
                     "evening_break": {"start": evening_break_start, "end": evening_break_end},
+                    "pre_locked_events": constraints["pre_locked_events"],
+                    "max_focus_minutes": constraints["max_focus_minutes"],
+                    "light_mode": constraints["light_mode"],
                     "locked_events": locked_tasks,
                     "completed_or_interrupted_tasks": [
                         {"id": t["id"], "title": t["title"], "status": t["status"], "start_time": t["start_time"], "end_time": t["end_time"]}
                         for t in done_tasks
                     ],
+                    "parent_week_plan": parent_week_plan,
                     "active_goals": active_goals,
-                    "recent_discard_feedback": recent_discard_feedback,
+                    "user_long_term_memories": user_long_term_memories,
+                    "recent_discard_redlines": recent_discard_redlines,
+                    "recent_discard_feedback": recent_discard_feedback[:5],
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -288,10 +390,10 @@ class RescheduleMixin:
      b) 在 `new_tasks` 中新增 **紧急事务**（`kind: "urgent"`, `priority: "P0"`, `is_locked: true`, `status: "in_progress"` 或 `"todo"`）；
      c) 在 `new_tasks` 中把原进行中任务**剩余未完成的部分**拆成一条新任务（`kind: "split_continuation"`, `title: "原任务名（续）"`, `split_from_task_id: 原任务id`, `priority` 继承原任务, `duration_minutes` = 原任务剩余未完成时长，排在紧急事务结束后继续推进！）；
      d) 仅顺延或微调因此发生时间冲突的后续未来任务。
-5. **通用约束**：
-   - 绝对不能移动 `locked_events`（已锁定事件）。
-   - 优先保障 P0 任务在可用时间窗 `[{win_start}, {win_end}]` 内完成；尽量尊重午休 `{lunch_start}~{lunch_end}` 与晚休 `{evening_break_start}~{evening_break_end}`；时间不够时果断将低优任务放入 `deferred_tasks`。
-   - 必须参考 `recent_discard_feedback` 中用户过往废弃重排方案的原因，避免重复犯同样的错误。
+5. **通用约束与长期记忆**：
+   - 绝对不能移动 `locked_events` 与 `pre_locked_events`（已锁定事件）。
+   - 优先保障与 `parent_week_plan` / `active_goals` 强对齐的 P0 任务在可用时间窗 `[{win_start}, {win_end}]` 内完成；严格尊重午休 `{lunch_start}~{lunch_end}`、晚休 `{evening_break_start}~{evening_break_end}` 以及 `user_long_term_memories` 中的路程缓冲、精力时段、最小块时长与作息禁忌；时间不够时果断将低优任务放入 `deferred_tasks`。
+   - 必须遵守 `recent_discard_redlines` 中用户过往废弃重排方案的避坑红线。
 
 请严格输出一个合法 JSON 对象：
 {{
@@ -351,6 +453,9 @@ class RescheduleMixin:
                     "available_window": {"start": win_start, "end": win_end},
                     "lunch_break": {"start": lunch_start, "end": lunch_end},
                     "evening_break": {"start": evening_break_start, "end": evening_break_end},
+                    "pre_locked_events": constraints["pre_locked_events"],
+                    "max_focus_minutes": constraints["max_focus_minutes"],
+                    "light_mode": constraints["light_mode"],
                     "in_progress_tasks": in_progress_tasks,
                     "locked_events": locked_tasks,
                     "upcoming_tasks": movable_tasks,
@@ -358,25 +463,124 @@ class RescheduleMixin:
                         {"id": t["id"], "title": t["title"], "status": t["status"], "start_time": t["start_time"], "end_time": t["end_time"]}
                         for t in done_tasks
                     ],
-                    "recent_discard_feedback": recent_discard_feedback,
+                    "parent_week_plan": parent_week_plan,
+                    "active_goals": active_goals,
+                    "user_long_term_memories": user_long_term_memories,
+                    "recent_discard_redlines": recent_discard_redlines,
+                    "recent_discard_feedback": recent_discard_feedback[:5],
                 },
                 ensure_ascii=False,
                 indent=2,
             )
 
-        llm_res = await self.llm.chat(
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            role="reschedule",
-            temperature=0.15,
-            expect_json=True,
-            provider_id=provider_id,
-            allow_fallback=self._allow_model_fallback(),
-        )
+        # Layer 4: LLM Call + Weak-LLM Normalizer + 1-Shot Repair Pass + 0-LLM Fallback
+        repair_notes: List[str] = []
+        parsed: Optional[Dict[str, Any]] = None
+        model_used = ""
+        try:
+            llm_res = await self.llm.chat(
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                role="reschedule",
+                temperature=0.15,
+                expect_json=True,
+                provider_id=provider_id,
+                allow_fallback=self._allow_model_fallback(),
+            )
+            model_used = llm_res.model_used
+            parsed, repair_notes = normalize_llm_reschedule_payload(llm_res.content)
 
-        parsed = extract_json_payload(llm_res.content)
+            # Check if output is broken or empty when tasks are expected -> 1-Shot Repair Pass
+            needs_repair = parsed is None
+            if parsed is not None:
+                if is_fresh_mode and not parsed.get("new_tasks") and not parsed.get("kept_tasks"):
+                    needs_repair = True
+                elif not is_fresh_mode and not (
+                    parsed.get("kept_tasks")
+                    or parsed.get("deferred_tasks")
+                    or parsed.get("new_tasks")
+                    or parsed.get("in_progress_updates")
+                ):
+                    needs_repair = True
+
+            if needs_repair:
+                err_hint = (
+                    "你的上一次回复不是合法 JSON 或任务列表为空。"
+                    "请只输出一个严格合法 JSON 对象，包含 rationale、in_progress_updates、new_tasks、kept_tasks、deferred_tasks，"
+                    + ("并在 new_tasks 中至少规划 2–4 条今日任务。" if is_fresh_mode else "并保留或顺延 upcoming_tasks 中的全部任务。")
+                )
+                try:
+                    repair_res = await self.llm.chat(
+                        messages=[
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_prompt},
+                            {"role": "assistant", "content": str(llm_res.content or "")[:1200]},
+                            {"role": "user", "content": err_hint},
+                        ],
+                        role="reschedule",
+                        temperature=0.1,
+                        expect_json=True,
+                        provider_id=provider_id,
+                        allow_fallback=self._allow_model_fallback(),
+                    )
+                    model_used = repair_res.model_used or model_used
+                    repaired_obj, r_notes = normalize_llm_reschedule_payload(repair_res.content)
+                    if repaired_obj is not None:
+                        parsed = repaired_obj
+                        repair_notes.extend(r_notes)
+                        repair_notes.append("模型首次输出异常，已自动完成 1 次定向修复重试")
+                except Exception:
+                    pass
+        except LLMError as exc:
+            # Smooth 0-LLM deterministic fallback instead of failing with 503/timeout
+            raw_err = str(exc or "").strip()
+            if "尚未配置" in raw_err or "未配置" in raw_err:
+                short_reason = "尚未配置可用模型"
+            elif "503" in raw_err or "高负载" in raw_err or "UNAVAILABLE" in raw_err:
+                short_reason = "上游模型暂时高负载"
+            elif "超时" in raw_err or "timeout" in raw_err.lower():
+                short_reason = "上游模型响应超时"
+            else:
+                short_reason = f"上游模型暂时不可用（{raw_err[:36]}{'…' if len(raw_err) > 36 else ''}）"
+            fb = build_deterministic_fallback_reschedule(
+                is_fresh_mode=is_fresh_mode,
+                situation=situation,
+                target_date=day_str,
+                tomorrow_str=tomorrow_str,
+                in_progress_tasks=in_progress_tasks,
+                locked_tasks=locked_tasks,
+                movable_tasks=movable_tasks,
+                done_tasks=done_tasks,
+                active_goals=active_goals,
+                constraints=constraints,
+                active_memories=all_sched_mems,
+                seven_day_avg_focus_minutes=seven_day_avg_focus_minutes,
+                fallback_reason=short_reason,
+            )
+            fb["detected_memories"] = detected_mems
+            return fb
+
+        if parsed is None or (is_fresh_mode and not parsed.get("new_tasks") and not parsed.get("kept_tasks")):
+            fb = build_deterministic_fallback_reschedule(
+                is_fresh_mode=is_fresh_mode,
+                situation=situation,
+                target_date=day_str,
+                tomorrow_str=tomorrow_str,
+                in_progress_tasks=in_progress_tasks,
+                locked_tasks=locked_tasks,
+                movable_tasks=movable_tasks,
+                done_tasks=done_tasks,
+                active_goals=active_goals,
+                constraints=constraints,
+                active_memories=all_sched_mems,
+                seven_day_avg_focus_minutes=seven_day_avg_focus_minutes,
+                fallback_reason="模型返回格式未通过校验",
+            )
+            fb["detected_memories"] = detected_mems
+            return fb
+
         in_prog_by_id = {t["id"]: t for t in in_progress_tasks}
         movable_by_id = {t["id"]: t for t in movable_tasks}
 
@@ -556,15 +760,29 @@ class RescheduleMixin:
                 ov["defer_to_date"] = tomorrow_str
                 llm_deferred.append(ov)
 
-        detected_mems: List[Dict[str, Any]] = []
-        applied_mems: List[Dict[str, Any]] = []
-        try:
-            from backend.services.memory_service import apply_memory_buffers_to_schedule, extract_and_save_memories_from_text
-            if situation:
-                detected_mems = extract_and_save_memories_from_text(situation, source_type="auto")
-            validated_existing, applied_mems = apply_memory_buffers_to_schedule(validated_existing, window_end=win_end)
-        except Exception:
-            pass
+        # Layer 3 + Layer 5: Full 4-category Memory Hard Enforcement + 6-Invariant Quality Gate
+        validated_existing, validated_new, llm_deferred, applied_mems, quality_checks = enforce_all_memories_and_quality_gate(
+            validated_existing=validated_existing,
+            validated_new=validated_new,
+            deferred_tasks=llm_deferred,
+            pinned_in_progress=pinned_in_progress,
+            constraints=constraints,
+            active_memories=all_sched_mems,
+            seven_day_avg_focus_minutes=seven_day_avg_focus_minutes,
+            tomorrow_str=tomorrow_str,
+        )
+        if repair_notes:
+            quality_checks = repair_notes + quality_checks
+        if parent_week_plan:
+            quality_checks.append(f"已承接当周计划「{parent_week_plan['title'][:22]}」上下文对齐优先级")
+        if applied_mems:
+            now_hit = utc_now_iso()
+            with self.db.session() as conn:
+                for am in applied_mems:
+                    conn.execute(
+                        "UPDATE user_memories SET hit_count = hit_count + 1, last_used_at = ? WHERE id = ?",
+                        (now_hit, am["id"]),
+                    )
 
         return {
             "mode": "create" if is_fresh_mode else "reschedule",
@@ -582,7 +800,9 @@ class RescheduleMixin:
             "warnings": warnings,
             "applied_memories": [{"id": m["id"], "rule_text": m["rule_text"]} for m in applied_mems],
             "detected_memories": detected_mems,
-            "model_used": llm_res.model_used,
+            "quality_checks": quality_checks,
+            "fallback_used": False,
+            "model_used": model_used,
         }
 
     def apply_reschedule(

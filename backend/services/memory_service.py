@@ -20,8 +20,8 @@ CATEGORY_CN = {
 }
 
 _LONG_TERM_CUES = (
-    "每次", "总是", "一般", "通常", "习惯", "固定", "都要", "都需要", "不要排", "不排", "别排",
-    "至少需要", "至少连续", "来回", "路程", "通勤", "前后", "之前", "之后", "每周", "每天", "工作日", "周末",
+    "每次", "总是", "一般", "通常", "习惯", "固定", "都要", "都需要", "不要排", "不排", "别排", "不安排", "不要安排",
+    "至少需要", "至少连续", "单次至少", "至少安排", "来回", "路程", "通勤", "前后", "之前", "之后", "每周", "每天", "工作日", "周末", "以后",
 )
 
 _KEYWORD_SYNONYMS: Dict[str, List[str]] = {
@@ -117,7 +117,17 @@ def create_memory(
     scp = scope if scope in MEMORY_SCOPES else "all"
     src = source_type if source_type in ("auto", "history_bootstrap", "manual") else "manual"
     tags = [str(t).strip()[:16] for t in (trigger_tags or []) if str(t).strip()][:8]
-    srule = structured_rule if isinstance(structured_rule, dict) else {}
+    srule = dict(structured_rule) if isinstance(structured_rule, dict) else {}
+    # Auto-infer structured_rule for manually typed rules when caller leaves structured_rule empty
+    if not srule:
+        probe_txt = re.sub(r"[「」『』\"'“”]", "", clean_rule)
+        inferred = parse_memory_candidates_from_text(probe_txt, require_long_term_cue=False)
+        if inferred:
+            best_inf = next((c for c in inferred if c.get("category") == cat), inferred[0])
+            if isinstance(best_inf.get("structured_rule"), dict) and best_inf["structured_rule"]:
+                srule = dict(best_inf["structured_rule"])
+            if not tags and best_inf.get("trigger_tags"):
+                tags = [str(t).strip()[:16] for t in best_inf["trigger_tags"] if str(t).strip()][:8]
     now = utc_now_iso()
 
     with _db_mod.db.session() as conn:
@@ -249,12 +259,12 @@ def delete_memory(memory_id: str) -> bool:
         return cur.rowcount > 0
 
 
-def parse_memory_candidates_from_text(text: str) -> List[Dict[str, Any]]:
+def parse_memory_candidates_from_text(text: str, *, require_long_term_cue: bool = True) -> List[Dict[str, Any]]:
     """Deterministic zero-latency extractor for long-term user scheduling/planning preferences."""
     raw = str(text or "").strip()
     if not raw or len(raw) < 5:
         return []
-    if not any(cue in raw for cue in _LONG_TERM_CUES):
+    if require_long_term_cue and not any(cue in raw for cue in _LONG_TERM_CUES):
         return []
 
     candidates: List[Dict[str, Any]] = []
@@ -314,9 +324,9 @@ def parse_memory_candidates_from_text(text: str) -> List[Dict[str, Any]]:
                 )
                 continue
 
-        # Pattern 2: Minimum continuous block duration (e.g. "画画每次至少需要1小时", "写作每次至少连续45分钟")
+        # Pattern 2: Minimum continuous block duration (e.g. "画画每次至少需要1小时", "画画单次至少安排连续90分钟完整时间块")
         m_block = re.search(
-            r"([\u4e00-\u9fa5A-Za-z]{2,8}?)(?:每次|单次)?(?:至少|最少)(?:需要|连续|要)?\s*(\d{1,3}(?:\.\d+)?)\s*(小时|h|分钟|min)",
+            r"([\u4e00-\u9fa5A-Za-z]{2,8}?)(?:每次|单次)?(?:至少|最少)(?:需要|安排|连续|要){0,3}\s*(\d{1,3}(?:\.\d+)?)\s*(小时|h|分钟|min)",
             seg,
             re.IGNORECASE,
         )
@@ -340,9 +350,9 @@ def parse_memory_candidates_from_text(text: str) -> List[Dict[str, Any]]:
                 )
                 continue
 
-        # Pattern 3: Evening cutoff / energy window (e.g. "晚上10点后不要排高脑力任务", "21:30以后不排学习")
+        # Pattern 3: Evening cutoff / energy window (e.g. "晚上10点后不要排高脑力任务", "21:30以后不排学习", "21:00后不安排高耗脑类任务")
         m_night = re.search(
-            r"(?:晚上|晚间)?\s*(\d{1,2})(?::(\d{2}))?\s*(?:点|时)?(?:以后|之后|后)(?:不要|不|别)(?:排|安排)([\u4e00-\u9fa5A-Za-z0-9]{2,12})",
+            r"(?:晚上|晚间)?\s*(\d{1,2})(?::(\d{2}))?\s*(?:点|时)?\s*(?:以后|之后|后)(?:不要|不|别)(?:排|安排)([\u4e00-\u9fa5A-Za-z0-9]{2,12})",
             seg,
         )
         if m_night:
@@ -352,18 +362,19 @@ def parse_memory_candidates_from_text(text: str) -> List[Dict[str, Any]]:
                 hr += 12
             if 17 <= hr <= 23:
                 hm = f"{hr:02d}:{mn:02d}"
-                target = m_night.group(3).strip()
-                candidates.append(
-                    {
-                        "category": "energy_window",
-                        "scope": "all",
-                        "trigger_tags": [target[:8]],
-                        "rule_text": f"{hm} 后不安排「{target}」类任务",
-                        "structured_rule": {"avoid_after": hm, "avoid_keywords": [target]},
-                        "source_text": seg,
-                    }
-                )
-                continue
+                target = re.sub(r"(?:类?任务|事项|日程|[了啊吧呀嘛呢哦])+$", "", m_night.group(3).strip()).strip()
+                if target:
+                    candidates.append(
+                        {
+                            "category": "energy_window",
+                            "scope": "all",
+                            "trigger_tags": [target[:8]],
+                            "rule_text": f"{hm} 后不安排「{target}」类任务",
+                            "structured_rule": {"avoid_after": hm, "avoid_keywords": [target]},
+                            "source_text": seg,
+                        }
+                    )
+                    continue
 
         # Pattern 4: Generic recurring constraint (e.g. "周五晚上不排学习任务", "每周三晚上固定有舞蹈课")
         m_habit = re.search(

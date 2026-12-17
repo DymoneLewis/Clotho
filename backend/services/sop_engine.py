@@ -422,9 +422,27 @@ class SOPEngine(GoalsMixin, DraftsMixin, RescheduleMixin, ReviewsMixin):
         )
         try:
             from backend.services.discard_feedback_service import get_discard_feedback_for_prompt
+            from backend.services.schedule_kernel import compress_discard_feedback_for_prompt
             recent_discard_feedback = get_discard_feedback_for_prompt(target_type="plan_draft", limit=10)
+            recent_discard_redlines = compress_discard_feedback_for_prompt(recent_discard_feedback, max_items=5)
         except Exception:
             recent_discard_feedback = []
+            recent_discard_redlines = []
+
+        try:
+            from backend.services.memory_service import get_memories_for_prompt
+            user_memories_raw = get_memories_for_prompt(scope="plan", limit=12)
+            user_long_term_memories = [
+                {
+                    "category": m.get("category") or "general",
+                    "rule_text": m.get("rule_text") or "",
+                    "trigger_tags": m.get("trigger_tags") or [],
+                }
+                for m in user_memories_raw
+                if m.get("rule_text")
+            ]
+        except Exception:
+            user_long_term_memories = []
 
         return {
             "now": now.strftime("%Y-%m-%d %H:%M (%A)"),
@@ -448,6 +466,8 @@ class SOPEngine(GoalsMixin, DraftsMixin, RescheduleMixin, ReviewsMixin):
             "same_day_ddl_tasks": same_day_ddl_tasks,
             "recent_7d_reschedule_dataset": recent_7d_reschedule_dataset,
             "recent_discard_feedback": recent_discard_feedback,
+            "recent_discard_redlines": recent_discard_redlines,
+            "user_long_term_memories": user_long_term_memories,
             "matched_okrs": matched_okrs,
             "active_goals": active_goals,
             "open_or_deferred_tasks": open_tasks,

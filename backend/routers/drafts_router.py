@@ -272,7 +272,7 @@ class DiscardReasonRequest(BaseModel):
 
 @router.post("/drafts/{draft_id}/discard")
 def discard_draft_with_reason(draft_id: str, payload: DiscardReasonRequest):
-    from backend.services.discard_feedback_service import record_discard_feedback
+    from backend.services.discard_feedback_service import detect_promotion_candidate, record_discard_feedback
 
     reason = (payload.reason or "").strip()
     if not reason:
@@ -305,11 +305,13 @@ def discard_draft_with_reason(draft_id: str, payload: DiscardReasonRequest):
         context_summary=str((ver["summary"] if ver else "") or row["user_focus"] or "")[:360],
         model_used=str((ver["model_used"] if ver else "") or ""),
     )
+    promo = detect_promotion_candidate(reason)
     return {
         "ok": True,
         "deprecated": True,
         "retention_days": trash_service.get_retention_days(),
         "feedback": fb,
+        "promotion_suggestion": promo,
     }
 
 
@@ -334,7 +336,7 @@ def delete_draft(draft_id: str, reason: Optional[str] = Query(default=None)):
         )
     fb = None
     if clean_reason:
-        from backend.services.discard_feedback_service import record_discard_feedback
+        from backend.services.discard_feedback_service import detect_promotion_candidate, record_discard_feedback
         fb = record_discard_feedback(
             target_type="plan_draft",
             reason=clean_reason,

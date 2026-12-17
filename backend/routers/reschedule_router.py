@@ -187,7 +187,7 @@ class RescheduleDiscardRequest(BaseModel):
 
 @router.post("/reschedule/jobs/{job_id}/discard")
 def discard_reschedule_job(job_id: str, payload: RescheduleDiscardRequest):
-    from backend.services.discard_feedback_service import record_discard_feedback
+    from backend.services.discard_feedback_service import detect_promotion_candidate, record_discard_feedback
 
     reason = (payload.reason or "").strip()
     if not reason:
@@ -214,12 +214,13 @@ def discard_reschedule_job(job_id: str, payload: RescheduleDiscardRequest):
         context_summary=str(row["situation"] or "")[:360],
         model_used=str(row["model_used"] or ""),
     )
-    return {"ok": True, "discarded": True, "feedback": fb}
+    promo = detect_promotion_candidate(reason)
+    return {"ok": True, "discarded": True, "feedback": fb, "promotion_suggestion": promo}
 
 
 @router.post("/reschedule/discard")
 def discard_reschedule_proposal(payload: RescheduleDiscardRequest):
-    from backend.services.discard_feedback_service import record_discard_feedback
+    from backend.services.discard_feedback_service import detect_promotion_candidate, record_discard_feedback
 
     reason = (payload.reason or "").strip()
     if not reason:
@@ -253,7 +254,8 @@ def discard_reschedule_proposal(payload: RescheduleDiscardRequest):
         context_summary=sit[:360],
         model_used=mused,
     )
-    return {"ok": True, "discarded": True, "feedback": fb}
+    promo = detect_promotion_candidate(reason)
+    return {"ok": True, "discarded": True, "feedback": fb, "promotion_suggestion": promo}
 
 
 class GenericDiscardFeedbackRequest(BaseModel):
@@ -269,7 +271,7 @@ class GenericDiscardFeedbackRequest(BaseModel):
 
 @router.post("/ai/discard-feedback")
 def create_ai_discard_feedback(payload: GenericDiscardFeedbackRequest):
-    from backend.services.discard_feedback_service import record_discard_feedback
+    from backend.services.discard_feedback_service import detect_promotion_candidate, record_discard_feedback
 
     reason = (payload.reason or "").strip()
     if not reason:
@@ -284,7 +286,14 @@ def create_ai_discard_feedback(payload: GenericDiscardFeedbackRequest):
         context_summary=payload.context_summary,
         model_used=payload.model_used,
     )
-    return {"ok": True, "feedback": fb}
+    promo = detect_promotion_candidate(reason)
+    return {"ok": True, "feedback": fb, "promotion_suggestion": promo}
+
+
+@router.get("/ai/discard-feedback/suggestions")
+def get_discard_promotion_suggestions(min_hits: int = Query(default=2, ge=2, le=10)):
+    from backend.services.discard_feedback_service import list_promotion_candidates
+    return {"suggestions": list_promotion_candidates(min_hits=min_hits)}
 
 
 @router.get("/ai/discard-feedback")

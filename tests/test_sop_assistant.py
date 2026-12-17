@@ -4724,6 +4724,315 @@ def test_v102_smart_reschedule_start_time_and_early_morning_guard(client):
     ) == "15:10"
 
 
+def test_v104_schedule_kernel_constraints_and_all_four_memory_types():
+    from backend.services.schedule_kernel import (
+        compile_schedule_constraints,
+        enforce_all_memories_and_quality_gate,
+        normalize_llm_reschedule_payload,
+    )
+
+    # 1) Pre-LLM constraint compiler extracts fixed meeting + focus budget
+    c = compile_schedule_constraints(
+        situation="下午 15:00-16:30 有外部评审会，今天只排 4 小时，轻装上阵",
+        target_date="2026-12-18",
+        win_start="09:30",
+        win_end="22:00",
+        lunch_start="12:00",
+        lunch_end="13:30",
+        evening_break_start="18:00",
+        evening_break_end="19:30",
+        existing_locked=[],
+    )
+    assert len(c["pre_locked_events"]) == 1
+    assert c["pre_locked_events"][0]["start_time"] == "15:00"
+    assert c["pre_locked_events"][0]["end_time"] == "16:30"
+    assert c["max_focus_minutes"] == 240
+    assert c["light_mode"] is True
+
+    # 2) Weak-LLM Schema Normalizer handles aliases, Chinese priority, spoken time, truncated JSON
+    garbled = '{"reason":"测试","after_tasks":[{"id":"t1","title":"核心设计","priority":"高","start_time":"9点半","end_time":"11:00","duration":"90分钟"}]'
+    norm, notes = normalize_llm_reschedule_payload(garbled)
+    assert norm is not None
+    assert norm["rationale"] == "测试"
+    assert norm["kept_tasks"][0]["priority"] == "P0"
+    assert norm["kept_tasks"][0]["start_time"] == "09:30"
+    assert norm["kept_tasks"][0]["duration_minutes"] == 90
+    assert any("JSON" in n for n in notes)
+
+    # 3) All 4 memory categories enforced across existing + new tasks
+    memories = [
+        {
+            "id": "m_buf",
+            "category": "buffer",
+            "rule_text": "「健身」前后各预留 15 分钟路程缓冲",
+            "trigger_tags": ["健身"],
+            "structured_rule": {"before_minutes": 15, "after_minutes": 15, "match_keywords": ["健身"]},
+        },
+        {
+            "id": "m_blk",
+            "category": "block_rule",
+            "rule_text": "「画画」单次至少安排连续 90 分钟完整时间块",
+            "trigger_tags": ["画画"],
+            "structured_rule": {"min_duration_minutes": 90, "match_keywords": ["画画"]},
+        },
+        {
+            "id": "m_ene",
+            "category": "energy_window",
+            "rule_text": "21:00 后不安排「高耗脑」类任务",
+            "trigger_tags": ["高耗脑"],
+            "structured_rule": {"avoid_after": "21:00", "avoid_keywords": ["高耗脑"]},
+        },
+        {
+            "id": "m_hab",
+            "category": "habit_constraint",
+            "rule_text": "周五晚上不排学习任务",
+            "trigger_tags": ["学习"],
+            "structured_rule": {"blocked_start": "19:00", "blocked_end": "23:59", "avoid_keywords": ["学习"]},
+        },
+    ]
+    # 2026-12-18 is a Friday!
+    c2 = compile_schedule_constraints(
+        situation="下午 15:00-16:30 有外部评审会",
+        target_date="2026-12-18",
+        win_start="09:00",
+        win_end="22:30",
+        lunch_start="12:00",
+        lunch_end="13:30",
+        evening_break_start="18:00",
+        evening_break_end="19:30",
+        existing_locked=[],
+    )
+    existing = [
+        {"id": "t_draw", "title": "画画练习", "priority": "P1", "start_time": "09:00", "end_time": "09:45", "duration_minutes": 45, "status": "todo", "is_locked": False},
+        {"id": "t_p0", "title": "核心架构重构", "priority": "P0", "start_time": "21:00", "end_time": "22:00", "duration_minutes": 60, "status": "todo", "is_locked": False},
+        {"id": "t_study", "title": "英语学习精读", "priority": "P1", "start_time": "19:30", "end_time": "20:30", "duration_minutes": 60, "status": "todo", "is_locked": False},
+    ]
+    new_tasks = [
+        {"temp_id": "n1", "is_new": True, "title": "去健身房力量训练", "priority": "P1", "scheduled_date": "2026-12-18", "start_time": "13:30", "end_time": "14:30", "duration_minutes": 60, "status": "todo", "is_locked": False},
+        {"temp_id": "n2", "is_new": True, "title": "整理周报", "priority": "P2", "scheduled_date": "2026-12-18", "start_time": "14:30", "end_time": "15:00", "duration_minutes": 30, "status": "todo", "is_locked": False},
+    ]
+    out_ex, out_new, out_def, applied, qchecks = enforce_all_memories_and_quality_gate(
+        validated_existing=existing,
+        validated_new=new_tasks,
+        deferred_tasks=[],
+        pinned_in_progress=[],
+        constraints=c2,
+        active_memories=memories,
+        tomorrow_str="2026-12-19",
+    )
+    all_out = out_ex + out_new
+    # Block rule expanded drawing to >= 90 min
+    draw_t = next(x for x in all_out if x["id"] == "t_draw")
+    assert draw_t["duration_minutes"] >= 90
+    # Energy window moved P0 architecture task before 21:00
+    p0_t = next(x for x in all_out if x["id"] == "t_p0")
+    assert p0_t["end_time"] <= "21:00"
+    # Habit constraint moved Friday evening study task out of 19:00-23:59
+    st_t = next(x for x in all_out if x["id"] == "t_study")
+    assert st_t["end_time"] <= "19:00"
+    # Pre-locked 15:00-16:30 event auto-injected even when LLM omitted it
+    assert any(x["start_time"] == "15:00" and x["end_time"] == "16:30" and x["is_locked"] for x in out_new)
+    # Applied memories & quality checks recorded
+    applied_ids = {m["id"] for m in applied}
+    assert {"m_buf", "m_blk", "m_ene", "m_hab"}.issubset(applied_ids)
+    assert len(qchecks) >= 4
+
+
+def test_v104_hierarchical_memory_and_weak_llm_repair_and_fallback(client: TestClient):
+    from backend.services.llm_router import LLMError
+    from backend.services.sop_engine import sop_engine
+    from backend.services.agent_chat_service import agent_chat_service
+    from backend import database as _db_mod
+    from backend.database import new_id, utc_now_iso
+
+    # Seed an approved parent week plan + active memory + existing task
+    now_iso = utc_now_iso()
+    did = new_id("drf")
+    with _db_mod.db.session() as conn:
+        conn.execute(
+            """
+            INSERT INTO plan_drafts (id, title, level, period_key, status, current_version, gen_status, created_at, updated_at)
+            VALUES (?, 'W51 冲刺周计划', 'week', '2026-W51', 'approved', 1, 'done', ?, ?)
+            """,
+            (did, now_iso, now_iso),
+        )
+        conn.execute(
+            """
+            INSERT INTO draft_versions (id, draft_id, version, summary, markdown_content, structured_json, model_used, created_at)
+            VALUES (?, ?, 1, '本周聚焦核心架构与画画习惯', '## 本周核心\n1. 完成架构文档\n2. 保持画画节奏', '{}', 'mock', ?)
+            """,
+            (new_id("ver"), did, now_iso),
+        )
+
+    mem_res = client.post(
+        "/api/memories",
+        json={
+            "rule_text": "「健身」前后各预留 15 分钟路程缓冲",
+            "category": "buffer",
+            "scope": "all",
+            "trigger_tags": ["健身"],
+            "structured_rule": {"before_minutes": 15, "after_minutes": 15, "match_keywords": ["健身"]},
+        },
+    )
+    assert mem_res.status_code == 200
+
+    # Verify _gather_planning_context includes user_long_term_memories
+    pctx = sop_engine._gather_planning_context("day", "2026-12-18")
+    assert len(pctx["user_long_term_memories"]) >= 1
+
+    # Verify agent_chat_service._gather_agent_context works cleanly for reviews (no missing 'summary' column) and loads parent_plan
+    rev_ctx = agent_chat_service._gather_agent_context({"module": "reviews", "level": "week"})
+    assert "active_goals" in rev_ctx
+
+    t1 = client.post(
+        "/api/tasks",
+        json={
+            "title": "完成核心架构文档",
+            "priority": "P0",
+            "scheduled_date": "2026-12-18",
+            "start_time": "10:00",
+            "end_time": "11:30",
+            "duration_minutes": 90,
+        },
+    ).json()["task"]
+
+    # 1) Non-empty-day prompt receives parent_week_plan + user_long_term_memories; garbled first response triggers 1-shot repair!
+    captured_prompts = []
+    call_count = {"n": 0}
+
+    async def fake_repair_chat(messages, **kwargs):
+        call_count["n"] += 1
+        captured_prompts.append(messages)
+        if call_count["n"] == 1:
+            return LLMResponse("抱歉，我没按 JSON 格式回复", "weak/mini", "Weak", "openai", 20, {})
+        return LLMResponse(
+            json.dumps(
+                {
+                    "rationale": "已按周计划保障 P0 任务。",
+                    "in_progress_updates": [],
+                    "new_tasks": [],
+                    "kept_tasks": [
+                        {
+                            "id": t1["id"],
+                            "title": t1["title"],
+                            "priority": "P0",
+                            "start_time": "10:30",
+                            "end_time": "12:00",
+                            "duration_minutes": 90,
+                        }
+                    ],
+                    "deferred_tasks": [],
+                },
+                ensure_ascii=False,
+            ),
+            "weak/mini",
+            "Weak",
+            "openai",
+            40,
+            {},
+        )
+
+    with patch("backend.services.llm_router.llm_router.chat", side_effect=fake_repair_chat):
+        res = client.post(
+            "/api/reschedule/propose",
+            json={"situation": "今天从上午10点半开始", "target_date": "2026-12-18"},
+        )
+    assert res.status_code == 200
+    assert call_count["n"] == 2
+    first_user_payload = json.loads(captured_prompts[0][1]["content"])
+    assert first_user_payload["parent_week_plan"]["title"] == "W51 冲刺周计划"
+    assert len(first_user_payload["user_long_term_memories"]) >= 1
+    prop = res.json()["proposal"]
+    assert len(prop["after_tasks"]) == 1
+    assert any("定向修复重试" in q for q in prop["quality_checks"])
+
+    # 2) Upstream 503 LLMError smoothly degrades to 0-LLM deterministic kernel fallback (never 400 / 0 tasks!)
+    with patch(
+        "backend.services.llm_router.llm_router.chat",
+        AsyncMock(side_effect=LLMError("上游 503 高负载")),
+    ):
+        fb_res = client.post(
+            "/api/reschedule/propose",
+            json={"situation": "下午15:00-16:00有个固定会议，其余任务顺延安排", "target_date": "2026-12-18"},
+        )
+    assert fb_res.status_code == 200
+    fb_prop = fb_res.json()["proposal"]
+    assert fb_prop["fallback_used"] is True
+    assert fb_prop["model_used"] == "deterministic-kernel-fallback"
+    assert len(fb_prop["after_tasks"]) == 1
+    assert any(nt["start_time"] == "15:00" and nt["end_time"] == "16:00" for nt in fb_prop["new_tasks"])
+    assert any("确定性排程内核兜底" in q for q in fb_prop["quality_checks"])
+
+
+def test_v104_discard_feedback_promotion_card_suggestion(client: TestClient):
+    # First discard -> not yet >= 2 hits, no promotion suggestion
+    d1 = client.post(
+        "/api/reschedule/discard",
+        json={"reason": "晚上别排健身，太晚睡不着", "target_date": "2026-12-18"},
+    )
+    assert d1.status_code == 200
+    assert d1.json()["promotion_suggestion"] is None
+
+    # Second similar discard -> triggers promotion_suggestion (with trailing particle "了" stripped!)
+    d2 = client.post(
+        "/api/reschedule/discard",
+        json={"reason": "晚上不要安排健身了", "target_date": "2026-12-19"},
+    )
+    assert d2.status_code == 200
+    promo = d2.json()["promotion_suggestion"]
+    assert promo is not None
+    assert promo["hit_count"] >= 2
+    assert "健身" in promo["rule_text"] and "健身了" not in promo["rule_text"]
+
+    # Manual memory creation with empty structured_rule auto-infers structured_rule for hard enforcement
+    man_blk = client.post(
+        "/api/memories",
+        json={
+            "rule_text": "「画画」单次至少安排连续 90 分钟完整时间块",
+            "category": "block_rule",
+            "scope": "all",
+            "trigger_tags": ["画画"],
+            "structured_rule": {},
+        },
+    )
+    assert man_blk.status_code == 200
+    assert man_blk.json()["memory"]["structured_rule"].get("min_duration_minutes") == 90
+
+    man_ene = client.post(
+        "/api/memories",
+        json={
+            "rule_text": "21:00 后不安排「高耗脑」类任务",
+            "category": "energy_window",
+            "scope": "all",
+            "trigger_tags": ["高耗脑"],
+            "structured_rule": {},
+        },
+    )
+    assert man_ene.status_code == 200
+    assert man_ene.json()["memory"]["structured_rule"].get("avoid_after") == "21:00"
+
+    # Suggestions endpoint also lists it
+    sugs = client.get("/api/ai/discard-feedback/suggestions").json()["suggestions"]
+    assert len(sugs) >= 1
+
+    # Once user clicks "转为长期习惯规则" -> saved to user_memories, no longer suggested redundantly
+    save_m = client.post(
+        "/api/memories",
+        json={
+            "rule_text": promo["rule_text"],
+            "category": promo["category"],
+            "scope": promo["scope"],
+            "trigger_tags": promo["trigger_tags"],
+            "structured_rule": promo["structured_rule"],
+            "source_type": "discard_promoted",
+        },
+    )
+    assert save_m.status_code == 200
+    sugs_after = client.get("/api/ai/discard-feedback/suggestions").json()["suggestions"]
+    assert all("健身" not in s["rule_text"] for s in sugs_after)
+
+
+
 
 
 

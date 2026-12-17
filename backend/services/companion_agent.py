@@ -86,9 +86,13 @@ def _compute_today_reschedule_proposal(user_text: str) -> Dict[str, Any]:
     work_end = str(_db_mod.db.get_setting("work_end", "21:30") or "21:30")
     lunch_start = str(_db_mod.db.get_setting("lunch_start", "12:00") or "12:00")
     lunch_end = str(_db_mod.db.get_setting("lunch_end", "13:30") or "13:30")
+    evening_break_start = str(_db_mod.db.get_setting("evening_break_start", "18:00") or "18:00")
+    evening_break_end = str(_db_mod.db.get_setting("evening_break_end", "19:30") or "19:30")
 
     # Round current time up to next 5-minute mark for crisp scheduling; respect explicit start time in user text
     from backend.services.sop_reschedule import extract_explicit_start_time_from_text
+    from backend.services.schedule_kernel import compile_schedule_constraints, enforce_all_memories_and_quality_gate
+    from backend.services.memory_service import list_memories
     explicit_text_start = extract_explicit_start_time_from_text(user_text)
     cur_min = local_now.hour * 60 + local_now.minute
     rounded_min = ((cur_min + 4) // 5) * 5
@@ -107,8 +111,20 @@ def _compute_today_reschedule_proposal(user_text: str) -> Dict[str, Any]:
     locked = [t for t in all_todo if int(t.get("is_locked") or 0) == 1]
     movable = [t for t in all_todo if int(t.get("is_locked") or 0) != 1]
 
+    constraints = compile_schedule_constraints(
+        situation=user_text,
+        target_date=today_str,
+        win_start=window_start,
+        win_end=eff_end,
+        lunch_start=lunch_start,
+        lunch_end=lunch_end,
+        evening_break_start=evening_break_start,
+        evening_break_end=evening_break_end,
+        existing_locked=locked,
+    )
+
     # If user explicitly says tired / light mode, keep P0 + at most 2 P1s and defer P2s gently
-    light_mode = any(k in user_text for k in ("有点累", "精力不够", "状态不好", "轻装", "调松"))
+    light_mode = bool(constraints.get("light_mode")) or any(k in user_text for k in ("有点累", "精力不够", "状态不好", "轻装", "调松"))
     pre_deferred: List[Dict[str, Any]] = []
     if light_mode:
         next_movable = []
@@ -129,12 +145,31 @@ def _compute_today_reschedule_proposal(user_text: str) -> Dict[str, Any]:
         window_end=eff_end,
         lunch_start=lunch_start,
         lunch_end=lunch_end,
+        evening_break_start=evening_break_start,
+        evening_break_end=evening_break_end,
         target_date=today_str,
     )
     overflow = list(overflow) + pre_deferred
 
-    # Deterministically apply long-term buffer memories (e.g., 15m gym round-trip commute!)
-    kept, applied_memories = apply_memory_buffers_to_schedule(kept, window_end=eff_end)
+    # Deterministically enforce ALL 4 long-term memory types + quality gate
+    active_mems = list_memories(scope="schedule", active_only=True)
+    kept, _new_ignored, overflow, applied_memories, quality_checks = enforce_all_memories_and_quality_gate(
+        validated_existing=kept,
+        validated_new=[],
+        deferred_tasks=overflow,
+        pinned_in_progress=[t for t in kept if t.get("status") == "in_progress"],
+        constraints=constraints,
+        active_memories=active_mems,
+        tomorrow_str=tomorrow_str,
+    )
+    if applied_memories:
+        now_hit = utc_now_iso()
+        with _db_mod.db.session() as conn:
+            for am in applied_memories:
+                conn.execute(
+                    "UPDATE user_memories SET hit_count = hit_count + 1, last_used_at = ? WHERE id = ?",
+                    (now_hit, am["id"]),
+                )
 
     # Plan C Risk Assessment: touching a locked task OR overflowing any P0 task triggers High Risk confirmation!
     risk_reasons: List[str] = []
@@ -167,6 +202,7 @@ def _compute_today_reschedule_proposal(user_text: str) -> Dict[str, Any]:
         "overflow_tasks": overflow,
         "warnings": warnings,
         "applied_memories": [{"id": m["id"], "rule_text": m["rule_text"], "category": m["category"]} for m in applied_memories],
+        "quality_checks": quality_checks,
         "risk_level": risk_level,
         "risk_reasons": risk_reasons,
     }
