@@ -108,6 +108,7 @@ _TRANSPORT_CRYPTO_EXCLUDED_PATHS = (
     "/api/auth/login",
     "/api/auth/register",
     "/api/auth/logout",
+    "/api/auth/password-reset/",
     "/api/security/config",
     "/api/security/verify-passphrase",
     "/api/export/download",
@@ -146,7 +147,7 @@ async def bind_user_db_context(request: Request, call_next):
 
     # 3. Sliding-window rate limiting on /api/*
     if req_path.startswith("/api/"):
-        is_auth_ep = req_path in ("/api/auth/login", "/api/auth/register")
+        is_auth_ep = req_path in ("/api/auth/login", "/api/auth/register") or req_path.startswith("/api/auth/password-reset/")
         allowed, retry_after = security_guard.check_rate_limit(client_ip, is_auth=is_auth_ep)
         if not allowed:
             sec_logger.warning("Rate limit exceeded ip=%s path=%s retry=%ds", client_ip, req_path, retry_after)

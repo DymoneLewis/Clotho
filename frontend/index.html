@@ -12,13 +12,13 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg?v=6" />
   <link rel="apple-touch-icon" sizes="192x192" href="/icons/icon-192.png?v=1" />
-  <script src="/js/theme-boot.js?v=126"></script>
-  <script src="/js/i18n.js?v=126"></script>
-  <link rel="stylesheet" href="/css/tokens.css?v=126" />
-  <link rel="stylesheet" href="/css/layout.css?v=126" />
-  <link rel="stylesheet" href="/css/components.css?v=126" />
-  <link rel="stylesheet" href="/css/views.css?v=126" />
-  <link rel="stylesheet" href="/css/agent.css?v=126" />
+  <script src="/js/theme-boot.js?v=127"></script>
+  <script src="/js/i18n.js?v=127"></script>
+  <link rel="stylesheet" href="/css/tokens.css?v=127" />
+  <link rel="stylesheet" href="/css/layout.css?v=127" />
+  <link rel="stylesheet" href="/css/components.css?v=127" />
+  <link rel="stylesheet" href="/css/views.css?v=127" />
+  <link rel="stylesheet" href="/css/agent.css?v=127" />
 </head>
 <body>
   <!-- Interactive Starry Sky Dynamic Poster Background -->
@@ -52,12 +52,77 @@
           <input id="login-username" type="text" class="input" placeholder="请输入用户名" autocomplete="username" />
         </div>
         <div class="form-group" style="margin-bottom:12px">
-          <label class="field-label" for="login-password">密码</label>
+          <div class="auth-label-row">
+            <label class="field-label" for="login-password">密码</label>
+            <button type="button" class="auth-link-btn" id="btn-open-reset-mode">忘记密码？</button>
+          </div>
           <input id="login-password" type="password" class="input" placeholder="请输入登录密码" autocomplete="current-password" required />
         </div>
         <button type="submit" class="btn btn-primary btn-block" id="login-btn" style="margin-top:6px">登录进入工作区</button>
         <p id="login-error" class="form-error hidden"></p>
       </form>
+
+      <div id="reset-panel" class="auth-reset-panel hidden">
+        <div class="auth-reset-head">
+          <strong>重置登录密码</strong>
+          <button type="button" class="auth-link-btn" id="btn-reset-back-login">← 返回登录</button>
+        </div>
+        <div class="apple-segmented auth-reset-tabs" role="tablist" aria-label="密码重置方式">
+          <button type="button" class="apple-seg-btn active" data-reset-method="recovery">恢复密钥</button>
+          <button type="button" class="apple-seg-btn" data-reset-method="code">邮箱验证码</button>
+        </div>
+
+        <form id="reset-recovery-form">
+          <div class="form-group" style="margin-bottom:10px">
+            <label class="field-label" for="reset-rk-username">用户名 *</label>
+            <input id="reset-rk-username" type="text" class="input" placeholder="请输入要重置的用户名" autocomplete="username" required />
+          </div>
+          <div class="form-group" style="margin-bottom:10px">
+            <label class="field-label" for="reset-rk-key">账号恢复密钥 *</label>
+            <input id="reset-rk-key" type="text" class="input auth-mono-input" placeholder="例如 CLTH-7K3M-9P2Q-4W8N" autocomplete="off" required />
+          </div>
+          <div class="form-group" style="margin-bottom:10px">
+            <label class="field-label" for="reset-rk-pw">设置新密码 *</label>
+            <input id="reset-rk-pw" type="password" class="input" placeholder="至少 4 位字符" autocomplete="new-password" required />
+          </div>
+          <div class="form-group" style="margin-bottom:12px">
+            <label class="field-label" for="reset-rk-pw2">确认新密码 *</label>
+            <input id="reset-rk-pw2" type="password" class="input" placeholder="再次输入新密码" autocomplete="new-password" required />
+          </div>
+          <button type="submit" class="btn btn-primary btn-block" id="btn-reset-rk-submit">验证密钥并重置密码</button>
+        </form>
+
+        <form id="reset-code-form" class="hidden">
+          <div class="form-group" style="margin-bottom:10px">
+            <label class="field-label" for="reset-code-username">用户名 *</label>
+            <input id="reset-code-username" type="text" class="input" placeholder="请输入要重置的用户名" autocomplete="username" required />
+          </div>
+          <div class="form-group" style="margin-bottom:10px">
+            <label class="field-label" for="reset-code-email">绑定邮箱 *</label>
+            <div class="auth-inline-row">
+              <input id="reset-code-email" type="email" class="input" placeholder="you@example.com" autocomplete="email" required />
+              <button type="button" class="btn btn-sm" id="btn-send-reset-code" style="flex-shrink:0">获取验证码</button>
+            </div>
+          </div>
+          <div class="form-group" style="margin-bottom:10px">
+            <label class="field-label" for="reset-code-input">6 位验证码 *</label>
+            <input id="reset-code-input" type="text" inputmode="numeric" maxlength="6" class="input auth-mono-input" placeholder="输入收到的 6 位数字验证码" autocomplete="one-time-code" required />
+          </div>
+          <div class="form-group" style="margin-bottom:10px">
+            <label class="field-label" for="reset-code-pw">设置新密码 *</label>
+            <input id="reset-code-pw" type="password" class="input" placeholder="至少 4 位字符" autocomplete="new-password" required />
+          </div>
+          <div class="form-group" style="margin-bottom:12px">
+            <label class="field-label" for="reset-code-pw2">确认新密码 *</label>
+            <input id="reset-code-pw2" type="password" class="input" placeholder="再次输入新密码" autocomplete="new-password" required />
+          </div>
+          <button type="submit" class="btn btn-primary btn-block" id="btn-reset-code-submit">验证并重置密码</button>
+        </form>
+
+        <p id="reset-info" class="auth-reset-info hidden"></p>
+        <p id="reset-error" class="form-error hidden"></p>
+        <div id="reset-success-box" class="auth-reset-success hidden"></div>
+      </div>
 
       <form id="register-form" class="hidden">
         <div class="form-group" style="margin-bottom:10px">
@@ -297,19 +362,19 @@
   <!-- Subtle Floating Toast (Live Region) -->
   <div id="toast-container" class="toast-container" role="status" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="/js/starfield.js?v=126"></script>
-  <script src="/js/local-store.js?v=126"></script>
-  <script src="/js/api.js?v=126"></script>
-  <script src="/js/pickers.js?v=126"></script>
-  <script src="/js/components.js?v=126"></script>
-  <script src="/js/ui-kit.js?v=126"></script>
-  <script src="/js/focus-clock.js?v=126"></script>
-  <script src="/js/agent-ui.js?v=126"></script>
-  <script src="/js/analytics-ui.js?v=126"></script>
-  <script src="/js/growth-ui.js?v=126"></script>
-  <script src="/js/settings-ui.js?v=126"></script>
-  <script src="/js/guide.js?v=126"></script>
-  <script src="/js/feedback-ui.js?v=126"></script>
-  <script src="/js/app.js?v=126"></script>
+  <script src="/js/starfield.js?v=127"></script>
+  <script src="/js/local-store.js?v=127"></script>
+  <script src="/js/api.js?v=127"></script>
+  <script src="/js/pickers.js?v=127"></script>
+  <script src="/js/components.js?v=127"></script>
+  <script src="/js/ui-kit.js?v=127"></script>
+  <script src="/js/focus-clock.js?v=127"></script>
+  <script src="/js/agent-ui.js?v=127"></script>
+  <script src="/js/analytics-ui.js?v=127"></script>
+  <script src="/js/growth-ui.js?v=127"></script>
+  <script src="/js/settings-ui.js?v=127"></script>
+  <script src="/js/guide.js?v=127"></script>
+  <script src="/js/feedback-ui.js?v=127"></script>
+  <script src="/js/app.js?v=127"></script>
 </body>
 </html>

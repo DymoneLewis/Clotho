@@ -1057,6 +1057,18 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
           <div class="form-row" style="justify-content:flex-end">
             <button type="button" class="btn btn-primary btn-sm" id="btn-change-password">更新密码</button>
           </div>
+
+          <hr class="settings-divider" style="margin:18px 0 14px;border:none;border-top:1px solid var(--border)" />
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
+            <strong style="font-size:13.5px;color:var(--text-strong)">账号恢复密钥</strong>
+            <span class="badge ${p.has_recovery_key ? "badge-approved" : "badge-draft"}" id="prof-rk-status">${p.has_recovery_key ? "已启用" : "未生成"}</span>
+          </div>
+          <p class="page-sub" style="margin:0 0 10px;font-size:12.5px">用于忘记密码时在登录页自主重置密码（重新生成会使旧密钥立即失效）。</p>
+          <div class="form-row" style="gap:8px;align-items:center">
+            <input id="rk-cur-pw" type="password" class="input" style="flex:1;min-width:140px" placeholder="输入当前密码以生成新恢复密钥" autocomplete="current-password" />
+            <button type="button" class="btn btn-sm" id="btn-regen-recovery-key">${p.has_recovery_key ? "重新生成" : "生成密钥"}</button>
+          </div>
+          <div id="prof-rk-result" class="auth-rk-display hidden" style="margin-top:10px"></div>
         </div>
       </div>
     `;
@@ -1171,6 +1183,43 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
         toast(err.message, "error");
       }
     };
+
+    const regenRkBtn = document.getElementById("btn-regen-recovery-key");
+    if (regenRkBtn) {
+      regenRkBtn.onclick = async () => {
+        const curPwEl = document.getElementById("rk-cur-pw");
+        const curPw = (curPwEl && curPwEl.value) || "";
+        if (!curPw) return toast("请先输入当前登录密码", "warning");
+        regenRkBtn.disabled = true;
+        try {
+          const res = await request("/api/auth/recovery-key/regenerate", {
+            method: "POST",
+            body: JSON.stringify({ current_password: curPw }),
+          });
+          if (curPwEl) curPwEl.value = "";
+          const badge = document.getElementById("prof-rk-status");
+          if (badge) {
+            badge.textContent = "已启用";
+            badge.className = "badge badge-approved";
+          }
+          const rkBox = document.getElementById("prof-rk-result");
+          if (rkBox && res.recovery_key) {
+            rkBox.innerHTML = `
+              <code>${escapeHtml(res.recovery_key)}</code>
+              <button type="button" class="btn btn-sm" id="btn-prof-copy-rk">复制</button>
+            `;
+            rkBox.classList.remove("hidden");
+            const cbtn = document.getElementById("btn-prof-copy-rk");
+            if (cbtn) cbtn.onclick = () => window.ClothoUI.copyText(res.recovery_key, "恢复密钥已复制");
+          }
+          toast("新账号恢复密钥已生成，请立即复制保存", "success");
+        } catch (err) {
+          toast((err && err.message) || "生成失败", "error");
+        } finally {
+          regenRkBtn.disabled = false;
+        }
+      };
+    }
 
     document.getElementById("btn-profile-logout").onclick = async () => {
       await request("/api/auth/logout", { method: "POST" }).catch(() => null);

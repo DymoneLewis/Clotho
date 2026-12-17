@@ -35,6 +35,12 @@ class Settings:
         self.admin_usernames = {u.strip().lower() for u in raw_admins.split(",") if u.strip()} or {"dymone", "owner"}
         self.github_feedback_repo = os.getenv("GITHUB_FEEDBACK_REPO", "DymoneLewis/Clotho").strip() or "DymoneLewis/Clotho"
         self.github_feedback_token = os.getenv("GITHUB_FEEDBACK_TOKEN", "").strip()
+        self.smtp_host = os.getenv("SMTP_HOST", "").strip()
+        self.smtp_port = int(os.getenv("SMTP_PORT", "587") or "587")
+        self.smtp_user = os.getenv("SMTP_USER", "").strip()
+        self.smtp_password = os.getenv("SMTP_PASSWORD", "").strip()
+        self.smtp_from = os.getenv("SMTP_FROM", "").strip() or self.smtp_user
+        self.smtp_use_tls = os.getenv("SMTP_USE_TLS", "true").strip().lower() not in ("0", "false", "no")
 
         self.secret_key = self._load_or_create_secret_key()
         self._fernet = self._build_fernet(self.secret_key)

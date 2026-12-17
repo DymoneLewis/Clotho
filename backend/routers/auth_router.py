@@ -15,6 +15,13 @@ from backend.auth import (
     verify_user_password,
 )
 from backend.database import db, new_id, utc_now_iso
+from backend.services.password_reset_service import (
+    confirm_password_reset_by_code,
+    generate_recovery_key,
+    hash_recovery_key,
+    request_password_reset_code,
+    reset_password_by_recovery_key,
+)
 from backend.services.runtime_logger import runtime_log_manager
 from backend.services.security import extract_client_ip, security_guard
 
@@ -40,6 +47,7 @@ def _serialize_user(row: Any) -> Dict[str, Any]:
         "avatar_color": d.get("avatar_color") or "#007AFF",
         "role": "admin" if admin_flag else raw_role,
         "is_admin": admin_flag,
+        "has_recovery_key": bool(d.get("recovery_key_hash")),
         "created_at": d.get("created_at") or "",
         "updated_at": d.get("updated_at") or "",
     }
@@ -107,6 +115,27 @@ class PasswordChangeRequest(BaseModel):
     new_password: str = Field(..., min_length=4, max_length=128)
 
 
+class RecoveryKeyRegenerateRequest(BaseModel):
+    current_password: str = Field(..., min_length=1)
+
+
+class PasswordResetRequestCodeBody(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    email: str = Field(..., min_length=3, max_length=120)
+
+
+class PasswordResetConfirmCodeBody(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    code: str = Field(..., min_length=6, max_length=12)
+    new_password: str = Field(..., min_length=4, max_length=128)
+
+
+class PasswordResetByRecoveryKeyBody(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    recovery_key: str = Field(..., min_length=4, max_length=128)
+    new_password: str = Field(..., min_length=4, max_length=128)
+
+
 @router.post("/register")
 def register(payload: RegisterRequest, response: Response):
     username = payload.username.strip()
@@ -122,10 +151,11 @@ def register(payload: RegisterRequest, response: Response):
         now = utc_now_iso()
         display_name = payload.display_name.strip() or username
         color = payload.avatar_color.strip() or AVATAR_COLORS[0]
+        plain_recovery_key = generate_recovery_key()
         conn.execute(
             """
-            INSERT INTO users (id, username, display_name, email, bio, avatar_url, avatar_color, password_hash, role, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO users (id, username, display_name, email, bio, avatar_url, avatar_color, password_hash, recovery_key_hash, role, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 uid,
@@ -136,6 +166,7 @@ def register(payload: RegisterRequest, response: Response):
                 payload.avatar_url.strip(),
                 color,
                 hash_user_password(payload.password),
+                hash_recovery_key(plain_recovery_key),
                 "admin" if is_admin_identity(username) else "member",
                 now,
                 now,
@@ -148,7 +179,13 @@ def register(payload: RegisterRequest, response: Response):
     profile = _serialize_user(row)
     token = create_access_token(subject=profile["username"], user_id=profile["id"])
     _set_auth_cookie(response, token)
-    return {"ok": True, "token": token, "user": profile["username"], "profile": profile}
+    return {
+        "ok": True,
+        "token": token,
+        "user": profile["username"],
+        "profile": profile,
+        "recovery_key": plain_recovery_key,
+    }
 
 
 @router.post("/login")
@@ -274,6 +311,59 @@ def change_password(body: PasswordChangeRequest, payload: dict = Depends(require
             (hash_user_password(body.new_password), utc_now_iso(), current["id"]),
         )
     return {"ok": True}
+
+
+@router.post("/recovery-key/regenerate")
+def regenerate_recovery_key(body: RecoveryKeyRegenerateRequest, payload: dict = Depends(require_auth_payload)):
+    current = _resolve_user_from_payload(payload)
+    with db.auth_session() as conn:
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (current["id"],)).fetchone()
+        ok = verify_user_password(body.current_password, row["password_hash"])
+        if not ok and row["id"] == "usr_owner" and verify_password(body.current_password):
+            ok = True
+        if not ok:
+            raise HTTPException(status_code=400, detail="当前密码不正确。")
+        new_rk = generate_recovery_key()
+        conn.execute(
+            "UPDATE users SET recovery_key_hash = ?, updated_at = ? WHERE id = ?",
+            (hash_recovery_key(new_rk), utc_now_iso(), current["id"]),
+        )
+    return {"ok": True, "recovery_key": new_rk}
+
+
+@router.post("/password-reset/request")
+async def api_request_password_reset_code(body: PasswordResetRequestCodeBody, request: Request):
+    client_ip = extract_client_ip(dict(request.headers), request.client.host if request.client else "")
+    try:
+        return await request_password_reset_code(body.username, body.email, client_ip)
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@router.post("/password-reset/confirm")
+def api_confirm_password_reset_code(body: PasswordResetConfirmCodeBody, request: Request):
+    client_ip = extract_client_ip(dict(request.headers), request.client.host if request.client else "")
+    try:
+        return confirm_password_reset_by_code(body.username, body.code, body.new_password, client_ip)
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/password-reset/by-recovery-key")
+def api_reset_password_by_recovery_key(body: PasswordResetByRecoveryKeyBody, request: Request):
+    client_ip = extract_client_ip(dict(request.headers), request.client.host if request.client else "")
+    try:
+        return reset_password_by_recovery_key(body.username, body.recovery_key, body.new_password, client_ip)
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.get("/users")

@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS users (
     avatar_url TEXT NOT NULL DEFAULT '',
     avatar_color TEXT NOT NULL DEFAULT '#007AFF',
     password_hash TEXT NOT NULL,
+    recovery_key_hash TEXT NOT NULL DEFAULT '',
     role TEXT NOT NULL DEFAULT 'member',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -453,6 +454,18 @@ CREATE TABLE IF NOT EXISTS ai_discard_feedback (
 
 CREATE INDEX IF NOT EXISTS idx_discard_feedback_type_time ON ai_discard_feedback(target_type, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS password_reset_codes (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    username TEXT NOT NULL,
+    channel TEXT NOT NULL DEFAULT 'email',
+    code_hash TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    expires_at TEXT NOT NULL,
+    used_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS feedback_items (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -488,6 +501,7 @@ CREATE INDEX IF NOT EXISTS idx_sched_ver_date ON schedule_versions(scheduled_dat
 CREATE INDEX IF NOT EXISTS idx_user_memories_active ON user_memories(deleted_at, is_active, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_focus_sessions_status ON focus_sessions(status, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_feedback_items_user_created ON feedback_items(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_pw_reset_user ON password_reset_codes(user_id, created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username);
 """
 
@@ -756,6 +770,10 @@ class Database:
             conn.execute("PRAGMA journal_mode = WAL;")
             conn.executescript(SCHEMA_SQL)
             # Idempotent column migration for existing databases
+            user_cols = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+            if "recovery_key_hash" not in user_cols:
+                conn.execute("ALTER TABLE users ADD COLUMN recovery_key_hash TEXT NOT NULL DEFAULT ''")
+
             goal_cols = {row["name"] for row in conn.execute("PRAGMA table_info(goals)").fetchall()}
             goal_migrations = [
                 ("is_draft", "INTEGER NOT NULL DEFAULT 0"),

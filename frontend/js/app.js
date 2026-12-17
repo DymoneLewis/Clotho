@@ -8801,20 +8801,244 @@
       }
     };
 
-    // Auth Login / Register Tabs
+    // Auth Login / Register / Password Reset Tabs
     const loginForm = document.getElementById("login-form");
     const registerForm = document.getElementById("register-form");
+    const resetPanel = document.getElementById("reset-panel");
+    const authTabsWrap = document.querySelector(".auth-mode-tabs");
     const regErrEl = document.getElementById("register-error");
+    const resetErrEl = document.getElementById("reset-error");
+    const resetInfoEl = document.getElementById("reset-info");
+    const resetSuccessBox = document.getElementById("reset-success-box");
+    const resetRkForm = document.getElementById("reset-recovery-form");
+    const resetCodeForm = document.getElementById("reset-code-form");
+
+    const setAuthPanelMode = (mode) => {
+      const isReset = mode === "reset";
+      if (authTabsWrap) authTabsWrap.classList.toggle("hidden", isReset);
+      document.querySelectorAll("[data-auth-mode]").forEach((b) => b.classList.toggle("active", b.dataset.authMode === mode));
+      loginForm.classList.toggle("hidden", mode !== "login");
+      registerForm.classList.toggle("hidden", mode !== "register");
+      if (resetPanel) resetPanel.classList.toggle("hidden", !isReset);
+      document.getElementById("login-error").classList.add("hidden");
+      if (regErrEl) regErrEl.classList.add("hidden");
+      if (resetErrEl) resetErrEl.classList.add("hidden");
+      if (resetInfoEl) resetInfoEl.classList.add("hidden");
+      if (resetSuccessBox) {
+        resetSuccessBox.classList.add("hidden");
+        resetSuccessBox.innerHTML = "";
+      }
+      if (isReset) {
+        const tabsEl = resetPanel && resetPanel.querySelector(".auth-reset-tabs");
+        if (tabsEl) tabsEl.classList.remove("hidden");
+        const activeMethodBtn = resetPanel && resetPanel.querySelector("[data-reset-method].active");
+        const curMethod = (activeMethodBtn && activeMethodBtn.dataset.resetMethod) || "recovery";
+        if (resetRkForm) resetRkForm.classList.toggle("hidden", curMethod !== "recovery");
+        if (resetCodeForm) resetCodeForm.classList.toggle("hidden", curMethod !== "code");
+        const prefillUser = (document.getElementById("login-username").value || "").trim();
+        const rkU = document.getElementById("reset-rk-username");
+        const cdU = document.getElementById("reset-code-username");
+        if (prefillUser) {
+          if (rkU && !rkU.value.trim()) rkU.value = prefillUser;
+          if (cdU && !cdU.value.trim()) cdU.value = prefillUser;
+        }
+      }
+    };
+
     document.querySelectorAll("[data-auth-mode]").forEach((btn) => {
+      btn.onclick = () => setAuthPanelMode(btn.dataset.authMode);
+    });
+
+    const openResetBtn = document.getElementById("btn-open-reset-mode");
+    if (openResetBtn) openResetBtn.onclick = () => setAuthPanelMode("reset");
+    const backLoginBtn = document.getElementById("btn-reset-back-login");
+    if (backLoginBtn) backLoginBtn.onclick = () => setAuthPanelMode("login");
+
+    document.querySelectorAll("[data-reset-method]").forEach((btn) => {
       btn.onclick = () => {
-        const mode = btn.dataset.authMode;
-        document.querySelectorAll("[data-auth-mode]").forEach((b) => b.classList.toggle("active", b.dataset.authMode === mode));
-        loginForm.classList.toggle("hidden", mode !== "login");
-        registerForm.classList.toggle("hidden", mode !== "register");
-        document.getElementById("login-error").classList.add("hidden");
-        if (regErrEl) regErrEl.classList.add("hidden");
+        const method = btn.dataset.resetMethod || "recovery";
+        document.querySelectorAll("[data-reset-method]").forEach((b) => b.classList.toggle("active", b === btn));
+        if (resetRkForm) resetRkForm.classList.toggle("hidden", method !== "recovery");
+        if (resetCodeForm) resetCodeForm.classList.toggle("hidden", method !== "code");
+        if (resetErrEl) resetErrEl.classList.add("hidden");
+        if (resetInfoEl) resetInfoEl.classList.add("hidden");
       };
     });
+
+    const showResetError = (msg) => {
+      if (resetInfoEl) resetInfoEl.classList.add("hidden");
+      if (resetErrEl) {
+        resetErrEl.textContent = msg || "密码重置失败";
+        resetErrEl.classList.remove("hidden");
+      }
+    };
+
+    const showResetSuccess = (username, newKey = "") => {
+      if (resetErrEl) resetErrEl.classList.add("hidden");
+      if (resetInfoEl) resetInfoEl.classList.add("hidden");
+      if (resetRkForm) resetRkForm.classList.add("hidden");
+      if (resetCodeForm) resetCodeForm.classList.add("hidden");
+      const tabsEl = resetPanel && resetPanel.querySelector(".auth-reset-tabs");
+      if (tabsEl) tabsEl.classList.add("hidden");
+      if (!resetSuccessBox) return;
+      resetSuccessBox.innerHTML = `
+        <div class="auth-reset-ok-title">密码重置成功</div>
+        ${
+          newKey
+            ? `<p class="page-sub" style="margin:4px 0 8px">系统已为你签发新的账号恢复密钥，请立即复制保存：</p>
+               <div class="auth-rk-display">
+                 <code id="auth-new-rk-val">${escapeHtml(newKey)}</code>
+                 <button type="button" class="btn btn-sm" id="btn-copy-reset-rk">复制</button>
+               </div>`
+            : `<p class="page-sub" style="margin:4px 0 10px">你现在可以使用新密码登录工作区。</p>`
+        }
+        <button type="button" class="btn btn-primary btn-block" id="btn-reset-go-login" style="margin-top:10px">使用新密码去登录</button>
+      `;
+      resetSuccessBox.classList.remove("hidden");
+      const copyBtn = document.getElementById("btn-copy-reset-rk");
+      if (copyBtn && newKey) {
+        copyBtn.onclick = () => copyText(newKey, "新恢复密钥已复制");
+      }
+      const goBtn = document.getElementById("btn-reset-go-login");
+      if (goBtn) {
+        goBtn.onclick = () => {
+          setAuthPanelMode("login");
+          const loginU = document.getElementById("login-username");
+          const loginP = document.getElementById("login-password");
+          if (loginU && username) loginU.value = username;
+          if (loginP) {
+            loginP.value = "";
+            loginP.focus();
+          }
+        };
+      }
+    };
+
+    if (resetRkForm) {
+      resetRkForm.onsubmit = async (e) => {
+        e.preventDefault();
+        const username = (document.getElementById("reset-rk-username").value || "").trim();
+        const recovery_key = (document.getElementById("reset-rk-key").value || "").trim();
+        const new_password = document.getElementById("reset-rk-pw").value;
+        const new_password2 = document.getElementById("reset-rk-pw2").value;
+        if (new_password.length < 4) return showResetError("新密码至少需要 4 位字符。");
+        if (new_password !== new_password2) return showResetError("两次输入的新密码不一致。");
+        const btn = document.getElementById("btn-reset-rk-submit");
+        btn.disabled = true;
+        btn.textContent = "正在重置…";
+        try {
+          const res = await request("/api/auth/password-reset/by-recovery-key", {
+            method: "POST",
+            body: JSON.stringify({ username, recovery_key, new_password }),
+          });
+          document.getElementById("reset-rk-key").value = "";
+          document.getElementById("reset-rk-pw").value = "";
+          document.getElementById("reset-rk-pw2").value = "";
+          showResetSuccess(res.username || username, res.new_recovery_key || "");
+        } catch (err) {
+          showResetError(err && err.message);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "验证密钥并重置密码";
+        }
+      };
+    }
+
+    let _resetCodeTimer = null;
+    const sendCodeBtn = document.getElementById("btn-send-reset-code");
+    if (sendCodeBtn) {
+      sendCodeBtn.onclick = async () => {
+        const username = (document.getElementById("reset-code-username").value || "").trim();
+        const email = (document.getElementById("reset-code-email").value || "").trim();
+        if (!username || !email) return showResetError("请先填写用户名和绑定邮箱。");
+        sendCodeBtn.disabled = true;
+        sendCodeBtn.textContent = "发送中…";
+        if (resetErrEl) resetErrEl.classList.add("hidden");
+        try {
+          const res = await request("/api/auth/password-reset/request", {
+            method: "POST",
+            body: JSON.stringify({ username, email }),
+          });
+          if (resetInfoEl) {
+            resetInfoEl.textContent = res.detail || "验证码已发送，请查收。";
+            resetInfoEl.classList.remove("hidden");
+          }
+          let remain = 60;
+          if (_resetCodeTimer) clearInterval(_resetCodeTimer);
+          sendCodeBtn.textContent = `${remain}s 后重发`;
+          _resetCodeTimer = setInterval(() => {
+            remain -= 1;
+            if (remain <= 0) {
+              clearInterval(_resetCodeTimer);
+              _resetCodeTimer = null;
+              sendCodeBtn.disabled = false;
+              sendCodeBtn.textContent = "获取验证码";
+            } else {
+              sendCodeBtn.textContent = `${remain}s 后重发`;
+            }
+          }, 1000);
+        } catch (err) {
+          showResetError(err && err.message);
+          sendCodeBtn.disabled = false;
+          sendCodeBtn.textContent = "获取验证码";
+        }
+      };
+    }
+
+    if (resetCodeForm) {
+      resetCodeForm.onsubmit = async (e) => {
+        e.preventDefault();
+        const username = (document.getElementById("reset-code-username").value || "").trim();
+        const code = (document.getElementById("reset-code-input").value || "").trim();
+        const new_password = document.getElementById("reset-code-pw").value;
+        const new_password2 = document.getElementById("reset-code-pw2").value;
+        if (new_password.length < 4) return showResetError("新密码至少需要 4 位字符。");
+        if (new_password !== new_password2) return showResetError("两次输入的新密码不一致。");
+        const btn = document.getElementById("btn-reset-code-submit");
+        btn.disabled = true;
+        btn.textContent = "正在重置…";
+        try {
+          const res = await request("/api/auth/password-reset/confirm", {
+            method: "POST",
+            body: JSON.stringify({ username, code, new_password }),
+          });
+          document.getElementById("reset-code-input").value = "";
+          document.getElementById("reset-code-pw").value = "";
+          document.getElementById("reset-code-pw2").value = "";
+          showResetSuccess(res.username || username, "");
+        } catch (err) {
+          showResetError(err && err.message);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "验证并重置密码";
+        }
+      };
+    }
+
+    function showRecoveryKeyFloatingNotice(recoveryKey) {
+      if (!recoveryKey) return;
+      const prev = document.getElementById("clotho-rk-notice");
+      if (prev) prev.remove();
+      const el = document.createElement("div");
+      el.id = "clotho-rk-notice";
+      el.className = "auth-rk-float-notice";
+      el.innerHTML = `
+        <div class="auth-rk-float-head">
+          <strong>请保存你的账号恢复密钥</strong>
+          <button type="button" class="ghost-icon-btn" id="btn-rk-notice-close" aria-label="关闭">✕</button>
+        </div>
+        <p class="page-sub" style="margin:4px 0 8px;font-size:12px">忘记登录密码时，可在登录页凭此密钥重置密码（仅展示一次）。</p>
+        <div class="auth-rk-display">
+          <code>${escapeHtml(recoveryKey)}</code>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-rk-notice-copy">复制</button>
+        </div>
+      `;
+      document.body.appendChild(el);
+      el.querySelector("#btn-rk-notice-close").onclick = () => el.remove();
+      el.querySelector("#btn-rk-notice-copy").onclick = () => {
+        copyText(recoveryKey, "账号恢复密钥已复制");
+      };
+    }
 
     loginForm.onsubmit = async (e) => {
       e.preventDefault();
@@ -8871,6 +9095,9 @@
         }
         toast(`欢迎加入 Clotho，${(res.profile && res.profile.display_name) || username}！`, "success");
         await bootApp();
+        if (res.recovery_key) {
+          showRecoveryKeyFloatingNotice(res.recovery_key);
+        }
       } catch (err) {
         if (regErrEl) {
           regErrEl.textContent = err.message;
