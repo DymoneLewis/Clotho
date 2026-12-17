@@ -306,6 +306,31 @@ body.sidebar-collapsed .liquid-quick-btn {
   color: var(--text-strong);
   line-height: 1.2;
 }
+.workspace-wordmark {
+  display: flex;
+  align-items: center;
+  margin-bottom: 4px;
+}
+.workspace-wordmark-img {
+  height: 32px;
+  width: auto;
+  max-width: 132px;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: none;
+}
+.workspace-wordmark-img.is-light {
+  display: block;
+}
+.workspace-wordmark-img.is-dark {
+  display: none;
+}
+[data-theme="dark"] .workspace-wordmark-img.is-light {
+  display: none;
+}
+[data-theme="dark"] .workspace-wordmark-img.is-dark {
+  display: block;
+}
 .workspace-sub {
   font-size: 11px;
   color: var(--text-muted);

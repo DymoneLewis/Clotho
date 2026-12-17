@@ -1,4 +1,4 @@
-const CACHE_NAME = "clotho-v129";
+const CACHE_NAME = "clotho-v130";
 const ASSETS = [
   "/",
   "/css/tokens.css",
@@ -25,6 +25,8 @@ const ASSETS = [
   "/manifest.json",
   "/icons/icon.svg",
   "/icons/icon-192.png",
+  "/icons/ClothoLogo-text-black.png",
+  "/icons/ClothoLogo-text-white.png",
 ];
 
 self.addEventListener("install", (event) => {
