@@ -36,7 +36,8 @@ from backend.services.security import (
 http_logger = runtime_log_manager.get_logger("clotho.http")
 sec_logger = runtime_log_manager.get_logger("clotho.security")
 
-FRONTEND_DIR = PROJECT_ROOT / "frontend"
+_env_frontend_dir = os.getenv("CLOTHO_FRONTEND_DIR", "").strip()
+FRONTEND_DIR = Path(_env_frontend_dir).resolve() if _env_frontend_dir else (PROJECT_ROOT / "frontend")
 _BONJOUR_PROC: Optional[subprocess.Popen] = None
 
 

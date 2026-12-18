@@ -6,6 +6,8 @@ data/
 .pytest_cache/
 .DS_Store
 desktop/.build/
+desktop/.build_venv/
+desktop/dist/
 Clotho.app/
 .deploy_host
 xcuserdata/

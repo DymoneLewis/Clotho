@@ -87,15 +87,52 @@ func resolveDesktopLocalDataDir() -> String {
     return fallback
 }
 
+func isLocalPortAvailable(_ port: Int) -> Bool {
+    guard port > 0 && port < 65536 else { return false }
+    let sock = socket(AF_INET, SOCK_STREAM, 0)
+    if sock < 0 { return false }
+    defer { close(sock) }
+    var yes: Int32 = 1
+    setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+    var addr = sockaddr_in()
+    addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_port = in_port_t(port).bigEndian
+    addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+    let result = withUnsafePointer(to: &addr) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            bind(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+        }
+    }
+    return result == 0
+}
+
+func findAvailableLocalPort(preferred: Int) -> Int {
+    if isLocalPortAvailable(preferred) { return preferred }
+    for candidate in (preferred + 1)...min(preferred + 100, 65000) {
+        if isLocalPortAvailable(candidate) { return candidate }
+    }
+    for candidate in 18000...18100 {
+        if isLocalPortAvailable(candidate) { return candidate }
+    }
+    return preferred
+}
+
 final class BackendManager {
     let projectDir: String
-    let port: Int
+    private(set) var port: Int
     let storageMode: DesktopStorageMode
     let localDataDir: String
-    let serverURLString: String
+    private(set) var serverURLString: String
     let isRemoteCloud: Bool
+    let bundledServerPath: String?
+    let bundledFrontendPath: String?
     private var serverProcess: Process?
     private(set) var ownsProcess: Bool = false
+
+    var isStandaloneBundled: Bool {
+        bundledServerPath != nil
+    }
 
     var baseURL: URL {
         URL(string: serverURLString) ?? URL(string: DEFAULT_CLOUD_SERVER_URL)!
@@ -110,6 +147,26 @@ final class BackendManager {
         self.port = readDotEnvPort(projectDir: projectDir)
         self.storageMode = mode
         self.localDataDir = resolveDesktopLocalDataDir()
+
+        let fm = FileManager.default
+        if let resPath = Bundle.main.resourcePath {
+            let candidateBin = (resPath as NSString).appendingPathComponent("backend-server/clotho-server")
+            let candidateWeb = (resPath as NSString).appendingPathComponent("frontend")
+            if fm.isExecutableFile(atPath: candidateBin) {
+                self.bundledServerPath = candidateBin
+            } else {
+                self.bundledServerPath = nil
+            }
+            if fm.fileExists(atPath: (candidateWeb as NSString).appendingPathComponent("index.html")) {
+                self.bundledFrontendPath = candidateWeb
+            } else {
+                self.bundledFrontendPath = nil
+            }
+        } else {
+            self.bundledServerPath = nil
+            self.bundledFrontendPath = nil
+        }
+
         let rawEnv = (ProcessInfo.processInfo.environment["CLOTHO_SERVER_URL"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         var resolved: String
         if !rawEnv.isEmpty {
@@ -127,12 +184,25 @@ final class BackendManager {
         self.isRemoteCloud = !(host == "127.0.0.1" || host == "localhost")
     }
 
+    private lazy var localSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.connectionProxyDictionary = [:]
+        cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        return URLSession(configuration: cfg)
+    }()
+
     func checkHealth(timeout: TimeInterval = 5.0, completion: @escaping (Bool) -> Void) {
         var req = URLRequest(url: healthURL)
         req.timeoutInterval = timeout
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        URLSession.shared.dataTask(with: req) { _, response, error in
-            if error == nil, let http = response as? HTTPURLResponse, http.statusCode == 200 {
+        let session = isRemoteCloud ? URLSession.shared : localSession
+        session.dataTask(with: req) { data, response, error in
+            if error == nil,
+               let http = response as? HTTPURLResponse,
+               http.statusCode == 200,
+               let data = data,
+               let body = String(data: data, encoding: .utf8),
+               body.contains("Clotho") {
                 completion(true)
             } else {
                 completion(false)
@@ -151,7 +221,7 @@ final class BackendManager {
                         domain: "ClothoDesktop",
                         code: 103,
                         userInfo: [
-                            NSLocalizedDescriptionKey: "暂时无法连接到云端 Clotho 服务：\(self.serverURLString)\n请检查网络连接或云服务器运行状态，也可点击菜单栏「视图 → 重新连接云端服务」重试。"
+                            NSLocalizedDescriptionKey: "暂时无法连接到云端 Clotho 服务：\(self.serverURLString)\n请检查网络连接或云服务器运行状态，也可点击菜单栏「视图 → 重新连接 / 重启服务」重试。"
                         ]
                     )
                     DispatchQueue.main.async { completion(.failure(err)) }
@@ -162,30 +232,22 @@ final class BackendManager {
         checkHealth(timeout: 1.0) { [weak self] healthy in
             guard let self = self else { return }
             if healthy {
-                // Attach to existing server (e.g. started via ./start.sh)
+                // Attach to existing Clotho server (e.g. started via ./start.sh)
                 DispatchQueue.main.async { completion(.success(())) }
                 return
+            }
+            // Pick an available port if the preferred port is occupied by another app
+            let freePort = findAvailableLocalPort(preferred: self.port)
+            if freePort != self.port {
+                self.port = freePort
+                self.serverURLString = "http://127.0.0.1:\(freePort)"
             }
             self.startLocalServer(completion: completion)
         }
     }
 
     func startLocalServer(completion: @escaping (Result<Void, Error>) -> Void) {
-        let uvicornPath = (projectDir as NSString).appendingPathComponent(".venv/bin/uvicorn")
         let fm = FileManager.default
-        guard fm.isExecutableFile(atPath: uvicornPath) else {
-            let err = NSError(
-                domain: "ClothoDesktop",
-                code: 101,
-                userInfo: [
-                    NSLocalizedDescriptionKey: "未找到后端运行环境：\(uvicornPath)\n请确认 Clotho 项目路径正确，并先运行一次 ./start.sh 初始化虚拟环境。"
-                ]
-            )
-            DispatchQueue.main.async { completion(.failure(err)) }
-            return
-        }
-
-        // Ensure persistent local SQLite data directory (~/Library/Application Support/Clotho/data) and log file exist
         let dataDir = localDataDir
         try? fm.createDirectory(atPath: dataDir, withIntermediateDirectories: true)
         let logPath = (dataDir as NSString).appendingPathComponent("desktop_server.log")
@@ -194,22 +256,46 @@ final class BackendManager {
         }
 
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: uvicornPath)
-        proc.arguments = [
-            "backend.main:app",
-            "--host", "127.0.0.1",
-            "--port", "\(port)"
-        ]
-        proc.currentDirectoryURL = URL(fileURLWithPath: projectDir)
-
         var env = ProcessInfo.processInfo.environment
         env["PYTHONUNBUFFERED"] = "1"
         env["DATA_DIR"] = dataDir
+        env["HOST"] = "127.0.0.1"
+        env["PORT"] = "\(port)"
+
+        if let bundledBin = bundledServerPath, fm.isExecutableFile(atPath: bundledBin) {
+            proc.executableURL = URL(fileURLWithPath: bundledBin)
+            proc.arguments = ["--host", "127.0.0.1", "--port", "\(port)"]
+            proc.currentDirectoryURL = URL(fileURLWithPath: dataDir)
+            if let frontendDir = bundledFrontendPath {
+                env["CLOTHO_FRONTEND_DIR"] = frontendDir
+            }
+        } else {
+            let uvicornPath = (projectDir as NSString).appendingPathComponent(".venv/bin/uvicorn")
+            guard fm.isExecutableFile(atPath: uvicornPath) else {
+                let err = NSError(
+                    domain: "ClothoDesktop",
+                    code: 101,
+                    userInfo: [
+                        NSLocalizedDescriptionKey: "未找到内置或本地后端运行环境。\n请重新打包独立版 Clotho.app，或先在项目目录运行 ./start.sh 初始化环境。"
+                    ]
+                )
+                DispatchQueue.main.async { completion(.failure(err)) }
+                return
+            }
+            proc.executableURL = URL(fileURLWithPath: uvicornPath)
+            proc.arguments = [
+                "backend.main:app",
+                "--host", "127.0.0.1",
+                "--port", "\(port)"
+            ]
+            proc.currentDirectoryURL = URL(fileURLWithPath: projectDir)
+        }
         proc.environment = env
 
         if let logHandle = FileHandle(forWritingAtPath: logPath) {
             logHandle.seekToEndOfFile()
-            let banner = "\n=== Clotho Desktop starting backend at \(Date()) ===\n"
+            let runtimeTag = isStandaloneBundled ? "standalone-bundled" : "dev-venv"
+            let banner = "\n=== Clotho Desktop starting backend (\(runtimeTag)) on 127.0.0.1:\(port) at \(Date()) ===\n"
             if let data = banner.data(using: .utf8) {
                 logHandle.write(data)
             }
@@ -226,12 +312,12 @@ final class BackendManager {
             return
         }
 
-        pollUntilHealthy(attemptsLeft: 40, completion: completion)
+        pollUntilHealthy(attemptsLeft: 60, completion: completion)
     }
 
     private func pollUntilHealthy(attemptsLeft: Int, completion: @escaping (Result<Void, Error>) -> Void) {
         if let proc = serverProcess, !proc.isRunning {
-            let logPath = (projectDir as NSString).appendingPathComponent("data/desktop_server.log")
+            let logPath = (localDataDir as NSString).appendingPathComponent("desktop_server.log")
             let err = NSError(
                 domain: "ClothoDesktop",
                 code: 102,
@@ -248,10 +334,11 @@ final class BackendManager {
             if ok {
                 DispatchQueue.main.async { completion(.success(())) }
             } else if attemptsLeft <= 1 {
+                let logPath = (self.localDataDir as NSString).appendingPathComponent("desktop_server.log")
                 let err = NSError(
                     domain: "ClothoDesktop",
                     code: 103,
-                    userInfo: [NSLocalizedDescriptionKey: "等待 Clotho 本地服务启动超时，请检查端口 \(self.port) 是否被占用。"]
+                    userInfo: [NSLocalizedDescriptionKey: "等待 Clotho 本地服务启动超时，请检查端口 \(self.port) 或查看日志：\(logPath)"]
                 )
                 DispatchQueue.main.async { completion(.failure(err)) }
             } else {
@@ -288,7 +375,7 @@ final class BackendManager {
 
 // MARK: - Main Application Delegate
 
-final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
     private var window: NSWindow!
     private var webView: WKWebView!
     private var statusItem: NSStatusItem!
@@ -299,6 +386,7 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     private var backend: BackendManager!
     private var currentZoom: CGFloat = 1.0
     private var isQuitting: Bool = false
+    private var activeDownloadDestinations: [ObjectIdentifier: URL] = [:]
 
     private let themeModeKey = "clotho_desktop_theme_mode"
     private let bgEffectKey = "clotho_desktop_bg_effect"
@@ -478,6 +566,23 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         window.makeKeyAndOrderFront(nil)
     }
 
+    private func loadSplashWordmarkDataURI(isDark: Bool) -> String? {
+        let filename = isDark ? "ClothoLogo-text-white.png" : "ClothoLogo-text-black.png"
+        var candidates: [String] = []
+        if let resPath = Bundle.main.resourcePath {
+            candidates.append((resPath as NSString).appendingPathComponent("frontend/icons/\(filename)"))
+        }
+        if !projectDirPath.isEmpty {
+            candidates.append((projectDirPath as NSString).appendingPathComponent("frontend/icons/\(filename)"))
+        }
+        for path in candidates {
+            if let data = FileManager.default.contents(atPath: path) {
+                return "data:image/png;base64,\(data.base64EncodedString())"
+            }
+        }
+        return nil
+    }
+
     private func loadSplashHTML(message: String, isError: Bool = false) {
         applyWindowThemeAppearance()
         let isDark = resolveStoredThemeIsDark()
@@ -500,6 +605,18 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             .replacingOccurrences(of: ">", with: "&gt;")
             .replacingOccurrences(of: "\n", with: "<br/>")
 
+        let brandHeaderHTML: String
+        if let uri = loadSplashWordmarkDataURI(isDark: isDark) {
+            brandHeaderHTML = """
+            <img class="wordmark" src="\(uri)" alt="Clotho" />
+            """
+        } else {
+            brandHeaderHTML = """
+            <div class="logo" aria-hidden="true">C</div>
+            <h2>Clotho</h2>
+            """
+        }
+
         let actionsHTML = isError ? """
           <div class="actions">
             <a class="btn primary" href="clotho-action://home">返回主页面</a>
@@ -521,9 +638,13 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             -webkit-font-smoothing: antialiased;
           }
           .card {
-            max-width: 460px; width: calc(100% - 48px); padding: 28px 32px; border-radius: 18px;
+            max-width: 460px; width: calc(100% - 48px); padding: 30px 32px; border-radius: 18px;
             background: \(cardBg); border: 1px solid \(borderCol); text-align: center;
             box-shadow: 0 14px 40px rgba(0, 0, 0, \(isDark ? "0.46" : "0.08"));
+          }
+          .wordmark {
+            display: block; height: 48px; width: auto; max-width: 180px; margin: 0 auto 10px;
+            object-fit: contain;
           }
           .logo {
             width: 52px; height: 52px; margin: 0 auto 14px; border-radius: 14px;
@@ -558,8 +679,7 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         </style></head>
         <body>
           <div class="card">
-            <div class="logo" aria-hidden="true">C</div>
-            <h2>Clotho</h2>
+            \(brandHeaderHTML)
             <div class="slogan">把想法，织进每一天的日程。</div>
             <p class="msg \(isError ? "err" : "")">\(safeMsg)</p>
             \(actionsHTML)
@@ -651,7 +771,8 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         viewMenu.addItem(withTitle: "实际大小", action: #selector(zoomReset), keyEquivalent: "0")
         viewMenu.addItem(NSMenuItem.separator())
         viewMenu.addItem(withTitle: "在浏览器中打开", action: #selector(openInBrowser), keyEquivalent: "b")
-        viewMenu.addItem(withTitle: "复制云端访问地址", action: #selector(copyLANURL), keyEquivalent: "")
+        viewMenu.addItem(withTitle: "复制访问地址", action: #selector(copyLANURL), keyEquivalent: "")
+        viewMenu.addItem(withTitle: "打开本地数据目录", action: #selector(openLocalDataDirectory), keyEquivalent: "")
         viewMenu.addItem(NSMenuItem.separator())
         let mLocal = viewMenu.addItem(withTitle: "存储模式：纯本地 SQLite（默认）", action: #selector(useLocalStorageMode), keyEquivalent: "")
         let mCloud = viewMenu.addItem(withTitle: "存储模式：连接云端服务", action: #selector(useCloudStorageMode), keyEquivalent: "")
@@ -699,6 +820,7 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         menu.addItem(withTitle: "返回主页面", action: #selector(goHomePage), keyEquivalent: "")
         menu.addItem(withTitle: "在浏览器中打开 (\(backend.baseURL.host ?? "clotho-server.top"))", action: #selector(openInBrowser), keyEquivalent: "")
         menu.addItem(withTitle: "复制访问地址", action: #selector(copyLANURL), keyEquivalent: "")
+        menu.addItem(withTitle: "打开本地数据目录", action: #selector(openLocalDataDirectory), keyEquivalent: "")
         menu.addItem(NSMenuItem.separator())
         let sLocal = menu.addItem(withTitle: "存储模式：纯本地 SQLite（默认）", action: #selector(useLocalStorageMode), keyEquivalent: "")
         let sCloud = menu.addItem(withTitle: "存储模式：连接云端服务", action: #selector(useCloudStorageMode), keyEquivalent: "")
@@ -767,6 +889,12 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         NSWorkspace.shared.open(backend.baseURL)
     }
 
+    @objc private func openLocalDataDirectory() {
+        let dirURL = URL(fileURLWithPath: backend.localDataDir, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(dirURL)
+    }
+
     @objc private func copyLANURL() {
         let urlStr = backend.isRemoteCloud ? backend.serverURLString : "http://\(detectLANIPAddress() ?? "127.0.0.1"):\(backend.port)"
         let pb = NSPasteboard.general
@@ -828,12 +956,18 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
 
     @objc private func showAboutPanel() {
         let alert = NSAlert()
+        let runtimeDesc = backend.isRemoteCloud
+            ? "云端服务（\(backend.serverURLString)）"
+            : (backend.isStandaloneBundled
+                ? "内置独立本地服务（\(backend.serverURLString)）"
+                : "开发模式本地服务（\(backend.serverURLString)）")
         alert.messageText = "Clotho"
         alert.informativeText = """
         把想法，织进每一天的日程。
         Weave your ideas into every day.
 
-        服务地址：\(backend.serverURLString)
+        运行模式：\(runtimeDesc)
+        本地数据：\(backend.localDataDir)
 
         关闭窗口时应用会保留在顶部菜单栏与程序坞中，随时点击即可呼出工作区。
         """
@@ -884,6 +1018,70 @@ final class ClothoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             return
         }
         decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if let http = navigationResponse.response as? HTTPURLResponse,
+           let disp = http.value(forHTTPHeaderField: "Content-Disposition"),
+           disp.lowercased().contains("attachment") {
+            decisionHandler(.download)
+            return
+        }
+        if !navigationResponse.canShowMIMEType {
+            decisionHandler(.download)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+        let downloadsDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        let savePanel = NSSavePanel()
+        savePanel.directoryURL = downloadsDir
+        savePanel.nameFieldStringValue = suggestedFilename.isEmpty ? "clotho-export.bin" : suggestedFilename
+        savePanel.canCreateDirectories = true
+        savePanel.beginSheetModal(for: window) { [weak self] resp in
+            guard resp == .OK, let dest = savePanel.url else {
+                completionHandler(nil)
+                return
+            }
+            try? FileManager.default.removeItem(at: dest)
+            self?.activeDownloadDestinations[ObjectIdentifier(download)] = dest
+            completionHandler(dest)
+        }
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        let key = ObjectIdentifier(download)
+        let dest = activeDownloadDestinations.removeValue(forKey: key)
+        if let dest = dest {
+            postNativeNotification(title: "Clotho 导出完成", body: "已保存至：\(dest.lastPathComponent)")
+            NSWorkspace.shared.activateFileViewerSelecting([dest])
+        }
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        activeDownloadDestinations.removeValue(forKey: ObjectIdentifier(download))
+        postNativeNotification(title: "Clotho 文件下载失败", body: error.localizedDescription)
+    }
+
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.beginSheetModal(for: window) { resp in
+            completionHandler(resp == .OK ? panel.urls : nil)
+        }
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {

@@ -4,14 +4,23 @@ import base64
 import hashlib
 import os
 import secrets
+import sys
 from pathlib import Path
 from typing import Optional
 
 from cryptography.fernet import Fernet, InvalidToken
 from dotenv import load_dotenv
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if os.getenv("CLOTHO_PROJECT_ROOT"):
+    PROJECT_ROOT = Path(os.getenv("CLOTHO_PROJECT_ROOT", "")).resolve()
+elif getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+    PROJECT_ROOT = Path(sys._MEIPASS).resolve()
+else:
+    PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
 load_dotenv(PROJECT_ROOT / ".env")
+if os.getenv("DATA_DIR"):
+    load_dotenv(Path(os.getenv("DATA_DIR", "")) / ".env", override=False)
 
 
 class Settings:

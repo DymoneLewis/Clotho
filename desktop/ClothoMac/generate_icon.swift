@@ -3,91 +3,130 @@ import CoreGraphics
 import Foundation
 
 guard CommandLine.arguments.count >= 2 else {
-    fputs("Usage: generate_icon.swift <output_icns_path>\n", stderr)
+    fputs("Usage: generate_icon.swift <output_icns_path> [source_logo_path]\n", stderr)
     exit(1)
 }
+
 let outPath = CommandLine.arguments[1]
+let scriptURL = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+let defaultLogoURL = scriptURL
+    .deletingLastPathComponent()
+    .deletingLastPathComponent()
+    .deletingLastPathComponent()
+    .appendingPathComponent("frontend/icons/icon.svg")
 
-func renderIconPNG(size: Int) -> Data {
-    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-    let cg = CGContext(
-        data: nil,
-        width: size,
-        height: size,
-        bitsPerComponent: 8,
+let sourceLogoPath = CommandLine.arguments.count >= 3 ? CommandLine.arguments[2] : defaultLogoURL.path
+
+guard let sourceImage = NSImage(contentsOfFile: sourceLogoPath) else {
+    fputs("Error: failed to load Clotho logo from \(sourceLogoPath)\n", stderr)
+    exit(1)
+}
+
+func renderIconPNG(size: Int, logoImage: NSImage) -> Data {
+    guard let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: size,
+        pixelsHigh: size,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
         bytesPerRow: 0,
-        space: colorSpace,
-        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-    )!
+        bitsPerPixel: 0
+    ) else {
+        fatalError("Failed to allocate NSBitmapImageRep")
+    }
+    rep.size = NSSize(width: size, height: size)
 
-    cg.interpolationQuality = .high
+    NSGraphicsContext.saveGraphicsState()
+    guard let nsCtx = NSGraphicsContext(bitmapImageRep: rep) else {
+        fatalError("Failed to create NSGraphicsContext")
+    }
+    NSGraphicsContext.current = nsCtx
+    nsCtx.imageInterpolation = .high
+    let cg = nsCtx.cgContext
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+
     cg.setAllowsAntialiasing(true)
     cg.setShouldAntialias(true)
+    cg.interpolationQuality = .high
 
-    // Flip to top-left origin matching SVG (0..512)
-    cg.translateBy(x: 0, y: CGFloat(size))
-    cg.scaleBy(x: 1, y: -1)
+    let s = CGFloat(size)
+    // Apple macOS icon grid: ~9.8% outer margin (100px at 1024px) + 22.5% squircle radius
+    let inset = s * (96.0 / 1024.0)
+    let boxSize = s - inset * 2.0
+    let cornerRadius = boxSize * 0.225
+    let outerRect = CGRect(x: inset, y: inset, width: boxSize, height: boxSize)
+    let squirclePath = CGPath(
+        roundedRect: outerRect,
+        cornerWidth: cornerRadius,
+        cornerHeight: cornerRadius,
+        transform: nil
+    )
 
-    let inset: CGFloat = CGFloat(size) * (88.0 / 1024.0)
-    let boxSize: CGFloat = CGFloat(size) - inset * 2.0
-    let scale = boxSize / 512.0
-
-    // Outer white rounded squircle with subtle shadow
+    // 1. Soft macOS drop shadow
     cg.saveGState()
     cg.setShadow(
-        offset: CGSize(width: 0, height: -18.0 * CGFloat(size) / 1024.0),
-        blur: 32.0 * CGFloat(size) / 1024.0,
-        color: CGColor(colorSpace: colorSpace, components: [0, 0, 0, 0.18])
+        offset: CGSize(width: 0, height: -14.0 * s / 1024.0),
+        blur: 28.0 * s / 1024.0,
+        color: CGColor(colorSpace: colorSpace, components: [0, 0, 0, 0.22])
     )
-    let outerRect = CGRect(x: inset, y: inset, width: boxSize, height: boxSize)
-    let outerPath = CGPath(roundedRect: outerRect, cornerWidth: 112 * scale, cornerHeight: 112 * scale, transform: nil)
     cg.setFillColor(CGColor(colorSpace: colorSpace, components: [1, 1, 1, 1])!)
-    cg.addPath(outerPath)
+    cg.addPath(squirclePath)
     cg.fillPath()
     cg.restoreGState()
 
-    // Inner 512x512 SVG coordinate space
-    cg.translateBy(x: inset, y: inset)
-    cg.scaleBy(x: scale, y: scale)
-
-    let innerRect = CGRect(x: 24, y: 24, width: 464, height: 464)
-    let innerPath = CGPath(roundedRect: innerRect, cornerWidth: 92, cornerHeight: 92, transform: nil)
-    cg.setFillColor(CGColor(colorSpace: colorSpace, components: [0.969, 0.969, 0.961, 1.0])!)
-    cg.addPath(innerPath)
-    cg.fillPath()
-    cg.setStrokeColor(CGColor(colorSpace: colorSpace, components: [0.216, 0.208, 0.184, 1.0])!)
-    cg.setLineWidth(24)
-    cg.addPath(innerPath)
-    cg.strokePath()
-
-    // Geometric "C" arc
+    // 2. Subtle pearl-white vertical gradient inside squircle
     cg.saveGState()
-    cg.setStrokeColor(CGColor(colorSpace: colorSpace, components: [0.216, 0.208, 0.184, 1.0])!)
-    cg.setLineWidth(38)
-    cg.setLineCap(.round)
-    let startAngle = -52.0 * CGFloat.pi / 180.0
-    let endAngle = 52.0 * CGFloat.pi / 180.0
-    cg.addArc(center: CGPoint(x: 256, y: 256), radius: 102, startAngle: startAngle, endAngle: endAngle, clockwise: true)
+    cg.addPath(squirclePath)
+    cg.clip()
+    let gradColors = [
+        CGColor(colorSpace: colorSpace, components: [1.0, 1.0, 1.0, 1.0])!,
+        CGColor(colorSpace: colorSpace, components: [0.955, 0.960, 0.972, 1.0])!,
+    ] as CFArray
+    if let gradient = CGGradient(colorsSpace: colorSpace, colors: gradColors, locations: [0.0, 1.0]) {
+        cg.drawLinearGradient(
+            gradient,
+            start: CGPoint(x: s / 2.0, y: outerRect.maxY),
+            end: CGPoint(x: s / 2.0, y: outerRect.minY),
+            options: []
+        )
+    }
+
+    // 3. Draw Clotho calligraphic artwork centered inside the squircle (.multiply blends away any white SVG backdrop seamlessly)
+    let logoPad = boxSize * 0.06
+    let logoRect = NSRect(
+        x: outerRect.minX + logoPad,
+        y: outerRect.minY + logoPad,
+        width: outerRect.width - logoPad * 2.0,
+        height: outerRect.height - logoPad * 2.0
+    )
+    logoImage.draw(in: logoRect, from: .zero, operation: .multiply, fraction: 1.0)
+    cg.restoreGState()
+
+    // 4. Delicate 1.5px inner rim highlight/stroke for crispness on both light & dark Docks
+    cg.saveGState()
+    let strokeWidth = max(1.0, 2.0 * s / 1024.0)
+    let rimRect = outerRect.insetBy(dx: strokeWidth / 2.0, dy: strokeWidth / 2.0)
+    let rimPath = CGPath(
+        roundedRect: rimRect,
+        cornerWidth: max(0, cornerRadius - strokeWidth / 2.0),
+        cornerHeight: max(0, cornerRadius - strokeWidth / 2.0),
+        transform: nil
+    )
+    cg.setStrokeColor(CGColor(colorSpace: colorSpace, components: [0, 0, 0, 0.08])!)
+    cg.setLineWidth(strokeWidth)
+    cg.addPath(rimPath)
     cg.strokePath()
     cg.restoreGState()
 
-    // Blue clock badge
-    cg.saveGState()
-    cg.setFillColor(CGColor(colorSpace: colorSpace, components: [0.137, 0.514, 0.886, 1.0])!)
-    cg.fillEllipse(in: CGRect(x: 348 - 48, y: 336 - 48, width: 96, height: 96))
-    cg.setStrokeColor(CGColor(colorSpace: colorSpace, components: [1, 1, 1, 1])!)
-    cg.setLineWidth(11)
-    cg.setLineCap(.round)
-    cg.setLineJoin(.round)
-    cg.move(to: CGPoint(x: 348, y: 312))
-    cg.addLine(to: CGPoint(x: 348, y: 338))
-    cg.addLine(to: CGPoint(x: 367, y: 349))
-    cg.strokePath()
-    cg.restoreGState()
+    NSGraphicsContext.restoreGraphicsState()
 
-    let image = cg.makeImage()!
-    let rep = NSBitmapImageRep(cgImage: image)
-    return rep.representation(using: .png, properties: [:])!
+    guard let pngData = rep.representation(using: .png, properties: [:]) else {
+        fatalError("Failed to encode PNG for size \(size)")
+    }
+    return pngData
 }
 
 func appendBigEndianUInt32(_ data: inout Data, _ value: UInt32) {
@@ -114,7 +153,7 @@ var body = Data()
 var cache: [Int: Data] = [:]
 for (ostype, sz) in iconEntries {
     let png = cache[sz] ?? {
-        let d = renderIconPNG(size: sz)
+        let d = renderIconPNG(size: sz, logoImage: sourceImage)
         cache[sz] = d
         return d
     }()
