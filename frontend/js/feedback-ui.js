@@ -444,6 +444,32 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
       return;
     }
     const labelsStr = Array.isArray(cfg.default_labels) ? cfg.default_labels.join(", ") : "clotho-feedback";
+    const configScope = cfg.config_scope || "server_global";
+    const hubUrl = cfg.hub_url || "https://clotho-server.top";
+    const scopeBannerHtml =
+      configScope === "local_unbound"
+        ? `
+          <div class="fb-cfg-scope-banner is-warn">
+            <div class="fb-cfg-scope-head">
+              <strong>当前处于桌面本地模式（未绑定云端管理员账号）</strong>
+              <button type="button" class="btn btn-sm" id="btn-fb-goto-cloud-bind">前往绑定云端账号</button>
+            </div>
+            <p>
+              云端中心（<code>${escapeHtml(hubUrl)}</code>）当前状态：
+              <strong>${cfg.hub_configured ? `已配置（${escapeHtml(cfg.hub_repo || cfg.repo)}）` : "尚未配置"}</strong>。
+              在此直接保存仅作用于本机；绑定云端管理员账号后即可实现<strong>一次配置、桌面端 / 移动端 / 网页端及全部用户共用</strong>。
+            </p>
+          </div>
+        `
+        : `
+          <div class="fb-cfg-scope-banner is-global">
+            <div class="fb-cfg-scope-head">
+              <strong>全端统一全局配置（仅管理员可修改）</strong>
+              <span class="badge badge-done">${configScope === "cloud_global" ? `已连接 ${escapeHtml(hubUrl)}` : "云端中心生效中"}</span>
+            </div>
+            <p>在此保存一次后，桌面端、移动端、网页端以及全部用户提交反馈时均自动共用此配置，无需在各端重复设置。</p>
+          </div>
+        `;
     const tokenHint = cfg.has_token
       ? `当前已配置 Token（来源：${cfg.token_source === "db" ? "后台加密存储" : "环境变量 GITHUB_FEEDBACK_TOKEN"}，掩码：${cfg.token_masked}）。留空保存将保留原 Token。`
       : "尚未配置 Token。请前往 GitHub Fine-grained tokens 选择 Only select repositories 勾选目标仓库，并将 Issues 权限设为 Read and write。";
@@ -455,6 +481,7 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
         ${CLOSE_ICON_BTN}
       </div>
       <div class="fb-config-modal-body">
+        ${scopeBannerHtml}
         <div class="field">
           <label class="field-label" for="fb-cfg-repo">目标 GitHub 仓库（owner/repo）</label>
           <input type="text" id="fb-cfg-repo" class="input" value="${escapeHtml(cfg.repo || "DymoneLewis/Clotho")}" placeholder="DymoneLewis/Clotho" />
@@ -494,6 +521,15 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
     const enabledEl = document.getElementById("fb-cfg-enabled");
     const clearEl = document.getElementById("fb-cfg-clear-tok");
     const testMsgEl = document.getElementById("fb-cfg-test-msg");
+    const gotoBindBtn = document.getElementById("btn-fb-goto-cloud-bind");
+    if (gotoBindBtn) {
+      gotoBindBtn.onclick = () => {
+        closeModal();
+        if (state) state.settingsTab = "security";
+        const settingsNav = document.querySelector('[data-view="settings"]');
+        if (settingsNav) settingsNav.click();
+      };
+    }
 
     document.getElementById("btn-fb-cfg-test").onclick = async () => {
       const btn = document.getElementById("btn-fb-cfg-test");
@@ -539,7 +575,12 @@ window.ClothoFeedbackUI = function initClothoFeedbackUI(ctx) {
           }),
         });
         closeModal();
-        toast("GitHub 反馈仓库配置已保存", "success");
+        toast(
+          configScope === "local_unbound"
+            ? "已保存本机反馈仓库配置（如需全端通用请绑定云端管理员账号）"
+            : "GitHub 全局反馈仓库配置已保存，全端与所有用户立即生效",
+          "success"
+        );
         if (typeof onSaved === "function") onSaved();
       } catch (err) {
         toast((err && err.message) || "保存配置失败", "error");

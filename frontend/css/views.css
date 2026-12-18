@@ -5626,6 +5626,36 @@
   gap: 12px;
   flex-wrap: wrap;
 }
+.fb-cfg-scope-banner {
+  margin-bottom: 14px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text);
+}
+.fb-cfg-scope-banner.is-global {
+  border-color: var(--pill-green-border);
+  background: var(--pill-green-bg);
+}
+.fb-cfg-scope-banner.is-warn {
+  border-color: var(--pill-amber-border);
+  background: var(--pill-amber-bg);
+}
+.fb-cfg-scope-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+  color: var(--text-strong);
+}
+.fb-cfg-scope-banner p {
+  margin: 0;
+}
+
 .fb-cfg-test-msg {
   margin-top: 12px;
   padding: 9px 12px;

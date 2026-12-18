@@ -356,3 +356,192 @@ def test_feedback_in_app_detail_reply_and_admin_resolve(feedback_client: TestCli
     assert resolved["progress_label"] == "已解决"
     assert "不透明度" in resolved["resolution_summary"]
     assert resolved["comments_count"] == 3
+
+
+def test_desktop_local_proxies_admin_config_to_cloud_hub(feedback_client, monkeypatch):
+    """Configuring GitHub repo once from Desktop local mode proxies directly to the cloud hub so mobile/web share it."""
+    import backend.services.feedback_hub_proxy as hub_proxy
+    import backend.services.cloud_sync_service as sync_svc
+    from backend.config import settings
+
+    admin_headers = _login_owner(feedback_client)
+    member_headers = _register_member(feedback_client, "alice_local")
+
+    # Simulate desktop local user connected to https://clotho-server.top
+    monkeypatch.setattr(
+        hub_proxy,
+        "_load_raw_cloud_config",
+        lambda: {
+            "server_url": "https://clotho-server.top",
+            "username": "Dymone",
+            "token_enc": settings.encrypt_secret("cloud-admin-jwt"),
+        },
+    )
+
+    proxied_calls = []
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: Any):
+            self.status_code = status_code
+            self._payload = payload
+            self.content = b"1"
+            self.text = str(payload)
+
+        def json(self):
+            return self._payload
+
+    class _FakeCloudClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def request(self, method, url, params=None, json=None, headers=None):
+            proxied_calls.append((method, url, json, headers))
+            assert headers.get("Authorization") == "Bearer cloud-admin-jwt"
+            if method == "PUT" and url == "https://clotho-server.top/api/feedback/config":
+                return _FakeResp(
+                    200,
+                    {
+                        "config": {
+                            "enabled": True,
+                            "repo": (json or {}).get("repo", "DymoneLewis/Clotho"),
+                            "configured": True,
+                            "has_token": True,
+                            "token_source": "db",
+                            "token_masked": "ghp_****9999",
+                            "default_labels": ["clotho-feedback"],
+                        }
+                    },
+                )
+            return _FakeResp(200, {"ok": True})
+
+    monkeypatch.setattr(hub_proxy, "_build_async_client", lambda timeout=20.0: _FakeCloudClient())
+
+    # Regular non-admin member still cannot access config endpoint
+    r_forb = feedback_client.put(
+        "/api/feedback/config",
+        headers={**member_headers, "Host": "127.0.0.1:8000"},
+        json={"repo": "DymoneLewis/Clotho", "token": "ghp_should_fail"},
+    )
+    assert r_forb.status_code == 403
+
+    # Admin saves config from Desktop (Host: 127.0.0.1:8000) -> forwarded to https://clotho-server.top
+    r_ok = feedback_client.put(
+        "/api/feedback/config",
+        headers={**admin_headers, "Host": "127.0.0.1:8000"},
+        json={"repo": "DymoneLewis/Clotho", "token": "ghp_global_once_9999", "enabled": True},
+    )
+    assert r_ok.status_code == 200, r_ok.text
+    cfg = r_ok.json()["config"]
+    assert cfg["config_scope"] == "cloud_global"
+    assert cfg["hub_url"] == "https://clotho-server.top"
+    assert cfg["configured"] is True
+    assert len(proxied_calls) == 1
+    assert proxied_calls[0][1] == "https://clotho-server.top/api/feedback/config"
+
+
+def test_public_relay_enables_pure_local_users_without_local_token(feedback_client, monkeypatch):
+    """Central cloud relay exposes zero secrets and lets pure-local desktop users submit & track feedback."""
+    admin_headers = _login_owner(feedback_client)
+    # Admin configures GitHub once on the central server
+    cfg_r = feedback_client.put(
+        "/api/feedback/config",
+        headers=admin_headers,
+        json={"repo": "DymoneLewis/Clotho", "token": "ghp_central_secret_1234", "enabled": True},
+    )
+    assert cfg_r.status_code == 200
+
+    # Public relay status exposes readiness WITHOUT any token/secret
+    st = feedback_client.get("/api/feedback/relay/status")
+    assert st.status_code == 200
+    st_json = st.json()
+    assert st_json["configured"] is True
+    assert st_json["repo"] == "DymoneLewis/Clotho"
+    assert "token" not in str(st_json).lower()
+    assert "ghp_central_secret_1234" not in str(st_json)
+
+    # Mock outbound GitHub Issue creation
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: Any):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = str(payload)
+
+        def json(self):
+            return self._payload
+
+    class _FakeGhClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            if url.endswith("/issues"):
+                return _FakeResp(
+                    201,
+                    {"number": 109, "html_url": "https://github.com/DymoneLewis/Clotho/issues/109", "state": "open"},
+                )
+            if url.endswith("/issues/109/comments"):
+                return _FakeResp(
+                    201,
+                    {"id": 5001, "user": {"login": "DymoneLewis"}, "body": (json or {}).get("body", ""), "created_at": "2026-12-18T06:00:00Z"},
+                )
+            return _FakeResp(404, {})
+
+        async def get(self, url, headers=None):
+            if "/issues/109/comments" in url:
+                return _FakeResp(200, [])
+            if url.endswith("/issues/109"):
+                return _FakeResp(
+                    200,
+                    {"number": 109, "html_url": "https://github.com/DymoneLewis/Clotho/issues/109", "state": "open", "labels": []},
+                )
+            return _FakeResp(404, {})
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeGhClient)
+
+    # Pure-local desktop user submits feedback via central relay (no GitHub PAT on user machine!)
+    sub = feedback_client.post(
+        "/api/feedback/relay/submit",
+        json={
+            "category": "feature",
+            "module_name": "桌面端",
+            "title": "希望支持全局快捷键唤起",
+            "description": "在任意应用按 Option+Space 快速唤起 Clotho。",
+            "reporter_name": "纯本地用户",
+        },
+    )
+    assert sub.status_code == 200, sub.text
+    sub_data = sub.json()
+    relay_id = sub_data["relay_id"]
+    relay_token = sub_data["relay_token"]
+    assert sub_data["item"]["github_issue_number"] == 109
+    assert "_relay_token_hash" not in str(sub_data["item"])
+
+    # Missing or wrong relay token is rejected
+    assert feedback_client.get(f"/api/feedback/relay/item/{relay_id}").status_code == 401
+    assert feedback_client.get(
+        f"/api/feedback/relay/item/{relay_id}", headers={"X-Clotho-Relay-Token": "wrong"}
+    ).status_code == 403
+
+    # Valid relay token fetches progress and posts follow-up comment cleanly
+    item_r = feedback_client.get(
+        f"/api/feedback/relay/item/{relay_id}", headers={"X-Clotho-Relay-Token": relay_token}
+    )
+    assert item_r.status_code == 200
+    assert item_r.json()["item"]["github_issue_number"] == 109
+
+    cm_r = feedback_client.post(
+        f"/api/feedback/relay/item/{relay_id}/comments",
+        headers={"X-Clotho-Relay-Token": relay_token},
+        json={"body": "补充：最好能自定义快捷键", "author_name": "纯本地用户"},
+    )
+    assert cm_r.status_code == 200
+    assert cm_r.json()["item"]["comments_count"] == 1
