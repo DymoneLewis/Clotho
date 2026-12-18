@@ -3,12 +3,23 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 import backend.database as _db_mod
 from backend.auth import require_auth, require_auth_payload
 from backend.database import new_id, utc_now_iso
+from backend.services.cloud_sync_service import (
+    DEFAULT_CLOUD_SERVER_URL,
+    connect_remote_cloud,
+    disconnect_remote_cloud,
+    export_workspace_snapshot,
+    get_remote_sync_status,
+    merge_workspace_snapshot,
+    pull_from_remote_cloud,
+    push_to_remote_cloud,
+    sync_with_remote_cloud,
+)
 from backend.services.focus_service import get_focus_status
 from backend.services.llm_router import llm_router
 from backend.services.memory_service import list_memories
@@ -136,42 +147,116 @@ def get_workspace_bootstrap(
 
 
 @router.get("/sync/snapshot")
-def get_full_sync_snapshot():
-    """Full user workspace export for migrating cloud data into Pure Local IndexedDB or encrypted local backups."""
-    with _db_mod.db.session() as conn:
-        tables = (
-            "tasks",
-            "goals",
-            "key_results",
-            "goal_tags",
-            "plan_drafts",
-            "draft_versions",
-            "reviews",
-            "schedule_versions",
-            "user_memories",
-            "focus_sessions",
-            "agent_sessions",
-            "agent_messages",
-            "user_challenges",
-            "user_custom_milestones",
-            "local_achievements",
-        )
-        data: Dict[str, List[Dict[str, Any]]] = {}
-        for tbl in tables:
-            try:
-                data[tbl] = [dict(r) for r in conn.execute(f"SELECT * FROM {tbl}").fetchall()]
-            except Exception:
-                data[tbl] = []
-        settings_map = _db_mod.db.get_all_settings()
+def get_full_sync_snapshot(include_secrets: bool = Query(default=False)):
+    """Full user workspace export for migrating cloud data into local SQLite, IndexedDB, or backups."""
+    return export_workspace_snapshot(include_secrets=include_secrets)
 
-    return {
-        "ok": True,
-        "schema_version": 1,
-        "server_time": utc_now_iso(),
-        "settings": settings_map,
-        "counts": {k: len(v) for k, v in data.items()},
-        "data": data,
-    }
+
+class MergeSnapshotRequest(BaseModel):
+    schema_version: int = Field(default=2)
+    data: Dict[str, List[Dict[str, Any]]] = Field(default_factory=dict)
+    settings: Dict[str, Any] = Field(default_factory=dict)
+    replace_existing: bool = Field(default=False)
+
+
+@router.post("/sync/merge_snapshot")
+def merge_sync_snapshot(body: MergeSnapshotRequest):
+    """Idempotent LWW merge of workspace tables and settings into this server's SQLite DB."""
+    return merge_workspace_snapshot(
+        {"data": body.data, "settings": body.settings},
+        replace_existing=body.replace_existing,
+    )
+
+
+class RemoteCloudConnectRequest(BaseModel):
+    server_url: str = Field(default=DEFAULT_CLOUD_SERVER_URL, max_length=256)
+    username: str = Field(..., min_length=1, max_length=64)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class RemoteCloudPullRequest(BaseModel):
+    replace_existing: bool = Field(default=False)
+
+
+@router.get("/sync/remote/config")
+def remote_sync_config(request: Request):
+    """Return remote cloud sync connection status, server URL, and local SQLite entity counts."""
+    status = get_remote_sync_status()
+    host = (request.headers.get("host") or request.url.hostname or "").lower()
+    is_local_runtime = host.startswith("127.0.0.1") or host.startswith("localhost") or host.startswith("[::1]")
+    status["is_local_runtime"] = is_local_runtime
+    return status
+
+
+@router.post("/sync/remote/connect")
+def remote_sync_connect(body: RemoteCloudConnectRequest, request: Request):
+    """Authenticate against remote Clotho cloud server (default https://clotho-server.top) and save encrypted token."""
+    try:
+        status = connect_remote_cloud(
+            server_url=body.server_url,
+            username=body.username,
+            password=body.password,
+            current_host_header=request.headers.get("host") or "",
+        )
+        host = (request.headers.get("host") or "").lower()
+        status["is_local_runtime"] = host.startswith("127.0.0.1") or host.startswith("localhost") or host.startswith("[::1]")
+        return status
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/sync/remote/disconnect")
+def remote_sync_disconnect(request: Request):
+    status = disconnect_remote_cloud()
+    host = (request.headers.get("host") or "").lower()
+    status["is_local_runtime"] = host.startswith("127.0.0.1") or host.startswith("localhost") or host.startswith("[::1]")
+    return status
+
+
+@router.post("/sync/remote/pull")
+def remote_sync_pull(request: Request, body: Optional[RemoteCloudPullRequest] = None):
+    """Pull full history from remote Clotho cloud server directly into local SQLite."""
+    try:
+        return pull_from_remote_cloud(
+            replace_existing=bool(body and body.replace_existing),
+            current_host_header=request.headers.get("host") or "",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/sync/remote/push")
+def remote_sync_push(request: Request):
+    """Push local SQLite workspace changes up to the connected remote Clotho cloud server."""
+    try:
+        return push_to_remote_cloud(current_host_header=request.headers.get("host") or "")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/sync/remote/sync")
+def remote_sync_bidirectional(request: Request):
+    """Bidirectional LWW sync between local SQLite and connected remote Clotho cloud server."""
+    try:
+        return sync_with_remote_cloud(current_host_header=request.headers.get("host") or "")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
 
 
 @router.get("/sync/delta")

@@ -3734,7 +3734,30 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       body.innerHTML = `<div class="card"><div class="empty-state">当前浏览器环境不支持 IndexedDB 本地存储。</div></div>`;
       return;
     }
-    const stats = await store.getStorageStats();
+    const [stats, remoteCfgRaw] = await Promise.all([
+      store.getStorageStats(),
+      request("/api/sync/remote/config").catch(() => null),
+    ]);
+    const hostLower = (window.location.hostname || "").toLowerCase();
+    const isLocalHost = hostLower === "127.0.0.1" || hostLower === "localhost" || hostLower === "::1";
+    const remoteCfg = Object.assign(
+      {
+        connected: false,
+        server_url: "https://clotho-server.top",
+        default_server_url: "https://clotho-server.top",
+        username: "",
+        display_name: "",
+        connected_at: "",
+        last_pull_at: "",
+        last_push_at: "",
+        last_sync_at: "",
+        last_sync_summary: {},
+        local_counts: null,
+        is_local_runtime: isLocalHost,
+      },
+      remoteCfgRaw || {}
+    );
+    const isLocalRuntime = Boolean(remoteCfg.is_local_runtime || isLocalHost);
     const isCloudSync = stats.mode === "cloud_sync";
     const fmtBytes = (b) => {
       const n = Number(b || 0);
@@ -3742,42 +3765,42 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
       return `${(n / (1024 * 1024)).toFixed(2)} MB`;
     };
-    const lastSyncText = stats.lastSyncAt ? String(stats.lastSyncAt).replace("T", " ").slice(0, 19) : "尚未同步";
-    const persistBadge = stats.persisted
-      ? `<span class="badge badge-done">持久化已锁定</span>`
-      : `<span class="badge badge-todo">浏览器常规缓存</span>`;
+    const rawLastSync = (isLocalRuntime && remoteCfg.last_sync_at) || stats.lastSyncAt || "";
+    const lastSyncText = rawLastSync ? String(rawLastSync).replace("T", " ").slice(0, 19) : "尚未同步";
+    const runtimeBadge = isLocalRuntime
+      ? `<span class="badge badge-done">本地 SQLite 运行中</span>`
+      : `<span class="badge badge-done">直连云端工作区</span>`;
+    const cloudConnBadge = isLocalRuntime
+      ? remoteCfg.connected
+        ? `<span class="badge badge-done">已连接云端 · ${escapeHtml(remoteCfg.username || "已登录")}</span>`
+        : `<span class="badge badge-todo">未绑定云端账号</span>`
+      : stats.persisted
+        ? `<span class="badge badge-done">持久化已锁定</span>`
+        : `<span class="badge badge-todo">浏览器常规缓存</span>`;
 
-    body.innerHTML = `
-      <div class="card">
-        <div class="card-header">
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-            <h3 class="card-title">本地存储引擎与云同步策略</h3>
-            ${renderInfoTip("Clotho 默认采用纯本地存储（浏览器 IndexedDB），日常读取 0ms 秒开；开启云同步后可实现电脑与手机端自动增量同步。")}
+    const lc = remoteCfg.local_counts || {};
+    const kpiHtml = isLocalRuntime
+      ? `
+        <div class="storage-kpi-strip">
+          <div class="storage-kpi-item">
+            <span class="storage-kpi-label">本地 SQLite 日程</span>
+            <strong class="storage-kpi-val">${lc.tasks ?? 0}</strong>
           </div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            ${persistBadge}
-            <span class="storage-sync-meta">最近同步：${escapeHtml(lastSyncText)}</span>
+          <div class="storage-kpi-item">
+            <span class="storage-kpi-label">目标 / 计划草案</span>
+            <strong class="storage-kpi-val">${lc.goals ?? 0} / ${lc.plan_drafts ?? 0}</strong>
+          </div>
+          <div class="storage-kpi-item">
+            <span class="storage-kpi-label">复盘 / AI 模型</span>
+            <strong class="storage-kpi-val">${lc.reviews ?? 0} / ${lc.llm_providers ?? 0}</strong>
+          </div>
+          <div class="storage-kpi-item">
+            <span class="storage-kpi-label">记忆 / 排程版本</span>
+            <strong class="storage-kpi-val">${lc.user_memories ?? 0} / ${lc.schedule_versions ?? 0}</strong>
           </div>
         </div>
-
-        <div class="storage-mode-grid">
-          <button type="button" class="storage-mode-card ${!isCloudSync ? "active" : ""}" data-storage-mode="local" id="btn-storage-mode-local">
-            <div class="storage-mode-top">
-              <span class="storage-mode-title">纯本地存储（默认）</span>
-              <span class="badge ${!isCloudSync ? "badge-done" : "badge-todo"}">${!isCloudSync ? "当前使用" : "可切换"}</span>
-            </div>
-            <div class="storage-mode-desc">数据优先写入当前设备的 IndexedDB 本地数据库，离线也能随时查阅与勾选，不自动向云端推送本地变更。</div>
-          </button>
-
-          <button type="button" class="storage-mode-card ${isCloudSync ? "active" : ""}" data-storage-mode="cloud_sync" id="btn-storage-mode-cloud">
-            <div class="storage-mode-top">
-              <span class="storage-mode-title">本地优先 + 云端增量同步</span>
-              <span class="badge ${isCloudSync ? "badge-done" : "badge-todo"}">${isCloudSync ? "当前使用" : "可选开启"}</span>
-            </div>
-            <div class="storage-mode-desc">保留本地 0ms 秒开和离线读写体验，同时自动增量同步至云端工作区，方便在 Mac / iPhone / 网页多端无缝衔接。</div>
-          </button>
-        </div>
-
+      `
+      : `
         <div class="storage-kpi-strip">
           <div class="storage-kpi-item">
             <span class="storage-kpi-label">本地日程</span>
@@ -3796,10 +3819,94 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
             <strong class="storage-kpi-val">${stats.counts.outbox} · ${escapeHtml(fmtBytes(stats.estimatedBytes))}</strong>
           </div>
         </div>
+      `;
+
+    const prefillUser = (remoteCfg.username || (state.userProfile && state.userProfile.username) || "").trim();
+    const remotePanelHtml = isLocalRuntime
+      ? remoteCfg.connected
+        ? `
+          <div class="cloud-sync-connected-bar">
+            <div class="cloud-sync-conn-info">
+              <span class="cloud-sync-dot" aria-hidden="true"></span>
+              <div>
+                <div class="cloud-sync-conn-title">远程云同步服务器：<strong>${escapeHtml(remoteCfg.server_url)}</strong></div>
+                <div class="cloud-sync-conn-sub">
+                  已绑定云端账号 <code>${escapeHtml(remoteCfg.username)}</code>
+                  ${remoteCfg.last_pull_at ? ` · 最近拉取 ${escapeHtml(String(remoteCfg.last_pull_at).replace("T", " ").slice(0, 19))}` : ""}
+                  ${remoteCfg.last_push_at ? ` · 最近推送 ${escapeHtml(String(remoteCfg.last_push_at).replace("T", " ").slice(0, 19))}` : ""}
+                </div>
+              </div>
+            </div>
+            <button type="button" class="btn btn-sm" id="btn-cloud-sync-disconnect">断开账号</button>
+          </div>
+        `
+        : `
+          <div class="cloud-sync-bind-box" id="cloud-sync-bind-box">
+            <div class="cloud-sync-bind-head">
+              <strong>绑定云端 Clotho 账号（真正拉取 / 同步至本地 SQLite）</strong>
+              <span class="page-sub" style="margin:0;font-size:12px">当前处于桌面纯本地 SQLite 模式，连接 <code>${escapeHtml(remoteCfg.server_url)}</code> 后可将云端历史完整落盘到本地，或双向同步。</span>
+            </div>
+            <div class="cloud-sync-bind-grid">
+              <div class="form-group" style="margin:0">
+                <label class="field-label" for="inp-cloud-sync-url">云端服务器地址</label>
+                <input type="url" id="inp-cloud-sync-url" class="input" value="${escapeHtml(remoteCfg.server_url || "https://clotho-server.top")}" placeholder="https://clotho-server.top" />
+              </div>
+              <div class="form-group" style="margin:0">
+                <label class="field-label" for="inp-cloud-sync-user">云端用户名</label>
+                <input type="text" id="inp-cloud-sync-user" class="input" value="${escapeHtml(prefillUser)}" placeholder="你在 clotho-server.top 的用户名" autocomplete="username" />
+              </div>
+              <div class="form-group" style="margin:0">
+                <label class="field-label" for="inp-cloud-sync-pass">云端密码</label>
+                <input type="password" id="inp-cloud-sync-pass" class="input" placeholder="输入云端登录密码（仅用于换取加密令牌）" autocomplete="current-password" />
+              </div>
+            </div>
+            <div class="cloud-sync-bind-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="btn-cloud-connect-and-pull">连接云端并拉取全部历史</button>
+              <button type="button" class="btn btn-sm" id="btn-cloud-connect-only">仅绑定云端账号</button>
+            </div>
+          </div>
+        `
+      : "";
+
+    body.innerHTML = `
+      <div class="card">
+        <div class="card-header">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <h3 class="card-title">本地存储引擎与云同步策略</h3>
+            ${renderInfoTip("桌面端默认采用本地 SQLite 极速落盘运行；绑定云端账号（默认 https://clotho-server.top）后，可拉取云端全部历史到本地，或开启自动双向增量同步实现电脑与手机多端互通。")}
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            ${runtimeBadge}
+            ${cloudConnBadge}
+            <span class="storage-sync-meta">最近同步：${escapeHtml(lastSyncText)}</span>
+          </div>
+        </div>
+
+        ${remotePanelHtml}
+
+        <div class="storage-mode-grid">
+          <button type="button" class="storage-mode-card ${!isCloudSync ? "active" : ""}" data-storage-mode="local" id="btn-storage-mode-local">
+            <div class="storage-mode-top">
+              <span class="storage-mode-title">纯本地存储（默认）</span>
+              <span class="badge ${!isCloudSync ? "badge-done" : "badge-todo"}">${!isCloudSync ? "当前使用" : "可切换"}</span>
+            </div>
+            <div class="storage-mode-desc">数据仅写入当前设备的本地数据库（SQLite / IndexedDB），离线也能随时查阅与勾选，不自动向云端推送本地变更。</div>
+          </button>
+
+          <button type="button" class="storage-mode-card ${isCloudSync ? "active" : ""}" data-storage-mode="cloud_sync" id="btn-storage-mode-cloud">
+            <div class="storage-mode-top">
+              <span class="storage-mode-title">本地优先 + 云端双向同步</span>
+              <span class="badge ${isCloudSync ? "badge-done" : "badge-todo"}">${isCloudSync ? "当前使用" : "可选开启"}</span>
+            </div>
+            <div class="storage-mode-desc">保留本地 0ms 秒开与离线读写体验，同时自动与云端服务器（<code>${escapeHtml(remoteCfg.server_url)}</code>）双向同步，多端无缝衔接。</div>
+          </button>
+        </div>
+
+        ${kpiHtml}
 
         <div class="storage-actions-row">
           <button type="button" class="btn btn-primary btn-sm" id="btn-local-pull-cloud">从云端拉取全部历史到本地</button>
-          <button type="button" class="btn btn-sm" id="btn-local-sync-delta">立即同步本地与云端</button>
+          <button type="button" class="btn btn-sm" id="btn-local-sync-delta">立即双向同步本地与云端</button>
           <button type="button" class="btn btn-sm" id="btn-local-export-snap">导出本地快照 (.clotho.json)</button>
           <button type="button" class="btn btn-sm" id="btn-local-import-snap">导入本地快照恢复</button>
           <button type="button" class="btn btn-sm" id="btn-local-bind-folder">${stats.localFolderBound ? "已绑定本地备份目录（重选）" : "绑定本地自动备份目录"}</button>
@@ -3808,14 +3915,101 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       </div>
     `;
 
+    const doConnectCloud = async ({ pullAfter = false } = {}) => {
+      const urlEl = body.querySelector("#inp-cloud-sync-url");
+      const userEl = body.querySelector("#inp-cloud-sync-user");
+      const passEl = body.querySelector("#inp-cloud-sync-pass");
+      const serverUrl = (urlEl ? urlEl.value : remoteCfg.server_url || "https://clotho-server.top").trim();
+      const username = (userEl ? userEl.value : "").trim();
+      const password = passEl ? passEl.value : "";
+      if (!username || !password) {
+        toast("请先填写你在云端的用户名和密码", "error");
+        if (!username && userEl) userEl.focus();
+        else if (passEl) passEl.focus();
+        return;
+      }
+      const btnA = body.querySelector("#btn-cloud-connect-and-pull");
+      const btnB = body.querySelector("#btn-cloud-connect-only");
+      if (btnA) btnA.disabled = true;
+      if (btnB) btnB.disabled = true;
+      if (pullAfter && btnA) btnA.textContent = "连接并拉取中…";
+      else if (btnB) btnB.textContent = "连接中…";
+      try {
+        await request("/api/sync/remote/connect", {
+          method: "POST",
+          body: JSON.stringify({ server_url: serverUrl, username, password }),
+        });
+        if (pullAfter) {
+          const pulled = await request("/api/sync/remote/pull", {
+            method: "POST",
+            body: JSON.stringify({ replace_existing: false }),
+          });
+          await store.pullFullSnapshotFromCloud(request).catch(() => null);
+          const lcNext = (pulled && pulled.local_counts) || {};
+          toast(
+            `已连接 ${serverUrl} 并落盘到本地（日程 ${lcNext.tasks || 0}、目标 ${lcNext.goals || 0}、草案 ${lcNext.plan_drafts || 0}、AI 模型 ${lcNext.llm_providers || 0}）`,
+            "success"
+          );
+          if (typeof refreshGlobalStatus === "function") {
+            refreshGlobalStatus({ deferJobs: true }).catch(() => null);
+          }
+        } else {
+          toast(`已成功连接云端服务器 ${serverUrl}`, "success");
+        }
+        renderStorageSyncSettingsTab(body);
+      } catch (err) {
+        toast(err.message || "云端连接失败", "error");
+        if (btnA) {
+          btnA.disabled = false;
+          btnA.textContent = "连接云端并拉取全部历史";
+        }
+        if (btnB) {
+          btnB.disabled = false;
+          btnB.textContent = "仅绑定云端账号";
+        }
+      }
+    };
+
+    const connectPullBtn = body.querySelector("#btn-cloud-connect-and-pull");
+    if (connectPullBtn) connectPullBtn.onclick = () => doConnectCloud({ pullAfter: true });
+    const connectOnlyBtn = body.querySelector("#btn-cloud-connect-only");
+    if (connectOnlyBtn) connectOnlyBtn.onclick = () => doConnectCloud({ pullAfter: false });
+
+    const disconnectBtn = body.querySelector("#btn-cloud-sync-disconnect");
+    if (disconnectBtn) {
+      disconnectBtn.onclick = async () => {
+        disconnectBtn.disabled = true;
+        try {
+          await request("/api/sync/remote/disconnect", { method: "POST" });
+          toast("已断开远程云同步账号（本地数据保留不受影响）", "success");
+          renderStorageSyncSettingsTab(body);
+        } catch (err) {
+          toast(err.message || "断开失败", "error");
+          disconnectBtn.disabled = false;
+        }
+      };
+    }
+
     body.querySelectorAll("[data-storage-mode]").forEach((btn) => {
       btn.onclick = async () => {
         const nextMode = btn.dataset.storageMode === "cloud_sync" ? "cloud_sync" : "local";
         store.setStorageMode(nextMode);
         if (nextMode === "cloud_sync") {
-          toast("已切换为「本地优先 + 云端增量同步」，正在同步变更…", "success");
-          await store.pushOutboxToCloud(request).catch(() => null);
-          await store.pullDeltaFromCloud(request).catch(() => null);
+          if (isLocalRuntime) {
+            if (!remoteCfg.connected) {
+              toast("已开启云端双向同步模式，请先在上方绑定你的云端账号", "info");
+              const passEl = body.querySelector("#inp-cloud-sync-pass");
+              if (passEl) passEl.focus();
+            } else {
+              toast("已开启「本地优先 + 云端双向同步」，正在与云端同步…", "success");
+              await request("/api/sync/remote/sync", { method: "POST" }).catch(() => null);
+              await store.pullFullSnapshotFromCloud(request).catch(() => null);
+            }
+          } else {
+            toast("已切换为「本地优先 + 云端双向同步」，正在同步变更…", "success");
+            await store.pushOutboxToCloud(request).catch(() => null);
+            await store.pullDeltaFromCloud(request).catch(() => null);
+          }
         } else {
           toast("已切换为「纯本地存储（默认）」", "success");
         }
@@ -3826,12 +4020,34 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     const pullBtn = body.querySelector("#btn-local-pull-cloud");
     if (pullBtn) {
       pullBtn.onclick = async () => {
+        if (isLocalRuntime && !remoteCfg.connected) {
+          toast("请先在上方登录你的云端账号（默认 https://clotho-server.top）后再拉取历史", "info");
+          const passEl = body.querySelector("#inp-cloud-sync-pass");
+          if (passEl) passEl.focus();
+          return;
+        }
         pullBtn.disabled = true;
         pullBtn.textContent = "拉取中…";
         try {
-          const snap = await store.pullFullSnapshotFromCloud(request);
-          const cnt = snap && snap.counts ? snap.counts : {};
-          toast(`已将云端全部历史缓存到本地（日程 ${cnt.tasks || 0}、目标 ${cnt.goals || 0}、草案 ${cnt.plan_drafts || 0}）`, "success");
+          if (isLocalRuntime) {
+            const pulled = await request("/api/sync/remote/pull", {
+              method: "POST",
+              body: JSON.stringify({ replace_existing: false }),
+            });
+            await store.pullFullSnapshotFromCloud(request).catch(() => null);
+            const lcNext = (pulled && pulled.local_counts) || {};
+            toast(
+              `已从 ${pulled.server_url || remoteCfg.server_url} 拉取并写入本地 SQLite（合并 ${pulled.applied || 0} 条，当前日程 ${lcNext.tasks || 0}、目标 ${lcNext.goals || 0}、草案 ${lcNext.plan_drafts || 0}）`,
+              "success"
+            );
+            if (typeof refreshGlobalStatus === "function") {
+              refreshGlobalStatus({ deferJobs: true }).catch(() => null);
+            }
+          } else {
+            const snap = await store.pullFullSnapshotFromCloud(request);
+            const cnt = snap && snap.counts ? snap.counts : {};
+            toast(`已将云端全部历史缓存到本地（日程 ${cnt.tasks || 0}、目标 ${cnt.goals || 0}、草案 ${cnt.plan_drafts || 0}）`, "success");
+          }
           renderStorageSyncSettingsTab(body);
         } catch (err) {
           toast(err.message || "拉取失败", "error");
@@ -3844,17 +4060,34 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     const deltaBtn = body.querySelector("#btn-local-sync-delta");
     if (deltaBtn) {
       deltaBtn.onclick = async () => {
+        if (isLocalRuntime && !remoteCfg.connected) {
+          toast("请先在上方登录你的云端账号（默认 https://clotho-server.top）后再同步", "info");
+          const passEl = body.querySelector("#inp-cloud-sync-pass");
+          if (passEl) passEl.focus();
+          return;
+        }
         deltaBtn.disabled = true;
         deltaBtn.textContent = "同步中…";
         try {
-          const pushed = await store.pushOutboxToCloud(request);
-          await store.pullDeltaFromCloud(request);
-          toast(`增量同步完成（推送 ${pushed.applied || 0} 条，拉取最新云端变更成功）`, "success");
+          if (isLocalRuntime) {
+            const res = await request("/api/sync/remote/sync", { method: "POST" });
+            await store.pullFullSnapshotFromCloud(request).catch(() => null);
+            const pulledN = (res && res.pulled && res.pulled.applied) || 0;
+            const pushedN = (res && res.pushed && res.pushed.applied) || 0;
+            toast(`双向同步完成（从云端拉取 ${pulledN} 条、推送本地 ${pushedN} 条至 ${res.server_url || remoteCfg.server_url}）`, "success");
+            if (typeof refreshGlobalStatus === "function") {
+              refreshGlobalStatus({ deferJobs: true }).catch(() => null);
+            }
+          } else {
+            const pushed = await store.pushOutboxToCloud(request);
+            await store.pullDeltaFromCloud(request);
+            toast(`增量同步完成（推送 ${pushed.applied || 0} 条，拉取最新云端变更成功）`, "success");
+          }
           renderStorageSyncSettingsTab(body);
         } catch (err) {
-          toast(err.message || "增量同步失败", "error");
+          toast(err.message || "双向同步失败", "error");
           deltaBtn.disabled = false;
-          deltaBtn.textContent = "立即同步本地与云端";
+          deltaBtn.textContent = "立即双向同步本地与云端";
         }
       };
     }

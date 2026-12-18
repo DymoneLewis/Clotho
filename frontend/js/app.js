@@ -1622,8 +1622,22 @@
         .hydrateIfEmpty(request)
         .then(async () => {
           if (window.ClothoLocalStore.getStorageMode() === "cloud_sync") {
-            await window.ClothoLocalStore.pushOutboxToCloud(request).catch(() => null);
-            await window.ClothoLocalStore.pullDeltaFromCloud(request).catch(() => null);
+            const hostLower = (window.location.hostname || "").toLowerCase();
+            const isLocal = hostLower === "127.0.0.1" || hostLower === "localhost" || hostLower === "::1";
+            if (isLocal) {
+              const cfg = await request("/api/sync/remote/config").catch(() => null);
+              if (cfg && cfg.connected) {
+                const syncRes = await request("/api/sync/remote/sync", { method: "POST" }).catch(() => null);
+                await window.ClothoLocalStore.pullFullSnapshotFromCloud(request).catch(() => null);
+                if (syncRes && syncRes.pulled && syncRes.pulled.applied > 0) {
+                  refreshGlobalStatus({ deferJobs: true }).catch(() => null);
+                  switchView(state.view).catch(() => null);
+                }
+              }
+            } else {
+              await window.ClothoLocalStore.pushOutboxToCloud(request).catch(() => null);
+              await window.ClothoLocalStore.pullDeltaFromCloud(request).catch(() => null);
+            }
           }
         })
         .catch(() => null);

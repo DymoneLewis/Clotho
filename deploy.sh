@@ -66,6 +66,10 @@ rsync -avz \
   --exclude '.env' \
   --exclude '.deploy_host' \
   --exclude 'Clotho.app' \
+  --exclude 'desktop/.build' \
+  --exclude 'desktop/.build_venv' \
+  --exclude 'desktop/dist' \
+  --exclude 'xcuserdata' \
   --exclude '.git' \
   --exclude '__pycache__' \
   --exclude '.pytest_cache' \
