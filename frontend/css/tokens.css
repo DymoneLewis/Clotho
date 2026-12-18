@@ -93,15 +93,22 @@
   --text-lg: 1.0625rem;
   --text-xl: 1.25rem;
   --text-2xl: 1.5rem;
+  /* Global Z-Index Layering:
+     Modal Dropdowns (2400) > Modals/Confirm (1000..2200) > Page Dropdowns (500) > Chrome & Content (<=220) */
   --z-sticky: 25;
   --z-topbar-backdrop: 75;
-  --z-chrome: 85;
-  --z-fab: 95;
-  --z-fx-overlay: 120;
-  --z-popover: 140;
-  --z-modal: 200;
-  --z-confirm: 250;
-  --z-toast: 300;
+  --z-chrome: 110;
+  --z-fab: 130;
+  --z-fx-overlay: 160;
+  --z-float-notice: 220;
+  --z-dropdown-backdrop: 490;
+  --z-dropdown: 500;
+  --z-popover: 500;
+  --z-modal: 1000;
+  --z-focus-overlay: 1200;
+  --z-confirm: 2200;
+  --z-modal-dropdown: 2400;
+  --z-toast: 3000;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);

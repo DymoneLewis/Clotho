@@ -1231,8 +1231,12 @@ select.select::picker-icon,
   -webkit-backdrop-filter: saturate(155%) blur(var(--glass-blur-strong-px, 22px));
   border: 1px solid var(--glass-border, var(--border-strong));
   box-shadow: var(--glass-shadow-float, 0 12px 32px rgba(0, 0, 0, 0.14));
-  z-index: 360;
+  z-index: var(--z-dropdown, 500);
   display: none;
+}
+.modal-overlay .dash-period-popover,
+.confirm-overlay .dash-period-popover {
+  z-index: var(--z-modal-dropdown, 2400);
 }
 [data-theme="dark"] .dash-period-popover {
   background: rgba(28, 28, 32, 0.94);
@@ -1786,7 +1790,7 @@ html[data-liquid-glass="off"] .dash-period-popover {
   justify-content: center;
   padding: 16px 16px 16px calc(var(--sidebar-width) + 16px);
   transition: padding-left 0.22s ease;
-  z-index: 1000;
+  z-index: var(--z-modal, 1000);
 }
 .modal-dialog {
   position: relative;
@@ -2180,8 +2184,11 @@ html[data-liquid-glass="off"] .dash-period-popover {
 .np-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 2500;
+  z-index: var(--z-dropdown, 500);
   background: transparent;
+}
+.np-backdrop.is-in-modal {
+  z-index: var(--z-modal-dropdown, 2400);
 }
 .np-popover {
   position: fixed;
@@ -2648,8 +2655,32 @@ html[data-liquid-glass="off"] .dash-period-popover {
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.22);
   opacity: 0;
   pointer-events: none;
-  z-index: 320;
+  z-index: var(--z-dropdown, 500);
   transition: opacity 0.16s ease, transform 0.16s ease;
+}
+.modal-overlay .info-tip-popover,
+.confirm-overlay .info-tip-popover {
+  z-index: var(--z-modal-dropdown, 2400);
+}
+
+/* Global Stacking-Context Elevation:
+   Prevent sibling Liquid Glass / transformed cards from covering open dropdowns or active tooltips */
+.card:has(.admin-ms-wrap.is-open, .dash-period-dropdown-wrap.is-open, .info-tip-trigger:hover, .info-tip-trigger:focus-visible),
+.glass-panel:has(.admin-ms-wrap.is-open, .dash-period-dropdown-wrap.is-open, .info-tip-trigger:hover, .info-tip-trigger:focus-visible),
+.settings-section-anchor:has(.admin-ms-wrap.is-open, .dash-period-dropdown-wrap.is-open, .info-tip-trigger:hover, .info-tip-trigger:focus-visible),
+.dash-toolbar:has(.dash-period-dropdown-wrap.is-open, .info-tip-trigger:hover, .info-tip-trigger:focus-visible),
+.okr-card:has(.info-tip-trigger:hover, .info-tip-trigger:focus-visible),
+.kpi-card:has(.info-tip-trigger:hover, .info-tip-trigger:focus-visible),
+.provider-card:has(.info-tip-trigger:hover, .info-tip-trigger:focus-visible),
+.draft-doc-panel:has(.info-tip-trigger:hover, .info-tip-trigger:focus-visible),
+.review-detail-pane:has(.info-tip-trigger:hover, .info-tip-trigger:focus-visible) {
+  position: relative;
+  z-index: var(--z-dropdown, 500);
+}
+.modal-overlay .card:has(.admin-ms-wrap.is-open, .dash-period-dropdown-wrap.is-open, .info-tip-trigger:hover, .info-tip-trigger:focus-visible),
+.modal-overlay .form-group:has(.info-tip-trigger:hover, .info-tip-trigger:focus-visible) {
+  position: relative;
+  z-index: var(--z-modal-dropdown, 2400);
 }
 .info-tip-trigger.is-align-right .info-tip-popover {
   left: auto;
@@ -3060,11 +3091,18 @@ html[data-liquid-glass="off"] .dash-period-popover {
 .login-lang-bar {
   display: flex;
   justify-content: flex-end;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
 }
 .login-lang-bar .cc-select {
   width: auto;
-  min-width: 108px;
+  min-width: 98px;
+  height: 32px;
+  min-height: 32px;
+  font-size: 12.5px;
+  line-height: 1.25;
+  padding: 4px 28px 4px 10px;
+  background-position: right 9px center;
+  background-size: 11px 11px;
 }
 
 /* Reusable Multi-Select Sync Chips (Edit Task Third-Party Apps) */

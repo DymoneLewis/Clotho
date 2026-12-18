@@ -2554,13 +2554,80 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     const optionsEl = document.getElementById("admin-ms-options");
     const countBadge = document.getElementById("admin-ms-count-badge");
 
+    // Remove any stale portaled dropdown from a prior render of Settings
+    document.querySelectorAll("body > .admin-ms-dropdown.is-portal").forEach((el) => el.remove());
+
+    const positionDropdown = () => {
+      if (!dropdownEl || !triggerEl || !dropdownOpen) return;
+      const rect = triggerEl.getBoundingClientRect();
+      const margin = 10;
+      const width = Math.min(Math.max(rect.width, 240), window.innerWidth - margin * 2);
+      let left = rect.left;
+      if (left + width > window.innerWidth - margin) {
+        left = Math.max(margin, window.innerWidth - width - margin);
+      }
+      if (left < margin) left = margin;
+
+      const dropHeight = Math.min(dropdownEl.scrollHeight || 296, 300);
+      const spaceBelow = window.innerHeight - rect.bottom - margin;
+      const spaceAbove = rect.top - margin;
+      let top = rect.bottom + 6;
+      if (spaceBelow < Math.min(dropHeight, 180) && spaceAbove > spaceBelow) {
+        top = Math.max(margin, rect.top - dropHeight - 6);
+      }
+
+      dropdownEl.style.left = `${Math.round(left)}px`;
+      dropdownEl.style.top = `${Math.round(top)}px`;
+      dropdownEl.style.width = `${Math.round(width)}px`;
+    };
+
+    const onReposition = () => {
+      if (!document.body.contains(wrapEl)) {
+        cleanupListeners();
+        if (dropdownEl && dropdownEl.parentNode === document.body) dropdownEl.remove();
+        return;
+      }
+      if (dropdownOpen) positionDropdown();
+    };
+
+    const cleanupListeners = () => {
+      window.removeEventListener("scroll", onReposition, true);
+      window.removeEventListener("resize", onReposition);
+    };
+
     const setDropdown = (open) => {
       dropdownOpen = Boolean(open);
-      if (dropdownEl) dropdownEl.classList.toggle("hidden", !dropdownOpen);
+      if (dropdownEl) {
+        if (dropdownOpen) {
+          const inModal = Boolean(wrapEl && wrapEl.closest(".modal-overlay, .confirm-overlay, .agent-drawer-overlay"));
+          dropdownEl.classList.add("is-portal");
+          dropdownEl.classList.toggle("is-in-modal", inModal);
+          if (dropdownEl.parentNode !== document.body) {
+            document.body.appendChild(dropdownEl);
+          }
+          dropdownEl.classList.remove("hidden");
+          positionDropdown();
+          window.addEventListener("scroll", onReposition, true);
+          window.addEventListener("resize", onReposition);
+        } else {
+          dropdownEl.classList.add("hidden");
+          dropdownEl.classList.remove("is-portal", "is-in-modal");
+          dropdownEl.style.left = "";
+          dropdownEl.style.top = "";
+          dropdownEl.style.width = "";
+          cleanupListeners();
+          if (wrapEl && document.body.contains(wrapEl) && dropdownEl.parentNode !== wrapEl) {
+            wrapEl.appendChild(dropdownEl);
+          }
+        }
+      }
       if (wrapEl) wrapEl.classList.toggle("is-open", dropdownOpen);
       if (triggerEl) triggerEl.setAttribute("aria-expanded", dropdownOpen ? "true" : "false");
       if (dropdownOpen && searchEl) {
-        setTimeout(() => searchEl.focus(), 20);
+        setTimeout(() => {
+          positionDropdown();
+          searchEl.focus({ preventScroll: true });
+        }, 20);
       }
     };
 
@@ -2595,6 +2662,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
           renderOptions();
         };
       });
+      if (dropdownOpen) requestAnimationFrame(positionDropdown);
     };
 
     const renderOptions = () => {
@@ -2665,9 +2733,11 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     const onOutsideClick = (e) => {
       if (!document.body.contains(wrapEl)) {
         document.removeEventListener("click", onOutsideClick);
+        cleanupListeners();
+        if (dropdownEl && dropdownEl.parentNode === document.body) dropdownEl.remove();
         return;
       }
-      if (dropdownOpen && !wrapEl.contains(e.target)) {
+      if (dropdownOpen && !wrapEl.contains(e.target) && !(dropdownEl && dropdownEl.contains(e.target))) {
         setDropdown(false);
       }
     };

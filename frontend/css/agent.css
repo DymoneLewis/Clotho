@@ -1258,6 +1258,9 @@
   align-items: flex-end;
   gap: 12px;
 }
+.agent-sched-fab-wrap.is-open {
+  z-index: var(--z-dropdown, 500);
+}
 
 .agent-sched-orb-row {
   position: relative;
@@ -3204,7 +3207,7 @@ body.focus-zen-open .toc-rail {
 .focus-zen-overlay {
   position: fixed;
   inset: 0;
-  z-index: 1200;
+  z-index: var(--z-focus-overlay, 1200);
   display: flex;
   align-items: center;
   justify-content: center;

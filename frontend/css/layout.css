@@ -46,22 +46,33 @@
 }
 .login-header {
   text-align: center;
-  margin-bottom: 28px;
+  margin-bottom: 24px;
 }
-.login-logo {
-  width: 64px;
-  height: 64px;
-  border-radius: 15px;
-  object-fit: cover;
-  margin-bottom: 12px;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+.login-wordmark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 4px auto 10px;
 }
-.login-header h1 {
-  margin: 0 0 6px;
-  font-size: 24px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  color: var(--text-strong);
+.login-wordmark-img {
+  height: 52px;
+  width: auto;
+  max-width: 196px;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: none;
+}
+.login-wordmark-img.is-light {
+  display: block;
+}
+.login-wordmark-img.is-dark {
+  display: none;
+}
+[data-theme="dark"] .login-wordmark-img.is-light {
+  display: none;
+}
+[data-theme="dark"] .login-wordmark-img.is-dark {
+  display: block;
 }
 .login-header p {
   margin: 0;
@@ -647,6 +658,10 @@ body.sidebar-collapsed .topbar {
   border-radius: 18px;
   background: var(--glass-bg-strong);
   box-shadow: var(--glass-shadow-float);
+  z-index: var(--z-dropdown, 500);
+}
+.floating-topbar:has(.model-switcher-module.is-open) {
+  z-index: var(--z-dropdown, 500);
 }
 .model-switcher-trigger {
   width: 100%;
@@ -1160,7 +1175,7 @@ body.sidebar-collapsed .topbar {
 .theme-picker-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 155;
+  z-index: var(--z-dropdown-backdrop, 490);
   background: transparent;
   opacity: 0;
   pointer-events: none;
@@ -1172,7 +1187,7 @@ body.sidebar-collapsed .topbar {
 }
 .theme-picker-card {
   position: fixed;
-  z-index: 160;
+  z-index: var(--z-dropdown, 500);
   padding: 12px;
   border-radius: 18px;
   border: 1px solid var(--glass-border);

@@ -175,8 +175,13 @@ window.NotionPickers = (() => {
   function openAnchoredPopover(anchorEl, contentEl) {
     closePopover();
 
+    const inModal = Boolean(
+      anchorEl &&
+        typeof anchorEl.closest === "function" &&
+        anchorEl.closest(".modal-overlay, .confirm-overlay, .agent-drawer-overlay")
+    );
     const backdrop = document.createElement("div");
-    backdrop.className = "np-backdrop";
+    backdrop.className = inModal ? "np-backdrop is-in-modal" : "np-backdrop";
 
     const pop = document.createElement("div");
     pop.className = "np-popover";
