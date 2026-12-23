@@ -7,6 +7,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import backend.database as _db_mod
 from backend.database import new_id, utc_now_iso
+from backend.services.execution_log_service import (
+    create_execution_logs,
+    parse_natural_execution_segments,
+)
 from backend.services.focus_service import finish_focus_session, get_focus_status, get_silk_profile, start_focus_session
 from backend.services.memory_service import (
     apply_memory_buffers_to_schedule,
@@ -33,6 +37,49 @@ _FINISH_CUES = (
     "结束了", "做完了", "完成了", "搞定了", "收尾了", "画完了", "写完了", "练完了", "跑完了",
     "先停一下", "暂停一下", "卡住了", "被打断", "停下来", "刚做完", "刚结束",
 )
+_LOG_EXEC_CUES = (
+    "补录", "记录时间", "记录执行", "实际执行", "推进了", "刚才", "刚刚", "昨晚", "昨天", "前天",
+    "做了", "写了", "画了", "学了", "练了", "跑了",
+)
+
+
+def _match_task_for_execution_log(text: str, today_str: str) -> Optional[Dict[str, Any]]:
+    """Find best matching recent/today task mentioned in user's natural execution log text."""
+    with _db_mod.db.session() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM tasks
+            WHERE deleted_at = '' AND status != 'cancelled'
+            ORDER BY CASE WHEN scheduled_date = ? THEN 0 ELSE 1 END,
+                     CASE WHEN status = 'in_progress' THEN 0 ELSE 1 END,
+                     scheduled_date DESC, updated_at DESC
+            LIMIT 40
+            """,
+            (today_str,),
+        ).fetchall()
+    candidates = [dict(r) for r in rows]
+    if not candidates:
+        return None
+    low_text = text.lower()
+    best_task = None
+    best_score = 0
+    for t in candidates:
+        title = str(t.get("title") or "").strip()
+        if not title:
+            continue
+        low_title = title.lower()
+        if low_title in low_text:
+            score = len(low_title) * 10
+        else:
+            # Match meaningful tokens/substrings (>= 2 chars)
+            tokens = [tok for tok in re.split(r"[\s,，。、：:·\-_/()（）]+", low_title) if len(tok) >= 2]
+            score = sum(len(tok) * 2 for tok in tokens if tok in low_text)
+        if score > best_score:
+            best_score = score
+            best_task = t
+    if best_task and best_score >= 4:
+        return best_task
+    return _pick_current_or_next_task(today_str) or candidates[0]
 
 
 def infer_status_from_reflection(text: str) -> Tuple[str, str]:
@@ -318,7 +365,8 @@ def try_handle_today_companion_turn(
         return None
 
     tz_name = _db_mod.db.get_setting("timezone", "Asia/Shanghai")
-    today_str = get_local_now(tz_name).strftime("%Y-%m-%d")
+    local_now = get_local_now(tz_name)
+    today_str = local_now.strftime("%Y-%m-%d")
     cur_draft = dict(session.get("draft") or {})
     awaiting_tid = str(cur_draft.get("awaiting_reflection_task_id") or "").strip()
     awaiting_fid = str(cur_draft.get("awaiting_reflection_focus_id") or "").strip()
@@ -332,6 +380,51 @@ def try_handle_today_companion_turn(
     is_wake_resched = any(k in text for k in _WAKE_RESCHEDULE_CUES)
     is_start_focus = any(k in text for k in _START_FOCUS_CUES)
     is_finish = any(k in text for k in _FINISH_CUES)
+    parsed_exec_segments = parse_natural_execution_segments(text, local_now)
+    is_explicit_exec_log = bool(parsed_exec_segments) and not is_wake_resched and not is_start_focus and (
+        any(k in text for k in _LOG_EXEC_CUES) or is_finish
+    )
+
+    # 0. Explicit natural-language execution time logging (multi-segment & past-date supported!)
+    if is_explicit_exec_log and not awaiting_tid and not is_finish:
+        target_task = _match_task_for_execution_log(text, today_str)
+        if target_task:
+            for seg in parsed_exec_segments:
+                seg["note"] = text[:160]
+            try:
+                log_res = create_execution_logs(target_task["id"], parsed_exec_segments, default_source="agent")
+                summary = log_res["summary"]
+                segs_txt = "、".join(
+                    (
+                        f"{s['execution_date']} {s['start_time']}–{s['end_time']}（{s['duration_minutes']}m）"
+                        if s.get("start_time") and s.get("end_time")
+                        else f"{s['execution_date']} {s['duration_minutes']}m"
+                    )
+                    for s in log_res["created"]
+                )
+                warn_txt = ""
+                if log_res.get("overlap_warnings"):
+                    warn_txt = f"\n\n> 提示：{log_res['overlap_warnings'][0]['message']}"
+                return {
+                    "intent": "companion_execution_logged",
+                    "reply": (
+                        f"已为你记录「**{target_task['title']}**」的实际执行时间：{segs_txt}。\n"
+                        f"该日程当前累计实际投入 **{summary['actual_duration_minutes']} 分钟**（共 {summary['execution_logs_count']} 段，原计划 {summary['planned_minutes']} 分钟）。"
+                        f"{warn_txt}"
+                    ),
+                    "companion_card": {
+                        "type": "execution_logged",
+                        "task_id": target_task["id"],
+                        "task_title": target_task["title"],
+                        "created": log_res["created"],
+                        "summary": summary,
+                        "overlap_warnings": log_res.get("overlap_warnings") or [],
+                    },
+                    "detected_memories": detected_memories,
+                    "next_draft_state": cur_draft,
+                }
+            except Exception:
+                pass
 
     # 1. If waiting for reflection from a finished task/clock, settle the reflection!
     if awaiting_tid and not is_wake_resched and not is_start_focus:
@@ -422,6 +515,15 @@ def try_handle_today_companion_turn(
             woven_mins = float(f_res["focus_session"].get("actual_minutes") or 0)
             focus_id_done = active_focus["id"]
             silk_after = f_res["silk"]
+        elif parsed_exec_segments:
+            # If user finished a task while mentioning explicit times (e.g. "14:10-15:00 做完了"), log them automatically!
+            try:
+                for seg in parsed_exec_segments:
+                    seg["note"] = text[:160]
+                create_execution_logs(target_task["id"], parsed_exec_segments, default_source="agent")
+                woven_mins = float(sum(int(s.get("duration_minutes") or 0) for s in parsed_exec_segments))
+            except Exception:
+                pass
 
         # If user already gave rich reflection details in the same sentence (>= 14 chars with nuance), settle directly!
         has_rich_detail = len(text) >= 14 and any(k in text for k in ("，", ",", "但", "不过", "感觉", "卡", "因为", "学会", "完成", "画", "写", "练", "跑"))

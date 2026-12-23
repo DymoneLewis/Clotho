@@ -167,6 +167,21 @@ CREATE TABLE IF NOT EXISTS tasks (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS task_execution_logs (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    execution_date TEXT NOT NULL,
+    start_time TEXT NOT NULL DEFAULT '',
+    end_time TEXT NOT NULL DEFAULT '',
+    duration_minutes INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT 'manual' CHECK(source IN ('manual', 'focus_clock', 'agent')),
+    focus_session_id TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    deleted_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS plan_drafts (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
@@ -495,6 +510,8 @@ CREATE TABLE IF NOT EXISTS feedback_items (
 CREATE INDEX IF NOT EXISTS idx_goals_level_period ON goals(level, period_key);
 CREATE INDEX IF NOT EXISTS idx_kr_goal ON key_results(goal_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_date_status ON tasks(scheduled_date, status);
+CREATE INDEX IF NOT EXISTS idx_exec_logs_task ON task_execution_logs(task_id, deleted_at, execution_date, start_time);
+CREATE INDEX IF NOT EXISTS idx_exec_logs_date ON task_execution_logs(execution_date, deleted_at, start_time);
 CREATE INDEX IF NOT EXISTS idx_drafts_level_period ON plan_drafts(level, period_key);
 CREATE INDEX IF NOT EXISTS idx_reviews_level_period ON reviews(level, period_key);
 CREATE INDEX IF NOT EXISTS idx_reschedule_jobs_date ON reschedule_jobs(target_date, created_at DESC);

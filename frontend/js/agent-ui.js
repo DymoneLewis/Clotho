@@ -613,6 +613,45 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
         </div>
       `;
     }
+
+    if (card.type === "execution_logged") {
+      const created = Array.isArray(card.created) ? card.created : [];
+      const sum = card.summary || {};
+      const warns = Array.isArray(card.overlap_warnings) ? card.overlap_warnings : [];
+      const fmtDur =
+        window.ClothoExecutionLogsUI && window.ClothoExecutionLogsUI.formatDurationShort
+          ? window.ClothoExecutionLogsUI.formatDurationShort
+          : (m) => `${m}m`;
+      return `
+        <div class="agent-draft-card companion-card">
+          <div class="agent-draft-head">
+            <div>
+              <div class="agent-draft-kicker">实际执行时间已落盘</div>
+              <h3 class="agent-draft-title">${escapeHtml(card.task_title || "")}</h3>
+            </div>
+            <span class="badge badge-approved">累计 ${escapeHtml(fmtDur(sum.actual_duration_minutes || 0))} · ${escapeHtml(String(sum.execution_logs_count || created.length))} 段</span>
+          </div>
+          <div class="agent-tl-group-rows" style="margin-top:8px">
+            ${created
+              .map((seg) => {
+                const slot = seg.start_time && seg.end_time ? `${seg.start_time}–${seg.end_time}` : `${seg.duration_minutes}m`;
+                return `
+                  <div class="agent-tl-row">
+                    <span class="agent-tl-time">${escapeHtml(seg.execution_date || "")} ${escapeHtml(slot)}</span>
+                    <span class="badge badge-done">${escapeHtml(fmtDur(seg.duration_minutes || 0))}</span>
+                    <span class="badge exec-src-badge is-agent">对话记录</span>
+                  </div>`;
+              })
+              .join("")}
+          </div>
+          ${
+            warns.length
+              ? `<div class="exec-overlap-warn" style="margin-top:8px">${escapeHtml(warns[0].message || "")}</div>`
+              : ""
+          }
+        </div>
+      `;
+    }
     return "";
   }
 

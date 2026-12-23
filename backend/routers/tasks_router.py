@@ -12,6 +12,14 @@ from backend.auth import require_auth
 from backend import database as _db_mod
 from backend.database import new_id, utc_now_iso
 from backend.routers.router_helpers import try_notion
+from backend.services.execution_log_service import (
+    attach_execution_logs_to_tasks,
+    create_execution_logs,
+    delete_execution_log,
+    list_execution_logs_by_range,
+    list_task_execution_logs,
+    update_execution_log,
+)
 from backend.services.notifier import notifier
 from backend.services.notion_sync import notion_sync
 from backend.services.sop_engine import get_local_now
@@ -334,7 +342,9 @@ def list_tasks(
             f"SELECT * FROM tasks {where} ORDER BY scheduled_date ASC, CASE WHEN start_time = '' THEN '99:99' ELSE start_time END ASC, priority ASC",
             params,
         ).fetchall()
-    return {"tasks": [_serialize_task_row(r) for r in rows]}
+        tasks_out = [_serialize_task_row(r) for r in rows]
+        attach_execution_logs_to_tasks(tasks_out, conn=conn)
+    return {"tasks": tasks_out}
 
 
 async def _execute_task_sync_targets(
@@ -744,6 +754,7 @@ async def create_task(payload: TaskCreate):
     sync_out = await _execute_task_sync_targets(tid, payload.scheduled_date, payload.sync_targets, legacy_sync_notion=False)
     with _db_mod.db.session() as conn:
         row = _serialize_task_row(conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone())
+        attach_execution_logs_to_tasks([row], conn=conn)
     return {
         "task": row,
         "notion_synced": sync_out["notion_synced"],
@@ -893,6 +904,7 @@ async def update_task(task_id: str, payload: TaskPatch):
 
     with _db_mod.db.session() as conn:
         updated = _serialize_task_row(conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone())
+        attach_execution_logs_to_tasks([updated], conn=conn)
     return {
         "task": updated,
         "notion_synced": sync_out["notion_synced"],
@@ -1134,5 +1146,108 @@ async def delete_task(task_id: str, delete_series: bool = Query(default=False)):
                 (now, now, row["recurrence_series_id"], row["scheduled_date"] or ""),
             )
     return {"ok": True, "deprecated": True, "retention_days": trash_service.get_retention_days()}
+
+
+# ---------- Actual Execution Time Logs (Multi-segment & Past-date Support) ----------
+
+
+class ExecutionLogItemBody(BaseModel):
+    execution_date: Optional[str] = Field(default=None, max_length=20)
+    start_time: Optional[str] = Field(default="", max_length=10)
+    end_time: Optional[str] = Field(default="", max_length=10)
+    duration_minutes: Optional[int] = Field(default=None, ge=1, le=720)
+    source: str = Field(default="manual", pattern="^(manual|focus_clock|agent)$")
+    note: str = Field(default="", max_length=500)
+
+
+class ExecutionLogCreateRequest(BaseModel):
+    execution_date: Optional[str] = Field(default=None, max_length=20)
+    start_time: Optional[str] = Field(default="", max_length=10)
+    end_time: Optional[str] = Field(default="", max_length=10)
+    duration_minutes: Optional[int] = Field(default=None, ge=1, le=720)
+    source: str = Field(default="manual", pattern="^(manual|focus_clock|agent)$")
+    note: str = Field(default="", max_length=500)
+    entries: Optional[List[ExecutionLogItemBody]] = Field(default=None, max_length=30)
+
+
+class ExecutionLogPatchRequest(BaseModel):
+    execution_date: Optional[str] = Field(default=None, max_length=20)
+    start_time: Optional[str] = Field(default=None, max_length=10)
+    end_time: Optional[str] = Field(default=None, max_length=10)
+    duration_minutes: Optional[int] = Field(default=None, ge=1, le=720)
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
+@router.get("/tasks/{task_id}/executions")
+def api_list_task_executions(task_id: str):
+    try:
+        return list_task_execution_logs(task_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.post("/tasks/{task_id}/executions")
+def api_create_task_executions(task_id: str, payload: ExecutionLogCreateRequest):
+    if payload.entries:
+        entries = [e.model_dump() for e in payload.entries]
+    else:
+        entries = [
+            {
+                "execution_date": payload.execution_date,
+                "start_time": payload.start_time,
+                "end_time": payload.end_time,
+                "duration_minutes": payload.duration_minutes,
+                "source": payload.source,
+                "note": payload.note,
+            }
+        ]
+    try:
+        return create_execution_logs(task_id, entries, default_source=payload.source)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.patch("/tasks/{task_id}/executions/{log_id}")
+def api_update_task_execution(task_id: str, log_id: str, payload: ExecutionLogPatchRequest):
+    try:
+        return update_execution_log(task_id, log_id, payload.model_dump(exclude_unset=True))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.delete("/tasks/{task_id}/executions/{log_id}")
+def api_delete_task_execution(task_id: str, log_id: str):
+    try:
+        return delete_execution_log(task_id, log_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.get("/executions")
+def api_list_executions_by_range(
+    date: Optional[str] = Query(default=None),
+    start_date: Optional[str] = Query(default=None),
+    end_date: Optional[str] = Query(default=None),
+):
+    tz_name = _db_mod.db.get_setting("timezone", "Asia/Shanghai")
+    today_s = get_local_now(tz_name).strftime("%Y-%m-%d")
+    s_date = (start_date or date or today_s).strip()
+    e_date = (end_date or date or s_date).strip()
+    try:
+        items = list_execution_logs_by_range(s_date, e_date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    total_minutes = sum(int(x.get("duration_minutes") or 0) for x in items)
+    return {
+        "start_date": s_date,
+        "end_date": e_date,
+        "total_minutes": total_minutes,
+        "count": len(items),
+        "executions": items,
+    }
 
 

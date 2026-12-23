@@ -219,6 +219,23 @@ def finish_focus_session(
             (next_f_status, elapsed, actual_mins, silk_m, clean_note, now, focus_id),
         )
 
+        # Auto-capture completed Focus Clock session as an actual execution log segment on the linked task
+        if not cancel and linked_task_id:
+            try:
+                from backend.services.execution_log_service import record_focus_session_execution_log
+
+                record_focus_session_execution_log(
+                    conn,
+                    task_id=str(linked_task_id),
+                    focus_session_id=focus_id,
+                    started_at_iso=str(rec.get("started_at") or ""),
+                    ended_at_iso=now,
+                    actual_minutes=actual_mins,
+                    note=clean_note,
+                )
+            except Exception:
+                pass
+
         if not cancel and linked_task_id and (task_status or clean_note):
             trow = conn.execute("SELECT * FROM tasks WHERE id = ? AND deleted_at = ''", (linked_task_id,)).fetchone()
             if trow:

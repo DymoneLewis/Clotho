@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from backend.database import new_id, utc_now_iso
+from backend.services.execution_log_service import attach_execution_logs_to_tasks, list_execution_logs_by_range
 from backend.services.llm_router import extract_json_payload
 from backend.services.sop_utils import (
     PRIORITY_RANK,
@@ -40,6 +41,7 @@ class ReviewsMixin:
                     (start_d, end_d),
                 ).fetchall()
             ]
+            attach_execution_logs_to_tasks(tasks, conn=conn)
             if level == "day":
                 goals = [
                     dict(r)
@@ -73,22 +75,71 @@ class ReviewsMixin:
 
         completion_rate = round((len(done) / total) * 100, 1) if total else 0.0
         p0_rate = round((len(p0_done) / len(p0_all)) * 100, 1) if p0_all else 0.0
-        focus_minutes = sum(int(t["duration_minutes"] or 0) for t in done)
+
+        # Actual-first focus minutes: strictly attribute each execution segment to its own execution_date;
+        # fall back to planned duration_minutes ONLY for legacy completed tasks with zero execution logs.
+        period_logs = list_execution_logs_by_range(start_d, end_d)
+        logged_minutes = sum(int(x.get("duration_minutes") or 0) for x in period_logs)
+        daily_actual_map: Dict[str, int] = {}
+        for lg in period_logs:
+            ld = str(lg.get("execution_date") or "")
+            if ld:
+                daily_actual_map[ld] = daily_actual_map.get(ld, 0) + int(lg.get("duration_minutes") or 0)
+
+        legacy_fallback_minutes = sum(
+            int(t.get("duration_minutes") or 0)
+            for t in done
+            if int(t.get("execution_logs_count") or 0) == 0
+        )
+        focus_minutes = logged_minutes + legacy_fallback_minutes
+
+        # Plan vs Actual estimation accuracy across tasks in this period that have real execution logs
+        logged_tasks_in_period = [t for t in active_pool if int(t.get("execution_logs_count") or 0) > 0]
+        planned_for_logged = sum(int(t.get("duration_minutes") or 0) for t in logged_tasks_in_period)
+        actual_for_logged = sum(int(t.get("actual_duration_minutes") or 0) for t in logged_tasks_in_period)
+        variance_for_logged = actual_for_logged - planned_for_logged
+        if planned_for_logged > 0 and logged_tasks_in_period:
+            ratio_err = abs(actual_for_logged - planned_for_logged) / float(planned_for_logged)
+            estimation_accuracy_pct = round(max(0.0, (1.0 - min(1.0, ratio_err)) * 100.0), 1)
+        else:
+            estimation_accuracy_pct = None
+
+        execution_analytics = {
+            "logged_minutes": logged_minutes,
+            "logged_segments": len(period_logs),
+            "logged_task_count": len(logged_tasks_in_period),
+            "planned_minutes_for_logged": planned_for_logged,
+            "actual_minutes_for_logged": actual_for_logged,
+            "variance_minutes": variance_for_logged,
+            "estimation_accuracy_pct": estimation_accuracy_pct,
+            "legacy_fallback_minutes": legacy_fallback_minutes,
+            "daily_actual_minutes": daily_actual_map,
+        }
 
         # Daily trend buckets
         trend_map: Dict[str, Dict[str, int]] = {}
         for t in active_pool:
             dkey = t["scheduled_date"]
             if dkey not in trend_map:
-                trend_map[dkey] = {"total": 0, "done": 0, "p0_done": 0}
+                trend_map[dkey] = {"total": 0, "done": 0, "p0_done": 0, "actual_minutes": 0}
             trend_map[dkey]["total"] += 1
             if t["status"] in ("done", "deferred_done"):
                 trend_map[dkey]["done"] += 1
                 if t["priority"] == "P0":
                     trend_map[dkey]["p0_done"] += 1
+        for dkey, mins in daily_actual_map.items():
+            if dkey not in trend_map:
+                trend_map[dkey] = {"total": 0, "done": 0, "p0_done": 0, "actual_minutes": 0}
+            trend_map[dkey]["actual_minutes"] = mins
 
         trend = [
-            {"date": k, "total": v["total"], "done": v["done"], "p0_done": v["p0_done"]}
+            {
+                "date": k,
+                "total": v["total"],
+                "done": v["done"],
+                "p0_done": v["p0_done"],
+                "actual_minutes": v.get("actual_minutes", 0),
+            }
             for k, v in sorted(trend_map.items())
         ]
 
@@ -120,6 +171,7 @@ class ReviewsMixin:
             "p0_completed": len(p0_done),
             "p0_rate": p0_rate,
             "focus_minutes": focus_minutes,
+            "execution_analytics": execution_analytics,
             "priority_breakdown": priority_breakdown,
             "trend": trend,
             "defer_reasons": defer_reasons,
@@ -218,6 +270,7 @@ class ReviewsMixin:
             "p0_completed": metrics["p0_completed"],
             "p0_rate": metrics["p0_rate"],
             "focus_minutes": metrics["focus_minutes"],
+            "execution_analytics": metrics.get("execution_analytics", {}),
             "defer_reasons": metrics["defer_reasons"],
             "reschedule_analytics": metrics.get("reschedule_analytics", {}),
             "active_okrs": active_okrs,
@@ -228,6 +281,9 @@ class ReviewsMixin:
                     "status": t["status"],
                     "goal_id": t.get("goal_id"),
                     "scheduled_date": t.get("scheduled_date", ""),
+                    "planned_minutes": int(t.get("duration_minutes") or 0),
+                    "actual_minutes": int(t.get("actual_duration_minutes") or 0),
+                    "execution_segments": int(t.get("execution_logs_count") or 0),
                     "description": t.get("description", ""),
                     "defer_reason": t.get("defer_reason", ""),
                     "progress_note": t.get("progress_note", ""),
@@ -242,6 +298,9 @@ class ReviewsMixin:
                     "priority": t["priority"],
                     "goal_id": t.get("goal_id"),
                     "scheduled_date": t.get("scheduled_date", ""),
+                    "planned_minutes": int(t.get("duration_minutes") or 0),
+                    "actual_minutes": int(t.get("actual_duration_minutes") or 0),
+                    "execution_segments": int(t.get("execution_logs_count") or 0),
                     "progress_note": t.get("progress_note", ""),
                 }
                 for t in interrupted_tasks_list

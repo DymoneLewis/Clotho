@@ -495,11 +495,26 @@ def _compute_branches_and_metrics(raw: Dict[str, Any]) -> Dict[str, Any]:
         1 for g in goals if g.get("level") == "year" and float(g.get("progress") or 0) >= 100
     )
 
+    # Load actual execution log totals per task (actual-first, legacy fallback to planned duration_minutes)
+    actual_mins_by_task: Dict[str, int] = {}
+    try:
+        with db.session() as _econn:
+            for er in _econn.execute(
+                "SELECT task_id, SUM(duration_minutes) AS total_m FROM task_execution_logs WHERE deleted_at = '' GROUP BY task_id"
+            ).fetchall():
+                actual_mins_by_task[str(er["task_id"])] = max(0, int(er["total_m"] or 0))
+    except Exception:
+        actual_mins_by_task = {}
+
+    def _effective_task_mins(t: Dict[str, Any]) -> int:
+        logged = actual_mins_by_task.get(str(t.get("id") or ""), 0)
+        return logged if logged > 0 else int(t.get("duration_minutes") or 0)
+
     # Hardcore Task XP with daily cap = 40 XP
     daily_xp_buckets: Dict[str, int] = defaultdict(int)
     task_xp_by_id: Dict[str, int] = {}
     for t in done_tasks:
-        dur = int(t.get("duration_minutes") or 30)
+        dur = _effective_task_mins(t) or 30
         is_p0 = t.get("priority") == "P0"
         if dur < 15:
             base = 6 if is_p0 else 3
@@ -547,7 +562,14 @@ def _compute_branches_and_metrics(raw: Dict[str, Any]) -> Dict[str, Any]:
     branches: List[Dict[str, Any]] = []
     total_lit_nodes = 0
     max_branch_hours = 0.0
-    total_focus_hours = round(sum(int(t.get("duration_minutes") or 0) for t in done_tasks) / 60.0, 1)
+    done_ids = {t["id"] for t in done_tasks}
+    extra_in_progress_actual = sum(
+        mins for tid, mins in actual_mins_by_task.items() if tid not in done_ids and mins > 0
+    )
+    total_focus_hours = round(
+        (sum(_effective_task_mins(t) for t in done_tasks) + extra_in_progress_actual) / 60.0,
+        1,
+    )
 
     for idx, tag in enumerate(tag_set):
         t_goals = [g for g in goals if (g.get("tag") or "").strip() == tag]
@@ -567,7 +589,20 @@ def _compute_branches_and_metrics(raw: Dict[str, Any]) -> Dict[str, Any]:
 
         prog_vals = [_kr_pct(kr) for kr in t_krs] or [float(g.get("progress") or 0) for g in t_goals]
         avg_prog = round(sum(prog_vals) / len(prog_vals)) if prog_vals else 0
-        focus_mins = sum(int(t.get("duration_minutes") or 0) for t in t_done)
+        branch_done_ids = {t["id"] for t in t_done}
+        t_other_logged = [
+            t
+            for t in tasks
+            if t["id"] not in branch_done_ids
+            and actual_mins_by_task.get(t["id"], 0) > 0
+            and (
+                (t.get("goal_id") and t["goal_id"] in t_goal_ids)
+                or (tag != "效率精进" and tag in (t.get("title") or ""))
+            )
+        ]
+        focus_mins = sum(_effective_task_mins(t) for t in t_done) + sum(
+            actual_mins_by_task.get(t["id"], 0) for t in t_other_logged
+        )
         focus_hours = round(focus_mins / 60.0, 1)
         if focus_hours > max_branch_hours:
             max_branch_hours = focus_hours

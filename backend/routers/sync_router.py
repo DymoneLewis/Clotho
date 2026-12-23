@@ -20,6 +20,7 @@ from backend.services.cloud_sync_service import (
     push_to_remote_cloud,
     sync_with_remote_cloud,
 )
+from backend.services.execution_log_service import attach_execution_logs_to_tasks
 from backend.services.focus_service import get_focus_status
 from backend.services.llm_router import llm_router
 from backend.services.memory_service import list_memories
@@ -79,6 +80,8 @@ def get_workspace_bootstrap(
                 """
             ).fetchall()
         ]
+        attach_execution_logs_to_tasks(today_tasks, conn=conn)
+        attach_execution_logs_to_tasks(all_recent_tasks, conn=conn)
         goals = [
             dict(r)
             for r in conn.execute(
@@ -266,6 +269,7 @@ def get_incremental_sync_delta(since: str = Query(default="")):
     out: Dict[str, List[Dict[str, Any]]] = {}
     ts_tables = {
         "tasks": "updated_at",
+        "task_execution_logs": "updated_at",
         "goals": "updated_at",
         "key_results": "updated_at",
         "plan_drafts": "updated_at",

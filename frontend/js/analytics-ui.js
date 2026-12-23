@@ -257,9 +257,17 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
         </div>
 
         <div class="bento-tile bento-span-2" style="--bento-i:2">
-          <div class="kpi-label">已完成专注</div>
+          <div class="kpi-label">实际投入专注</div>
           <div class="kpi-value">${(m.focus_minutes / 60).toFixed(1)}h</div>
-          <div class="kpi-sub">共 ${m.focus_minutes} 分钟</div>
+          <div class="kpi-sub">${
+            m.execution_analytics && m.execution_analytics.logged_segments > 0
+              ? `实录 ${m.execution_analytics.logged_minutes}m (${m.execution_analytics.logged_segments}段)${
+                  m.execution_analytics.estimation_accuracy_pct != null
+                    ? ` · 估时准度 ${m.execution_analytics.estimation_accuracy_pct}%`
+                    : ""
+                }`
+              : `共 ${m.focus_minutes} 分钟`
+          }</div>
         </div>
 
         <div class="bento-tile bento-span-2" style="--bento-i:3">
@@ -1420,8 +1428,14 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
     const trend = m.trend || [];
     const activeTasks = (m.tasks || []).filter((t) => t.status !== "cancelled");
 
-    // Aggregate per-day focus minutes & status counts from active tasks
+    // Aggregate per-day focus minutes (actual-first by execution_date + legacy fallback for done tasks with 0 logs)
     const dailyFocusMap = {};
+    const dailyActual = (m.execution_analytics && m.execution_analytics.daily_actual_minutes) || {};
+    Object.entries(dailyActual).forEach(([dkey, mins]) => {
+      if (dkey && Number(mins) > 0) {
+        dailyFocusMap[dkey] = (dailyFocusMap[dkey] || 0) + Number(mins);
+      }
+    });
     const statusCounts = {
       done: 0,
       deferred_done: 0,
@@ -1434,7 +1448,7 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
       const st = t.status || "todo";
       if (statusCounts[st] !== undefined) statusCounts[st] += 1;
       const dkey = t.scheduled_date;
-      if (dkey && (st === "done" || st === "deferred_done")) {
+      if (dkey && (st === "done" || st === "deferred_done") && Number(t.execution_logs_count || 0) === 0) {
         dailyFocusMap[dkey] = (dailyFocusMap[dkey] || 0) + Number(t.duration_minutes || 0);
       }
     });

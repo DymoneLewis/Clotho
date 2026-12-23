@@ -54,6 +54,8 @@
     schedulerJobs: [],
     goals: [],
     tasks: [],
+    dayExecutions: [],
+    showActualTrack: localStorage.getItem("clotho_show_actual_track") === "1",
     drafts: [],
     activeDraft: null,
     dashboardData: null,
@@ -2851,16 +2853,18 @@
     const reqOpts = signal ? { signal } : {};
     const needGoals = !state._goalsFetchedAt || Date.now() - state._goalsFetchedAt > 45000 || !state.goals.length;
 
-    const [taskRes, goalRes, reschedRes, verRes] = await Promise.all([
+    const [taskRes, goalRes, reschedRes, verRes, execRes] = await Promise.all([
       request(`/api/tasks?scheduled_date=${encodeURIComponent(targetDate)}`, reqOpts),
       needGoals ? request("/api/goals?status=active", reqOpts) : Promise.resolve(null),
       request("/api/reschedule/jobs", reqOpts),
       request(`/api/schedule/versions?date=${encodeURIComponent(targetDate)}`, reqOpts).catch(() => ({ versions: [] })),
+      request(`/api/executions?date=${encodeURIComponent(targetDate)}`, reqOpts).catch(() => ({ executions: [] })),
     ]);
     if (isNavStale({ navSeq: seq }, "today") || state.selectedDate !== targetDate) return;
     if (isOnAgentChatFace("today") && !(opts && opts.forceDocFace)) return;
 
     state.tasks = taskRes.tasks || [];
+    state.dayExecutions = Array.isArray(execRes && execRes.executions) ? execRes.executions : [];
     state.scheduleVersions = Array.isArray(verRes && verRes.versions) ? verRes.versions : [];
     if (state.previewScheduleVersionDate !== targetDate) {
       state.previewScheduleVersionId = null;
@@ -3087,6 +3091,11 @@
               <button type="button" class="apple-seg-btn ${effectiveSchedMode === "timeline" ? "active" : ""}" data-sched-mode="timeline">时间轴</button>
             </div>
             ${
+              effectiveSchedMode === "timeline"
+                ? `<button type="button" class="chip-btn ${state.showActualTrack ? "active" : ""}" id="btn-toggle-actual-track" title="显示当日实际执行时间段（按实际发生日期归属）">实际执行轨${state.dayExecutions.length ? ` (${state.dayExecutions.length})` : ""}</button>`
+                : ""
+            }
+            ${
               state.scheduleVersions.length
                 ? `<div class="sched-ver-select-wrap">
                      <select id="today-version-select" class="sched-ver-select" aria-label="查看日程历史版本">
@@ -3129,6 +3138,11 @@
             ? `<div id="today-split-review-slot"></div>`
             : effectiveSchedMode === "timeline"
             ? `<div class="timeline-shell ${previewVer ? "is-ver-readonly" : ""}" id="today-task-list">
+                ${
+                  state.showActualTrack && window.ClothoExecutionLogsUI
+                    ? window.ClothoExecutionLogsUI.renderActualExecutionTrackHtml(state.selectedDate, state.dayExecutions)
+                    : ""
+                }
                 ${displayedTasks.length === 0 ? `<div class="empty-state">${isAgentMode ? "今天的时间轴还是空的。点右下角的小圆球，或者点下面「+ 新建一条任务」开始吧。" : "今天还没排任务呢。点下面「+ 新建一条任务」，或者去「计划拟定」让助手帮你起草一份。"}</div>` : renderScheduleTimelineHtml(displayedTasks)}
                 ${previewVer ? "" : `<button class="db-add-row tl-add-row" id="btn-db-add-row">+ 新建一条任务</button>`}
               </div>`
@@ -3244,6 +3258,23 @@
           localStorage.setItem("clotho_schedule_view_mode", mode);
         }
         renderTodayView();
+      };
+    });
+    const toggleActualTrackBtn = document.getElementById("btn-toggle-actual-track");
+    if (toggleActualTrackBtn) {
+      toggleActualTrackBtn.onclick = () => {
+        state.showActualTrack = !state.showActualTrack;
+        localStorage.setItem("clotho_show_actual_track", state.showActualTrack ? "1" : "0");
+        renderTodayView();
+      };
+    }
+    document.querySelectorAll(".tl-actual-row[data-actual-task-id]").forEach((row) => {
+      row.onclick = () => {
+        const tid = row.dataset.actualTaskId;
+        const found = state.tasks.find((x) => x.id === tid);
+        if (found && window.ClothoExecutionLogsUI) {
+          window.ClothoExecutionLogsUI.openExecutionLogModal(found, { onChanged: () => renderTodayView() });
+        }
       };
     });
     document.querySelectorAll(".tl-gap-btn").forEach((btn) => {
@@ -3821,6 +3852,7 @@
 
   const TASK_ICONS = {
     progress: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 2.5h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1Z"/><path d="M5.2 6h5.6M5.2 8.8h5.6M5.2 11.4h3.2"/></svg>`,
+    execLog: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.6"/><path d="M8 4.8V8l2.2 1.4"/></svg>`,
     undefer: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 4.2 3 7.2l3.2 3"/><path d="M3.4 7.2H10a3 3 0 0 1 0 6H7.8"/></svg>`,
     edit: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11.4 2.6a1.4 1.4 0 0 1 2 2L5.6 12.4l-2.8.8.8-2.8 7.8-7.8Z"/></svg>`,
     lockClosed: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.2" y="7.2" width="9.6" height="6.4" rx="1.5"/><path d="M5.4 7.2V5.3a2.6 2.6 0 1 1 5.2 0v1.9"/></svg>`,
@@ -4377,6 +4409,7 @@
         : "";
     const linkedGoal = t.goal_id ? state.goals.find((g) => g.id === t.goal_id) : null;
     const { tag: parsedGoalTag, title: displayTitle } = splitTaskTagAndTitle(t.title, (linkedGoal && linkedGoal.tag) || t.goal_tag || "");
+    const actualTimePill = window.ClothoExecutionLogsUI ? window.ClothoExecutionLogsUI.renderTaskActualBadge(t) : "";
     const goalTagPill = parsedGoalTag
       ? `<span class="task-goal-tag-pill" title="关联目标标签：${escapeHtml(parsedGoalTag)}">${escapeHtml(parsedGoalTag)}</span>`
       : "";
@@ -4391,6 +4424,7 @@
             <span class="task-title">${escapeHtml(displayTitle)}</span>
             <div class="task-props">
               <span class="badge badge-${t.priority}">${t.priority}</span>
+              ${actualTimePill}
               ${recurTag}
               ${looseTag}
               ${looseCheckinBtn}
@@ -4411,6 +4445,7 @@
           <select class="task-status-select status-${t.status}" title="切换日程状态（完成 / 延期完成 / 被打断 / 延期时需记录进展）" aria-label="日程状态">${statusOpts}</select>
           <div class="task-icon-row">
             ${progressActionBtn}
+            <button type="button" class="task-icon-btn ${Number(t.execution_logs_count || 0) > 0 ? "is-active" : ""} btn-exec-log-task" title="记录实际执行时间（支持多时间段与补录过去时间）" aria-label="记录实际执行时间">${TASK_ICONS.execLog}</button>
             ${t.status === "deferred" ? `<button type="button" class="task-icon-btn btn-undefer-task" title="取消顺延，恢复为待办日程" aria-label="取消顺延">${TASK_ICONS.undefer}</button>` : ""}
             <button type="button" class="task-icon-btn btn-edit-task" title="编辑日程" aria-label="编辑日程">${TASK_ICONS.edit}</button>
             <button type="button" class="task-icon-btn ${t.is_locked ? "is-active" : ""} btn-lock-task" title="${t.is_locked ? "解锁时段" : "锁定时段（重排不移动）"}" aria-label="${t.is_locked ? "解锁时段" : "锁定时段"}">${t.is_locked ? TASK_ICONS.lockClosed : TASK_ICONS.lockOpen}</button>
@@ -4431,6 +4466,16 @@
       row.querySelector(".btn-edit-task-time").onclick = () => openEditTaskModal(task);
       row.querySelector(".btn-edit-task-body").onclick = () => openEditTaskModal(task);
       row.querySelector(".btn-edit-task").onclick = () => openEditTaskModal(task);
+      row.querySelectorAll(".btn-exec-log-task").forEach((execBtn) => {
+        execBtn.onclick = (e) => {
+          e.stopPropagation();
+          if (window.ClothoExecutionLogsUI) {
+            window.ClothoExecutionLogsUI.openExecutionLogModal(task, {
+              onChanged: () => renderTodayView(),
+            });
+          }
+        };
+      });
 
       const backfillBtn = row.querySelector(".btn-backfill-progress");
       if (backfillBtn) {
@@ -5028,6 +5073,8 @@
         </div>
       </div>
 
+      <div class="form-group" id="et-exec-logs-slot" style="margin-bottom:14px"></div>
+
       <div class="form-group">
         <label class="field-label">重复周期 ${renderInfoTip("设为周期性日程后，系统会在对应日期自动定点生成该日程")}</label>
         ${recurButtonsHtml}
@@ -5081,6 +5128,14 @@
     const syncTargetsWidget = window.ClothoComponents
       ? window.ClothoComponents.bindChipMultiSelect("et-sync-targets")
       : null;
+    if (window.ClothoExecutionLogsUI) {
+      window.ClothoExecutionLogsUI.mountExecutionLogsPanel("et-exec-logs-slot", task, {
+        compact: true,
+        onChanged: () => {
+          if (state.view === "today") renderTodayView();
+        },
+      });
+    }
 
     let remWidget = null;
     (window.ClothoComponents || window.NotionPickers).mountDatePicker("et-date-slot", {
