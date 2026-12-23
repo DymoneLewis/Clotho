@@ -109,6 +109,245 @@ window.ClothoComponents = (() => {
   }
 
   // =========================================================================
+  // 1b. Creatable Combobox (Input + Dropdown + Create Custom Entry)
+  // =========================================================================
+  function mountCreatableSelect(slotOrId, opts = {}) {
+    const slot = typeof slotOrId === "string" ? document.getElementById(slotOrId) : slotOrId;
+    if (!slot) return null;
+
+    const {
+      id = "",
+      value = "",
+      options = [],
+      placeholder = "选择或输入自定义条目…",
+      createLabelPrefix = "使用自定义模型",
+      emptyText = "无匹配项，直接输入即可创建",
+      onChange = null,
+    } = opts;
+
+    let itemList = [];
+    const normalizeOptions = (arr) => {
+      const seen = new Set();
+      const out = [];
+      (arr || []).forEach((o) => {
+        const val = typeof o === "string" || typeof o === "number" ? String(o).trim() : String((o && o.value) || "").trim();
+        const label = typeof o === "string" || typeof o === "number" ? val : String((o && (o.label || o.value)) || "").trim();
+        const badge = o && typeof o === "object" && o.badge ? String(o.badge) : "";
+        if (!val || seen.has(val)) return;
+        seen.add(val);
+        out.push({ value: val, label: label || val, badge });
+      });
+      return out;
+    };
+    itemList = normalizeOptions(options);
+
+    slot.innerHTML = `
+      <div class="cc-combobox" data-open="0">
+        <div class="cc-combobox-control">
+          <input
+            type="text"
+            ${id ? `id="${esc(id)}"` : ""}
+            class="input cc-combobox-input"
+            value="${esc(value || "")}"
+            placeholder="${esc(placeholder)}"
+            autocomplete="off"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded="false"
+          />
+          <button type="button" class="cc-combobox-toggle" aria-label="展开模型下拉列表" tabindex="-1">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </button>
+        </div>
+        <div class="cc-combobox-menu hidden" role="listbox"></div>
+      </div>
+    `;
+
+    const wrap = slot.querySelector(".cc-combobox");
+    const inputEl = slot.querySelector(".cc-combobox-input");
+    const toggleBtn = slot.querySelector(".cc-combobox-toggle");
+    const menuEl = slot.querySelector(".cc-combobox-menu");
+    let isOpen = false;
+    let activeIdx = -1;
+    let renderedEntries = [];
+
+    const emitChange = (val) => {
+      if (typeof onChange === "function") onChange(val, inputEl);
+    };
+
+    const renderMenu = (filterAll = false) => {
+      const raw = (inputEl.value || "").trim();
+      const q = raw.toLowerCase();
+      const exactMatch = itemList.some((it) => it.value.toLowerCase() === q);
+      const filtered =
+        filterAll || !q || exactMatch
+          ? itemList.slice()
+          : itemList.filter((it) => it.value.toLowerCase().includes(q) || it.label.toLowerCase().includes(q));
+
+      renderedEntries = [];
+      const rows = [];
+
+      if (raw && !exactMatch) {
+        renderedEntries.push({ value: raw, isCreate: true });
+        rows.push(`
+          <button type="button" class="cc-combobox-opt is-create" data-cb-idx="0" role="option">
+            <span class="cc-combobox-create-plus">+</span>
+            <span class="cc-combobox-opt-text">${esc(createLabelPrefix)}：<code>${esc(raw)}</code></span>
+          </button>
+        `);
+      }
+
+      filtered.forEach((it) => {
+        const idx = renderedEntries.length;
+        const isSel = it.value === raw;
+        renderedEntries.push({ value: it.value, isCreate: false });
+        rows.push(`
+          <button type="button" class="cc-combobox-opt ${isSel ? "is-selected" : ""}" data-cb-idx="${idx}" role="option" aria-selected="${isSel ? "true" : "false"}">
+            <span class="cc-combobox-opt-text">${esc(it.label)}</span>
+            ${it.badge ? `<span class="cc-combobox-opt-badge">${esc(it.badge)}</span>` : ""}
+            ${isSel ? `<span class="cc-combobox-opt-check" aria-hidden="true">✓</span>` : ""}
+          </button>
+        `);
+      });
+
+      if (!rows.length) {
+        rows.push(`<div class="cc-combobox-empty">${esc(emptyText)}</div>`);
+      }
+
+      menuEl.innerHTML = rows.join("");
+      activeIdx = -1;
+
+      menuEl.querySelectorAll(".cc-combobox-opt").forEach((btn) => {
+        btn.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          const idx = Number(btn.dataset.cbIdx);
+          const entry = renderedEntries[idx];
+          if (!entry) return;
+          commitValue(entry.value, entry.isCreate);
+        });
+      });
+    };
+
+    const syncHighlight = () => {
+      menuEl.querySelectorAll(".cc-combobox-opt").forEach((btn) => {
+        const isAct = Number(btn.dataset.cbIdx) === activeIdx;
+        btn.classList.toggle("is-highlighted", isAct);
+        if (isAct) btn.scrollIntoView({ block: "nearest" });
+      });
+    };
+
+    const open = (showAll = false) => {
+      renderMenu(showAll);
+      isOpen = true;
+      wrap.dataset.open = "1";
+      inputEl.setAttribute("aria-expanded", "true");
+      menuEl.classList.remove("hidden");
+    };
+
+    const close = () => {
+      if (!isOpen) return;
+      isOpen = false;
+      activeIdx = -1;
+      wrap.dataset.open = "0";
+      inputEl.setAttribute("aria-expanded", "false");
+      menuEl.classList.add("hidden");
+    };
+
+    const commitValue = (val, addToList = false) => {
+      const clean = String(val || "").trim();
+      if (addToList && clean && !itemList.some((x) => x.value === clean)) {
+        itemList = [{ value: clean, label: clean, badge: "自定义" }, ...itemList];
+      }
+      inputEl.value = clean;
+      close();
+      emitChange(clean);
+    };
+
+    inputEl.addEventListener("focus", () => open(true));
+    inputEl.addEventListener("click", () => {
+      if (!isOpen) open(true);
+    });
+    inputEl.addEventListener("input", () => {
+      open(false);
+      emitChange((inputEl.value || "").trim());
+    });
+    inputEl.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (!isOpen) open(true);
+        if (renderedEntries.length) {
+          activeIdx = (activeIdx + 1) % renderedEntries.length;
+          syncHighlight();
+        }
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (!isOpen) open(true);
+        if (renderedEntries.length) {
+          activeIdx = (activeIdx - 1 + renderedEntries.length) % renderedEntries.length;
+          syncHighlight();
+        }
+      } else if (e.key === "Enter") {
+        if (isOpen) {
+          e.preventDefault();
+          if (activeIdx >= 0 && renderedEntries[activeIdx]) {
+            const entry = renderedEntries[activeIdx];
+            commitValue(entry.value, entry.isCreate);
+          } else {
+            commitValue(inputEl.value, true);
+          }
+        }
+      } else if (e.key === "Escape") {
+        if (isOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          close();
+        }
+      }
+    });
+
+    toggleBtn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      if (isOpen) {
+        close();
+      } else {
+        inputEl.focus();
+        open(true);
+      }
+    });
+
+    const onDocDown = (e) => {
+      if (!document.body.contains(wrap)) {
+        document.removeEventListener("mousedown", onDocDown);
+        return;
+      }
+      if (!wrap.contains(e.target)) close();
+    };
+    document.addEventListener("mousedown", onDocDown);
+
+    return {
+      el: inputEl,
+      getValue: () => (inputEl.value || "").trim(),
+      setValue: (v, silent = false) => {
+        inputEl.value = v == null ? "" : String(v);
+        if (isOpen) renderMenu(true);
+        if (!silent) emitChange((inputEl.value || "").trim());
+      },
+      setOptions: (nextOptions, nextValue) => {
+        itemList = normalizeOptions(nextOptions);
+        if (nextValue !== undefined) {
+          inputEl.value = nextValue == null ? "" : String(nextValue);
+        }
+        if (isOpen) renderMenu(true);
+      },
+      open,
+      close,
+    };
+  }
+
+  // =========================================================================
   // 2. Unified DatePicker, TimePicker & TimeRangePicker
   // =========================================================================
   function mountDatePicker(slotOrId, opts = {}) {
@@ -577,6 +816,7 @@ window.ClothoComponents = (() => {
     renderSelectOptionsHtml,
     renderSelect,
     mountSelect,
+    mountCreatableSelect,
     mountDatePicker,
     mountTimePicker,
     mountTimeRangePicker,

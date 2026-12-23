@@ -38,11 +38,49 @@
     formatLocalHHMM,
   } = window.ClothoUI;
 
+  const VALID_VIEWS = new Set([
+    "today",
+    "life_state",
+    "drafts",
+    "goals",
+    "dashboard",
+    "reviews",
+    "growth",
+    "trash",
+    "guide",
+    "feedback",
+    "settings",
+  ]);
+  const VALID_SETTINGS_TABS = new Set(["system", "user", "security_ops"]);
+
+  function resolvePersistedView() {
+    try {
+      const rawHash = (window.location.hash || "").replace(/^#\/?/, "").split("?")[0].trim();
+      const hashView = rawHash.startsWith("view=") ? rawHash.slice(5) : rawHash;
+      if (hashView && VALID_VIEWS.has(hashView)) return hashView;
+      const ssView = (sessionStorage.getItem("clotho_active_view") || "").trim();
+      if (ssView && VALID_VIEWS.has(ssView)) return ssView;
+      const lsView = (localStorage.getItem("clotho_active_view") || "").trim();
+      if (lsView && VALID_VIEWS.has(lsView)) return lsView;
+    } catch {}
+    return "today";
+  }
+
+  function resolvePersistedSettingsTab() {
+    try {
+      const ssTab = (sessionStorage.getItem("clotho_settings_tab") || "").trim();
+      if (ssTab && VALID_SETTINGS_TABS.has(ssTab)) return ssTab;
+      const lsTab = (localStorage.getItem("clotho_settings_tab") || "").trim();
+      if (lsTab && VALID_SETTINGS_TABS.has(lsTab)) return lsTab;
+    } catch {}
+    return "system";
+  }
+
   const state = {
-    view: "today",
+    view: resolvePersistedView(),
     selectedDate: todayStr(0),
     dashboardLevel: "week",
-    settingsTab: "models",
+    settingsTab: resolvePersistedSettingsTab(),
     selectedDraftId: null,
     selectedDraftVersion: null,
     draftSubView: "markdown",
@@ -1168,6 +1206,13 @@
     _lastSeenNotifId = null;
 
     state.view = "today";
+    state.settingsTab = "system";
+    try {
+      sessionStorage.removeItem("clotho_active_view");
+      localStorage.removeItem("clotho_active_view");
+      sessionStorage.removeItem("clotho_settings_tab");
+      localStorage.removeItem("clotho_settings_tab");
+    } catch {}
     state.selectedDate = todayStr(0);
     state.selectedDraftId = null;
     state.selectedDraftVersion = null;
@@ -2740,6 +2785,16 @@
     }
 
     state.view = viewName;
+    if (VALID_VIEWS.has(viewName)) {
+      try {
+        sessionStorage.setItem("clotho_active_view", viewName);
+        localStorage.setItem("clotho_active_view", viewName);
+        const targetHash = `#${viewName}`;
+        if (window.location.hash !== targetHash && typeof history !== "undefined" && history.replaceState) {
+          history.replaceState(null, "", `${window.location.pathname}${window.location.search}${targetHash}`);
+        }
+      } catch {}
+    }
     // Unmount visible agent drawer & edge folder bookmark chrome when switching views
     unmountAgentDrawerDom();
     unmountAgentEdgeChrome();
@@ -8348,7 +8403,7 @@
         sortedMonths.length
           ? `
         <div class="field-label" style="margin-bottom:8px">点击下方月度 OKR 即可一键完成关联</div>
-        <div style="display:flex;flex-direction:column;gap:8px;max-height:360px;overflow-y:auto">
+        <div class="modal-flat-scroll" style="display:flex;flex-direction:column;gap:8px">
           ${sortedMonths
             .map((mg) => {
               const isSameMonth = mg.period_key === weekInfo.monthKey;
@@ -9287,6 +9342,15 @@
     }
 
     window.addEventListener("clotho:unauthorized", () => showLogin("会话已过期，请重新登录。"));
+    window.addEventListener("hashchange", () => {
+      const appShell = document.getElementById("app-shell");
+      if (!appShell || appShell.classList.contains("hidden")) return;
+      const rawHash = (window.location.hash || "").replace(/^#\/?/, "").split("?")[0].trim();
+      const nextView = rawHash.startsWith("view=") ? rawHash.slice(5) : rawHash;
+      if (nextView && VALID_VIEWS.has(nextView) && nextView !== state.view) {
+        switchView(nextView);
+      }
+    });
   }
 
   // ---------- Init ----------

@@ -921,10 +921,12 @@
   }
   .toast { max-width: none; }
 
-  /* iOS 26 Floating Liquid Glass Bottom Tab Dock (7 tabs including Trash) */
+  /* iOS 26 Floating Liquid Glass Bottom Tab Dock (5 evenly distributed tabs) */
   .mobile-tabbar {
     display: grid;
-    grid-template-columns: repeat(7, 1fr);
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    justify-items: stretch;
+    align-items: center;
     position: fixed;
     left: 10px;
     right: 10px;
@@ -6933,8 +6935,27 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 320px;
-  overflow-y: auto;
+}
+
+/* Global Single-Scroll Modal Rule: prevent nested scrollbars inside .modal-scroll-body */
+.modal-scroll-body .ls-prop-list,
+.modal-scroll-body .exec-seg-list,
+.modal-scroll-body .fb-comments-list,
+.modal-scroll-body .tag-mgr-list,
+.modal-scroll-body .jobs-list-scroll,
+.modal-scroll-body .guide-chapter-panel,
+.modal-scroll-body .modal-flat-scroll {
+  max-height: none !important;
+  overflow-y: visible !important;
+}
+@media (max-width: 640px) {
+  .ls-evidence-grid {
+    grid-template-columns: 1fr;
+  }
+  .ls-modal-foot {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
 }
 .ls-prop-row {
   display: flex;

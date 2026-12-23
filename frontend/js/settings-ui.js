@@ -106,6 +106,10 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     const isAdmin = isCurrentUserAdmin();
     const { group: groupId, anchor } = resolveSettingsGroupAndAnchor(state.settingsTab, isAdmin);
     state.settingsTab = groupId;
+    try {
+      sessionStorage.setItem("clotho_settings_tab", groupId);
+      localStorage.setItem("clotho_settings_tab", groupId);
+    } catch {}
     const targetAnchor = scrollAnchor || anchor;
     const sections = getVisibleSectionsForGroup(groupId, isAdmin);
     const bodyRoot = document.getElementById("settings-body");
@@ -167,15 +171,28 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       })
     );
 
-    if (targetAnchor && sections.some((s) => s.id === targetAnchor)) {
-      requestAnimationFrame(() => {
+    const firstSectionId = sections[0] ? sections[0].id : null;
+    if (targetAnchor && targetAnchor !== firstSectionId && sections.some((s) => s.id === targetAnchor)) {
+      const doScroll = () => {
+        if (state.view !== "settings") return;
         const el = document.getElementById(`sec-${targetAnchor}`);
-        if (el) {
-          const top = el.getBoundingClientRect().top + window.scrollY - 88;
-          window.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
-          if (tocHandle) tocHandle.setActive(`sec-${targetAnchor}`);
+        if (!el) return;
+        let layoutTop = 0;
+        let cur = el;
+        while (cur) {
+          layoutTop += cur.offsetTop || 0;
+          cur = cur.offsetParent;
         }
-      });
+        window.scrollTo({ top: Math.max(0, layoutTop - 88), behavior: "smooth" });
+        if (tocHandle) tocHandle.setActive(`sec-${targetAnchor}`);
+      };
+      if (document.body.classList.contains("is-push-transitioning")) {
+        setTimeout(doScroll, 380);
+      } else {
+        requestAnimationFrame(doScroll);
+      }
+    } else if (!targetAnchor) {
+      window.scrollTo({ top: 0, behavior: "instant" });
     }
   }
 
@@ -325,7 +342,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
           <div class="wizard-draft-obj">${escapeHtml(rec.title || "")}</div>
           ${lv && lv.summary ? `<div style="font-size:12.5px;color:var(--text-muted);margin-top:6px;line-height:1.55">${escapeHtml(lv.summary)}</div>` : ""}
         </div>
-        ${md ? `<div class="md-body" style="max-height:360px;overflow-y:auto;padding:12px 14px;border:1px solid var(--border);border-radius:12px;background:var(--surface)">${renderMarkdown(md)}</div>` : `<div class="empty-state" style="padding:18px">暂无正文内容</div>`}`;
+        ${md ? `<div class="md-body modal-flat-scroll" style="padding:12px 14px;border:1px solid var(--border);border-radius:12px;background:var(--surface)">${renderMarkdown(md)}</div>` : `<div class="empty-state" style="padding:18px">暂无正文内容</div>`}`;
     } else if (entityType === "review") {
       contentHtml = `
         <div class="wizard-draft-preview" style="margin-bottom:12px">
@@ -335,7 +352,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
           </div>
           <div class="wizard-draft-obj">${escapeHtml(rec.title || "")}</div>
         </div>
-        <div class="md-body" style="max-height:360px;overflow-y:auto;padding:12px 14px;border:1px solid var(--border);border-radius:12px;background:var(--surface)">${renderMarkdown(rec.markdown_content || "暂无正文内容")}</div>`;
+        <div class="md-body modal-flat-scroll" style="padding:12px 14px;border:1px solid var(--border);border-radius:12px;background:var(--surface)">${renderMarkdown(rec.markdown_content || "暂无正文内容")}</div>`;
     } else if (entityType === "tag") {
       const linked = detail.linked_krs || [];
       contentHtml = `
@@ -1451,10 +1468,12 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       <div id="p-vendor-guide"></div>
       <div class="form-group"><label class="field-label">Base URL</label><input id="p-url" class="input" value="${escapeHtml(existing ? existing.base_url : (initPreset.default_base_url || ""))}" /></div>
       <div class="form-group">
-        <label class="field-label">模型名称（可填写任意最新 Model ID 或点选下方推荐）</label>
-        <input id="p-model" class="input" list="model-suggestions" value="${escapeHtml(existing ? existing.model_name : (initPreset.suggested_models?.[0] || ""))}" />
-        <datalist id="model-suggestions"></datalist>
-        <div class="provider-model-chips" id="p-model-chips"></div>
+        <label class="field-label" for="p-model">模型名称（可下拉选择或直接手动输入新 Model ID）</label>
+        <div id="p-model-combobox"></div>
+        <div class="provider-model-chips-wrap">
+          <span class="provider-model-chips-label" id="p-model-chips-label">该厂商最新模型快捷选</span>
+          <div class="provider-model-chips" id="p-model-chips"></div>
+        </div>
       </div>
       <div class="form-group">
         <div class="field-label-row">
@@ -1479,13 +1498,52 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       });
     };
 
+    const buildVendorModelOptions = (vendorType, preset) => {
+      const quickSet = new Set(preset.quick_models || (preset.suggested_models || []).slice(0, 4));
+      const raw = [
+        ...(preset.quick_models || []),
+        ...(preset.suggested_models || []),
+        ...(state.providers || [])
+          .filter((p) => p.provider_type === vendorType && p.model_name)
+          .map((p) => p.model_name),
+      ];
+      if (existing && existing.provider_type === vendorType && existing.model_name) {
+        raw.push(existing.model_name);
+      }
+      const seen = new Set();
+      const out = [];
+      raw.forEach((m) => {
+        const clean = String(m || "").trim();
+        if (!clean || seen.has(clean)) return;
+        seen.add(clean);
+        out.push({ value: clean, label: clean, badge: quickSet.has(clean) ? "最新" : "" });
+      });
+      return out;
+    };
+
+    const initModelVal = existing
+      ? existing.model_name
+      : (initPreset.quick_models?.[0] || initPreset.suggested_models?.[0] || "");
+    const modelCombo =
+      window.ClothoComponents && typeof window.ClothoComponents.mountCreatableSelect === "function"
+        ? window.ClothoComponents.mountCreatableSelect("p-model-combobox", {
+            id: "p-model",
+            value: initModelVal,
+            options: buildVendorModelOptions(curType, initPreset),
+            placeholder: "下拉选择模型，或手动输入任意 Model ID 创建…",
+            createLabelPrefix: "使用自定义模型",
+            onChange: () => syncModelChipsActive(),
+          })
+        : null;
+
     const syncPresetHints = (isUserChange = false) => {
       const t = document.getElementById("p-type").value;
       const preset = state.presets[t] || {};
       const prevPreset = state.presets[prevType] || {};
-      const dl = document.getElementById("model-suggestions");
-      const models = preset.suggested_models || [];
-      dl.innerHTML = models.map((m) => `<option value="${escapeHtml(m)}"></option>`).join("");
+      const quickModels = (preset.quick_models && preset.quick_models.length
+        ? preset.quick_models
+        : (preset.suggested_models || []).slice(0, 4));
+      const allOptions = buildVendorModelOptions(t, preset);
 
       const urlInput = document.getElementById("p-url");
       const modelInput = document.getElementById("p-model");
@@ -1494,10 +1552,12 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       const keyLink = document.getElementById("p-key-link");
       const guideBox = document.getElementById("p-vendor-guide");
       const chipsHost = document.getElementById("p-model-chips");
+      const chipsLabel = document.getElementById("p-model-chips-label");
 
+      let nextModelVal = modelInput ? modelInput.value : "";
       if (!existing) {
         urlInput.value = preset.default_base_url || "";
-        modelInput.value = models[0] || "";
+        nextModelVal = quickModels[0] || (allOptions[0] && allOptions[0].value) || "";
         if (isUserChange && nameInput && nameInput.value.trim() === `${prevPreset.short_label || "主力"}模型`) {
           nameInput.value = `${preset.short_label || "主力"}模型`;
         }
@@ -1506,6 +1566,19 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
         if (!curUrl || curUrl === (prevPreset.default_base_url || "")) {
           urlInput.value = preset.default_base_url || "";
         }
+        const prevModels = new Set([
+          ...(prevPreset.quick_models || []),
+          ...(prevPreset.suggested_models || []),
+        ]);
+        if (!nextModelVal || prevModels.has(nextModelVal)) {
+          nextModelVal = quickModels[0] || (allOptions[0] && allOptions[0].value) || nextModelVal;
+        }
+      }
+
+      if (modelCombo) {
+        modelCombo.setOptions(allOptions, nextModelVal);
+      } else if (modelInput) {
+        modelInput.value = nextModelVal;
       }
 
       if (keyInput) {
@@ -1524,13 +1597,21 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
       if (guideBox) {
         guideBox.innerHTML = buildVendorGuideContent(t, { compact: true, showAddBtn: false });
       }
+      if (chipsLabel) {
+        chipsLabel.textContent = `${preset.short_label || t} 最新模型快捷选`;
+      }
       if (chipsHost) {
-        chipsHost.innerHTML = models
+        chipsHost.innerHTML = quickModels
           .map((m) => `<button type="button" class="provider-model-chip" data-model-id="${escapeHtml(m)}">${escapeHtml(m)}</button>`)
           .join("");
         chipsHost.querySelectorAll(".provider-model-chip").forEach((chip) => {
           chip.onclick = () => {
-            modelInput.value = chip.dataset.modelId;
+            if (modelCombo) {
+              modelCombo.setValue(chip.dataset.modelId);
+              modelCombo.close();
+            } else if (modelInput) {
+              modelInput.value = chip.dataset.modelId;
+            }
             syncModelChipsActive();
           };
         });
@@ -1541,7 +1622,9 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
 
     syncPresetHints(false);
     document.getElementById("p-type").onchange = () => syncPresetHints(true);
-    document.getElementById("p-model").oninput = syncModelChipsActive;
+    if (!modelCombo && document.getElementById("p-model")) {
+      document.getElementById("p-model").oninput = syncModelChipsActive;
+    }
     document.getElementById("m-close").onclick = closeModal;
 
     document.getElementById("p-save").onclick = async () => {
