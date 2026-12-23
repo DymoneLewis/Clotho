@@ -258,9 +258,10 @@ def compile_schedule_constraints(
     evening_break_start: str,
     evening_break_end: str,
     existing_locked: List[Dict[str, Any]],
+    life_state_strategy: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Layer 1: Pre-LLM Input Constraint Compiler.
-    Extracts deterministic locked events & focus budgets before LLM ever runs.
+    Extracts deterministic locked events, focus budgets, and Life State strategy guardrails before LLM ever runs.
     """
     raw_fixed = extract_fixed_events_from_text(situation, target_date)
     pre_locked: List[Dict[str, Any]] = []
@@ -278,6 +279,19 @@ def compile_schedule_constraints(
 
     max_focus_minutes, light_mode = extract_focus_budget_from_text(situation)
     notes: List[str] = []
+    ls_mode = str((life_state_strategy or {}).get("mode") or "normal")
+    ls_buffer = int((life_state_strategy or {}).get("buffer_minutes") or 10)
+    ls_max_block = int((life_state_strategy or {}).get("max_block_minutes") or 90)
+    if ls_mode in ("light", "recovery"):
+        light_mode = True
+        if max_focus_minutes is None:
+            max_focus_minutes = 150 if ls_mode == "recovery" else 240
+        notes.append(
+            f"生活状态策略【{(life_state_strategy or {}).get('label') or ls_mode}】生效：单块上限 {ls_max_block}m，缓冲 ≥ {ls_buffer}m"
+        )
+    elif ls_mode == "explore":
+        notes.append("生活状态策略【探索模式】生效：优先保护兴趣/探索块并保留留白，不排满全天")
+
     if pre_locked:
         labels = "、".join(f"{e['title']}({e['start_time']}-{e['end_time']})" for e in pre_locked)
         notes.append(f"已从描述预锁定固定时段：{labels}")
@@ -295,6 +309,9 @@ def compile_schedule_constraints(
         "pre_locked_events": pre_locked,
         "max_focus_minutes": max_focus_minutes,
         "light_mode": light_mode,
+        "life_state_mode": ls_mode,
+        "life_state_buffer_minutes": ls_buffer,
+        "life_state_max_block_minutes": ls_max_block,
         "constraint_notes": notes,
     }
 

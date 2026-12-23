@@ -208,6 +208,20 @@ class RescheduleMixin:
         week_key = current_period_key("week", target_dt)
         month_key = target_dt.strftime("%Y-%m")
 
+        # Evaluate current Life State strategy so reschedule respects recovery/light/explore modes
+        ls_ctx_prompt = ""
+        ls_strategy: Optional[Dict[str, Any]] = None
+        try:
+            from backend.services.life_state_decision import evaluate_life_state_strategy
+            from backend.services.life_state_service import build_state_context_for_prompt
+
+            ls_ctx = build_state_context_for_prompt(target_date=day_str, lookback_days=7)
+            ls_strategy = evaluate_life_state_strategy(target_date=day_str, state_ctx=ls_ctx)
+            ls_ctx_prompt = ls_ctx["prompt_text"]
+        except Exception:
+            ls_strategy = None
+            ls_ctx_prompt = ""
+
         # Layer 1: Pre-LLM Input Constraint Compiler
         constraints = compile_schedule_constraints(
             situation=situation,
@@ -219,6 +233,7 @@ class RescheduleMixin:
             evening_break_start=evening_break_start,
             evening_break_end=evening_break_end,
             existing_locked=locked_tasks,
+            life_state_strategy=ls_strategy,
         )
 
         # Layer 2: Full Memory & Hierarchical Parent Plan Gathering (both fresh & non-empty day!)
@@ -364,6 +379,12 @@ class RescheduleMixin:
                     "parent_week_plan": parent_week_plan,
                     "active_goals": active_goals,
                     "user_long_term_memories": user_long_term_memories,
+                    "life_state_context": {
+                        "summary": ls_ctx_prompt,
+                        "strategy": (ls_strategy or {}).get("mode", "normal"),
+                        "strategy_label": (ls_strategy or {}).get("label", "正常模式"),
+                        "rationale": (ls_strategy or {}).get("rationale", ""),
+                    },
                     "recent_discard_redlines": recent_discard_redlines,
                     "recent_discard_feedback": recent_discard_feedback[:5],
                 },
@@ -466,6 +487,12 @@ class RescheduleMixin:
                     "parent_week_plan": parent_week_plan,
                     "active_goals": active_goals,
                     "user_long_term_memories": user_long_term_memories,
+                    "life_state_context": {
+                        "summary": ls_ctx_prompt,
+                        "strategy": (ls_strategy or {}).get("mode", "normal"),
+                        "strategy_label": (ls_strategy or {}).get("label", "正常模式"),
+                        "rationale": (ls_strategy or {}).get("rationale", ""),
+                    },
                     "recent_discard_redlines": recent_discard_redlines,
                     "recent_discard_feedback": recent_discard_feedback[:5],
                 },

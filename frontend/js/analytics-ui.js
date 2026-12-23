@@ -1318,10 +1318,11 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
             <div class="notion-page-title-wrap">
               <h1 class="page-title">周期复盘</h1>
             </div>
-            <p class="page-sub">客观数据化周 / 月 / 年复盘报告，支持图表与纯文本双模式切换查看</p>
+            <p class="page-sub">客观数据化日 / 周 / 月 / 年复盘报告，融合生活状态与任务执行事实</p>
           </div>
           <div class="form-row">
             <button class="btn btn-ghost btn-sm" id="btn-go-review-sched">自动复盘定时</button>
+            <button class="btn btn-sm" id="btn-gen-daily-joint-rev">日终联合复盘</button>
             <button class="btn btn-sm" data-gen-rev="week">生成本周复盘</button>
             <button class="btn btn-sm" data-gen-rev="month">生成本月复盘</button>
             <button class="btn btn-primary btn-sm" data-gen-rev="year">生成本年复盘</button>
@@ -1343,7 +1344,7 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
                 <div class="draft-card-item ${activeRev && r.id === activeRev.id ? "active" : ""}" data-rev-id="${r.id}">
                   <div style="font-weight:500;font-size:13.5px;color:var(--text-strong)">${escapeHtml(r.title)}</div>
                   <div style="display:flex;gap:6px;align-items:center;font-size:11.5px;color:var(--text-muted);margin-top:3px">
-                    <span>${LEVEL_CN[r.level]} · ${escapeHtml(r.period_key)}</span>
+                    <span>${LEVEL_CN[r.level] || "日度"} · ${escapeHtml(r.period_key)}</span>
                     <span>· 完成 ${r.completion_rate}%</span>
                   </div>
                 </div>`
@@ -1366,6 +1367,17 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
       state.settingsTab = "schedule";
       switchView("settings");
     };
+    const dailyJointBtn = document.getElementById("btn-gen-daily-joint-rev");
+    if (dailyJointBtn && window.ClothoLifeStateUI) {
+      dailyJointBtn.onclick = () => {
+        window.ClothoLifeStateUI.openDailyJointReviewModal(state.selectedDate, {
+          onGenerated: (rev) => {
+            if (rev && rev.id) state.activeReviewId = rev.id;
+            renderReviewsView();
+          },
+        });
+      };
+    }
     renderLatestAiJobBanner("reviews");
     if (typeof ensureAgentDocReturnBookmark === "function") ensureAgentDocReturnBookmark("reviews");
     if (window.ClothoUI && typeof window.ClothoUI.applyViewBentoEffects === "function") {

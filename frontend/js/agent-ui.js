@@ -652,6 +652,10 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
         </div>
       `;
     }
+
+    if (card.type === "life_state_captured" && window.ClothoLifeStateUI) {
+      return window.ClothoLifeStateUI.renderCompanionLifeStateCardHtml(card);
+    }
     return "";
   }
 
@@ -3596,6 +3600,37 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
           sessionId: activeSession ? activeSession.id : "",
           onChatComplete: () => {
             sendAgentMessage({ content: "结束了" });
+          },
+        });
+      };
+    });
+
+    mountEl.querySelectorAll("[data-ls-chat-edit]").forEach((btn) => {
+      btn.onclick = async () => {
+        if (!window.ClothoLifeStateUI) return;
+        const lid = btn.dataset.lsChatEdit;
+        try {
+          const res = await request(`/api/life-state/logs/${encodeURIComponent(lid)}`);
+          window.ClothoLifeStateUI.openQuickStateModal({
+            editLog: res.log,
+            onSaved: () => {
+              if (moduleName === "today") refreshTodayFloatPanelIfOpen();
+            },
+          });
+        } catch (err) {
+          toast((err && err.message) || "加载状态记录失败", "error");
+        }
+      };
+    });
+
+    mountEl.querySelectorAll("[data-ls-chat-eval]").forEach((btn) => {
+      btn.onclick = () => {
+        if (!window.ClothoLifeStateUI) return;
+        window.ClothoLifeStateUI.openStateProposalModal(btn.dataset.lsChatEval || "", {
+          scene: "companion_chat",
+          onApplied: () => {
+            refreshEdgeTabsForModule(moduleName);
+            if (moduleName === "today") refreshTodayFloatPanelIfOpen();
           },
         });
       };

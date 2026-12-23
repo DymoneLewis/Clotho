@@ -538,6 +538,32 @@ class DraftsMixin:
         norm_mode = pacing_mode if pacing_mode in ("hardcore", "normal", "relaxed") else "normal"
         context = self._gather_planning_context(level, resolved_period)
 
+        # Inject Life State context & strategy for day/week plan generation
+        ls_ctx: Optional[Dict[str, Any]] = None
+        ls_strategy: Optional[Dict[str, Any]] = None
+        if level in ("day", "week"):
+            try:
+                from backend.services.life_state_decision import evaluate_life_state_strategy
+                from backend.services.life_state_service import build_state_context_for_prompt
+
+                target_d = resolved_period if level == "day" else now.strftime("%Y-%m-%d")
+                ls_ctx = build_state_context_for_prompt(target_date=target_d, lookback_days=7)
+                ls_strategy = evaluate_life_state_strategy(target_date=target_d, state_ctx=ls_ctx)
+                context["life_state_context"] = {
+                    "has_today_state": ls_ctx["has_today_state"],
+                    "summary": ls_ctx["prompt_text"],
+                    "recommended_strategy": ls_strategy["mode"],
+                    "strategy_label": ls_strategy["label"],
+                    "strategy_rationale": ls_strategy["rationale"],
+                    "wishes_today": ls_ctx["wishes_today"],
+                    "constraints_today": ls_ctx["constraints_today"],
+                    "facts_used": ls_strategy["facts_used"],
+                    "inferences_used": ls_strategy["inferences_used"],
+                }
+            except Exception:
+                ls_ctx = None
+                ls_strategy = None
+
         level_cn = {"year": "年度", "month": "月度", "week": "周度", "day": "每日"}[level]
         system_prompt, user_prompt = self._build_draft_prompts(
             level,
@@ -584,6 +610,22 @@ class DraftsMixin:
             "priority_keywords": priority_keywords or [],
             "mode_variants": mode_variants,
         }
+        if ls_ctx and ls_strategy:
+            structured["life_state_decision"] = {
+                "strategy_mode": ls_strategy["mode"],
+                "strategy_label": ls_strategy["label"],
+                "strategy_rationale": ls_strategy["rationale"],
+                "has_today_state": ls_ctx["has_today_state"],
+                "state_log_ids": [x["id"] for x in (ls_ctx.get("today_logs") or [])],
+                "facts_used": ls_strategy.get("facts_used") or [],
+                "inferences_used": ls_strategy.get("inferences_used") or [],
+            }
+            if ls_ctx["has_today_state"]:
+                state_callout = (
+                    f"> **生活状态决策依据（{ls_strategy['label']}）**：{ls_strategy['rationale']}\n>\n"
+                    f"> 状态参考：{ls_ctx['prompt_text'].splitlines()[0]}\n\n"
+                )
+                markdown = state_callout + markdown
 
         now_iso = utc_now_iso()
         draft_id = new_id("drf")
@@ -628,6 +670,20 @@ class DraftsMixin:
             )
         except Exception:
             pass
+
+        # Record auditable life-state decision for daily/weekly plan draft
+        if ls_ctx and ls_strategy:
+            try:
+                from backend.services.life_state_decision import record_plan_draft_state_audit
+
+                record_plan_draft_state_audit(
+                    target_date=ls_ctx["target_date"],
+                    plan_draft_id=draft_id,
+                    strategy=ls_strategy,
+                    state_ctx=ls_ctx,
+                )
+            except Exception:
+                pass
 
         return self.get_draft_detail(draft_id)
 

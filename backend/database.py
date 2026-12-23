@@ -161,6 +161,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     schedule_mode TEXT NOT NULL DEFAULT 'exact',
     time_slot_label TEXT NOT NULL DEFAULT '',
     sub_items_json TEXT NOT NULL DEFAULT '[]',
+    cognitive_load TEXT NOT NULL DEFAULT '',
     goal_id TEXT REFERENCES goals(id) ON DELETE SET NULL,
     notion_page_id TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
@@ -226,7 +227,7 @@ CREATE TABLE IF NOT EXISTS draft_comments (
 CREATE TABLE IF NOT EXISTS reviews (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
-    level TEXT NOT NULL CHECK(level IN ('week', 'month', 'year')),
+    level TEXT NOT NULL CHECK(level IN ('day', 'week', 'month', 'year')),
     period_key TEXT NOT NULL,
     completion_rate REAL NOT NULL DEFAULT 0.0,
     p0_rate REAL NOT NULL DEFAULT 0.0,
@@ -301,7 +302,7 @@ CREATE TABLE IF NOT EXISTS reschedule_events (
 
 CREATE TABLE IF NOT EXISTS review_jobs (
     id TEXT PRIMARY KEY,
-    level TEXT NOT NULL CHECK(level IN ('week', 'month', 'year')),
+    level TEXT NOT NULL CHECK(level IN ('day', 'week', 'month', 'year')),
     period_key TEXT NOT NULL DEFAULT '',
     title TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'running', 'done', 'failed')),
@@ -507,7 +508,57 @@ CREATE TABLE IF NOT EXISTS feedback_items (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS life_state_logs (
+    id TEXT PRIMARY KEY,
+    record_date TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    period_slot TEXT NOT NULL DEFAULT 'any',
+    energy INTEGER CHECK(energy IS NULL OR (energy >= 1 AND energy <= 5)),
+    focus INTEGER CHECK(focus IS NULL OR (focus >= 1 AND focus <= 5)),
+    stress INTEGER CHECK(stress IS NULL OR (stress >= 1 AND stress <= 5)),
+    fulfillment INTEGER CHECK(fulfillment IS NULL OR (fulfillment >= 1 AND fulfillment <= 5)),
+    recovery INTEGER CHECK(recovery IS NULL OR (recovery >= 1 AND recovery <= 5)),
+    mood_tags_json TEXT NOT NULL DEFAULT '[]',
+    mood_note TEXT NOT NULL DEFAULT '',
+    raw_text TEXT NOT NULL DEFAULT '',
+    wishes_json TEXT NOT NULL DEFAULT '[]',
+    constraints_json TEXT NOT NULL DEFAULT '[]',
+    source TEXT NOT NULL DEFAULT 'active' CHECK(source IN ('active', 'behavior', 'review')),
+    confidence TEXT NOT NULL DEFAULT 'high' CHECK(confidence IN ('high', 'medium', 'low')),
+    field_provenance_json TEXT NOT NULL DEFAULT '{}',
+    ai_extracted_json TEXT NOT NULL DEFAULT '{}',
+    user_corrected INTEGER NOT NULL DEFAULT 0,
+    related_task_id TEXT NOT NULL DEFAULT '',
+    related_plan_id TEXT NOT NULL DEFAULT '',
+    notion_page_id TEXT NOT NULL DEFAULT '',
+    deleted_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS state_decision_audits (
+    id TEXT PRIMARY KEY,
+    target_date TEXT NOT NULL,
+    scene TEXT NOT NULL DEFAULT 'reschedule' CHECK(scene IN ('daily_plan', 'reschedule', 'companion_chat')),
+    strategy_mode TEXT NOT NULL DEFAULT 'normal' CHECK(strategy_mode IN ('normal', 'light', 'recovery', 'explore')),
+    strategy_rationale TEXT NOT NULL DEFAULT '',
+    state_summary_text TEXT NOT NULL DEFAULT '',
+    state_log_ids_json TEXT NOT NULL DEFAULT '[]',
+    facts_used_json TEXT NOT NULL DEFAULT '[]',
+    inferences_used_json TEXT NOT NULL DEFAULT '[]',
+    actions_summary_json TEXT NOT NULL DEFAULT '[]',
+    proposal_payload_json TEXT NOT NULL DEFAULT '{}',
+    user_decision TEXT NOT NULL DEFAULT 'pending' CHECK(user_decision IN ('pending', 'accepted', 'partial', 'rejected')),
+    user_feedback_note TEXT NOT NULL DEFAULT '',
+    schedule_version_id TEXT NOT NULL DEFAULT '',
+    plan_draft_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_goals_level_period ON goals(level, period_key);
+CREATE INDEX IF NOT EXISTS idx_life_state_date ON life_state_logs(record_date, recorded_at);
+CREATE INDEX IF NOT EXISTS idx_state_audits_date ON state_decision_audits(target_date, created_at);
 CREATE INDEX IF NOT EXISTS idx_kr_goal ON key_results(goal_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_date_status ON tasks(scheduled_date, status);
 CREATE INDEX IF NOT EXISTS idx_exec_logs_task ON task_execution_logs(task_id, deleted_at, execution_date, start_time);
@@ -583,6 +634,7 @@ DEFAULT_APP_SETTINGS: Dict[str, Any] = {
     "lunch_end": "13:30",
     "evening_break_start": "18:00",
     "evening_break_end": "19:30",
+    "life_state_behavior_inference_enabled": True,
     "schedule_rules": {
         "daily": {"enabled": True, "hour": 21, "minute": 30},
         "weekly": {"enabled": True, "day_of_week": "sun", "hour": 20, "minute": 0},
@@ -882,10 +934,79 @@ class Database:
                 ("schedule_mode", "TEXT NOT NULL DEFAULT 'exact'"),
                 ("time_slot_label", "TEXT NOT NULL DEFAULT ''"),
                 ("sub_items_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("cognitive_load", "TEXT NOT NULL DEFAULT ''"),
             ]
             for col_name, col_def in task_migrations:
                 if col_name not in task_cols:
                     conn.execute(f"ALTER TABLE tasks ADD COLUMN {col_name} {col_def}")
+
+            # Idempotent CHECK constraint migration so existing DBs allow level='day' in reviews & review_jobs
+            for tbl_name, create_new_sql in (
+                (
+                    "reviews",
+                    """
+                    CREATE TABLE reviews__v139 (
+                        id TEXT PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        level TEXT NOT NULL CHECK(level IN ('day', 'week', 'month', 'year')),
+                        period_key TEXT NOT NULL,
+                        completion_rate REAL NOT NULL DEFAULT 0.0,
+                        p0_rate REAL NOT NULL DEFAULT 0.0,
+                        total_tasks INTEGER NOT NULL DEFAULT 0,
+                        completed_tasks INTEGER NOT NULL DEFAULT 0,
+                        metrics_json TEXT NOT NULL DEFAULT '{}',
+                        markdown_content TEXT NOT NULL DEFAULT '',
+                        model_used TEXT NOT NULL DEFAULT '',
+                        notion_page_id TEXT NOT NULL DEFAULT '',
+                        deleted_at TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL
+                    )
+                    """,
+                ),
+                (
+                    "review_jobs",
+                    """
+                    CREATE TABLE review_jobs__v139 (
+                        id TEXT PRIMARY KEY,
+                        level TEXT NOT NULL CHECK(level IN ('day', 'week', 'month', 'year')),
+                        period_key TEXT NOT NULL DEFAULT '',
+                        title TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'running', 'done', 'failed')),
+                        progress INTEGER NOT NULL DEFAULT 10,
+                        step TEXT NOT NULL DEFAULT '',
+                        error TEXT NOT NULL DEFAULT '',
+                        model_used TEXT NOT NULL DEFAULT '',
+                        review_id TEXT NOT NULL DEFAULT '',
+                        writeback_count INTEGER NOT NULL DEFAULT 0,
+                        notion_warning TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                    """,
+                ),
+            ):
+                sql_row = conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+                    (tbl_name,),
+                ).fetchone()
+                tbl_sql = str(sql_row["sql"] or "") if sql_row else ""
+                if tbl_sql and "'day'" not in tbl_sql:
+                    existing_cols = [r["name"] for r in conn.execute(f"PRAGMA table_info({tbl_name})").fetchall()]
+                    conn.execute("PRAGMA foreign_keys = OFF;")
+                    conn.execute(f"DROP TABLE IF EXISTS {tbl_name}__v139")
+                    conn.execute(create_new_sql)
+                    new_cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl_name}__v139)").fetchall()}
+                    common_cols = [c for c in existing_cols if c in new_cols]
+                    if common_cols:
+                        col_csv = ", ".join(common_cols)
+                        conn.execute(f"INSERT INTO {tbl_name}__v139 ({col_csv}) SELECT {col_csv} FROM {tbl_name}")
+                    conn.execute(f"DROP TABLE {tbl_name}")
+                    conn.execute(f"ALTER TABLE {tbl_name}__v139 RENAME TO {tbl_name}")
+                    conn.execute("PRAGMA foreign_keys = ON;")
+                    if tbl_name == "reviews":
+                        conn.execute("CREATE INDEX IF NOT EXISTS idx_reviews_level_period ON reviews(level, period_key)")
+                    else:
+                        conn.execute("CREATE INDEX IF NOT EXISTS idx_review_jobs_created ON review_jobs(created_at DESC)")
 
             ch_cols = {row["name"] for row in conn.execute("PRAGMA table_info(user_challenges)").fetchall()}
             ch_migrations = [

@@ -185,11 +185,21 @@ class ReviewsMixin:
         level: str,
         period_key: Optional[str] = None,
         provider_id: Optional[str] = None,
+        reflection_text: str = "",
     ) -> Dict[str, Any]:
-        if level not in ("week", "month", "year"):
-            raise ValueError("复盘层级仅支持 week / month / year。")
+        if level not in ("day", "week", "month", "year"):
+            raise ValueError("复盘层级仅支持 day / week / month / year。")
         metrics = self.compute_dashboard_metrics(level=level, period_key=period_key)
         resolved_period = metrics["period_key"]
+
+        if level == "day":
+            return await self._generate_daily_joint_review(
+                target_date=resolved_period,
+                metrics=metrics,
+                reflection_text=(reflection_text or "").strip(),
+                provider_id=provider_id,
+            )
+
         level_cn = {"week": "周度", "month": "月度", "year": "年度"}[level]
 
         # Load active formal OKRs and their KRs for review evaluation & write-back
@@ -318,6 +328,35 @@ class ReviewsMixin:
                 if t["status"] == "deferred"
             ][:20],
         }
+        # Enrich weekly reviews with Life State trends (facts vs inferences strictly separated)
+        if level == "week":
+            try:
+                from backend.services.life_state_service import get_life_state_overview
+
+                ls_ov = get_life_state_overview(target_date=metrics["date_range"]["end"], days=7)
+                compact_metrics["life_state_weekly"] = {
+                    "recorded_days": sum(1 for d in ls_ov["daily_series"] if d["has_state"]),
+                    "missing_days": sum(1 for d in ls_ov["daily_series"] if not d["has_state"]),
+                    "narrative_points": ls_ov["narrative_points"],
+                    "daily_series": [
+                        {
+                            "date": d["date"],
+                            "has_state": d["has_state"],
+                            "energy": d["energy"],
+                            "focus": d["focus"],
+                            "stress": d["stress"],
+                            "fulfillment": d["fulfillment"],
+                            "recovery": d["recovery"],
+                            "mood_tags": d["mood_tags"],
+                            "actual_minutes": d["actual_minutes"],
+                            "tasks_done": d["tasks_done"],
+                            "tasks_deferred": d["tasks_deferred"],
+                        }
+                        for d in ls_ov["daily_series"]
+                    ],
+                }
+            except Exception:
+                pass
 
         llm_res = await self.llm.chat(
             messages=[
@@ -556,36 +595,251 @@ class ReviewsMixin:
             row = conn.execute("SELECT * FROM review_jobs WHERE id = ?", (job_id,)).fetchone()
         return dict(row) if row else None
 
+    async def _generate_daily_joint_review(
+        self,
+        *,
+        target_date: str,
+        metrics: Dict[str, Any],
+        reflection_text: str = "",
+        provider_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """V1.0 Daily Task & Life State Joint Review (`level='day'`).
+
+        - Never modifies long-term OKRs based on single-day fluctuations.
+        - Explicitly separates: (1) Objective Execution Facts, (2) Subjective Life State,
+          (3) Non-diagnostic Hypotheses & Tomorrow Load Suggestions.
+        - Works cleanly even without an LLM configured (deterministic structured fallback).
+        """
+        from backend.services.life_state_decision import evaluate_life_state_strategy
+        from backend.services.life_state_service import (
+            build_state_context_for_prompt,
+            create_life_state_log,
+            extract_life_state_from_text,
+            summarize_log_compact,
+        )
+
+        # If user supplied an evening reflection paragraph, persist it as a `review`-source state log
+        saved_review_log: Optional[Dict[str, Any]] = None
+        if reflection_text:
+            try:
+                extracted = await extract_life_state_from_text(reflection_text, use_llm=bool(provider_id or True))
+                saved_review_log = create_life_state_log(
+                    {
+                        "record_date": target_date,
+                        "period_slot": "evening",
+                        "raw_text": reflection_text,
+                        "energy": extracted.get("energy"),
+                        "focus": extracted.get("focus"),
+                        "stress": extracted.get("stress"),
+                        "fulfillment": extracted.get("fulfillment"),
+                        "recovery": extracted.get("recovery"),
+                        "mood_tags": extracted.get("mood_tags") or [],
+                        "mood_note": extracted.get("mood_note") or "",
+                        "wishes": extracted.get("wishes") or [],
+                        "constraints": extracted.get("constraints") or [],
+                        "source": "review",
+                        "confidence": extracted.get("confidence") or "high",
+                        "field_provenance": extracted.get("field_provenance") or {},
+                        "ai_extracted": extracted,
+                    }
+                )
+            except Exception:
+                saved_review_log = None
+
+        ls_ctx = build_state_context_for_prompt(target_date=target_date, lookback_days=7)
+        strategy = evaluate_life_state_strategy(target_date=target_date, state_ctx=ls_ctx)
+        today_logs = ls_ctx.get("today_logs") or []
+
+        done_tasks = [t for t in metrics["tasks"] if t["status"] in ("done", "deferred_done")]
+        deferred_tasks = [t for t in metrics["tasks"] if t["status"] == "deferred"]
+        interrupted_tasks = [t for t in metrics["tasks"] if t["status"] == "interrupted"]
+        ea = metrics.get("execution_analytics") or {}
+
+        # Build deterministic baseline Markdown so daily joint review ALWAYS succeeds even offline
+        fact_lines = [
+            f"| 指标 | 今日客观事实 |",
+            f"| --- | --- |",
+            f"| 排期任务总数 | {metrics['total_tasks']} 项 |",
+            f"| 已完成事项 | {metrics['completed_tasks']} 项（完成率 {metrics['completion_rate']}%） |",
+            f"| 实际专注投入 | {metrics['focus_minutes']} 分钟（实录 {ea.get('logged_minutes', 0)} 分钟 / {ea.get('logged_segments', 0)} 段） |",
+            f"| 中断 / 顺延 | 中断 {len(interrupted_tasks)} 项 · 顺延 {len(deferred_tasks)} 项 |",
+        ]
+        if done_tasks:
+            done_md = "\n".join(
+                f"- **{t['title']}**（{t.get('actual_duration_minutes') or t.get('duration_minutes') or 0}m）"
+                + (f"：{t['progress_note']}" if t.get("progress_note") else "")
+                for t in done_tasks[:12]
+            )
+        else:
+            done_md = "今日暂无已完成任务记录。"
+
+        if today_logs:
+            state_md = "\n".join(
+                f"- **{lg['recorded_at'][11:16]}（{'日终回顾' if lg['source']=='review' else '主动记录'}）**：{summarize_log_compact(lg)}"
+                + (f"\n  > 原话：「{lg['raw_text']}」" if lg.get("raw_text") else "")
+                for lg in reversed(today_logs)
+            )
+        else:
+            state_md = "今日未记录主动生活状态（保持未知，不做补全）。"
+
+        tomorrow_hint = (
+            "明日建议优先按**恢复模式**或**轻量模式**起步，预留充足休息与缓冲，不通过熬夜补进度。"
+            if strategy["mode"] in ("recovery", "light")
+            else "今日整体节奏平稳，明日可按常规节奏推进，同时留意高认知任务后的短暂放松。"
+        )
+        hypo_md = "\n".join(f"- {h}" for h in (strategy.get("inferences_used") or ["当前记录较少，暂不做额外因果推测。"]))
+
+        fallback_md = (
+            f"## 一、今日客观执行事实\n\n"
+            + "\n".join(fact_lines)
+            + f"\n\n### 已完成记录\n{done_md}\n\n"
+            + f"## 二、今日生活状态与主观感受\n\n{state_md}\n\n"
+            + f"## 三、系统观察（推测）与明日负荷建议\n\n"
+            + f"> 以下观察标注为推测，仅供你参考；单日波动不会自动修改长期目标。\n\n"
+            + f"{hypo_md}\n\n"
+            + f"- **明日负荷建议**：{tomorrow_hint}\n"
+        )
+
+        report_md = fallback_md
+        model_used = "deterministic"
+
+        # Try LLM polish if a provider is configured (strictly preserving fact / subjective / inference separation)
+        try:
+            sys_prompt = (
+                f"你是 Clotho 的日终任务与生活状态联合复盘助手（日期：{target_date}）。\n"
+                "严格遵守：\n"
+                "1. 绝不用单一分数评价用户，绝不给出医疗/心理诊断，绝不指责用户缺乏自律。\n"
+                "2. 严格区分三部分：① 客观执行事实 ② 用户主观状态与滋养/消耗 ③ 系统推测（必须标明推测）与明日负荷建议。\n"
+                "3. 未记录的状态维度必须标注为未知，严禁编造。\n"
+                "4. 直接输出简洁、温暖、克制的中文 Markdown（三节结构：## 一、今日客观执行事实 / ## 二、今日生活状态与主观感受 / ## 三、系统观察（推测）与明日负荷建议）。"
+            )
+            user_payload = {
+                "date": target_date,
+                "execution_facts": {
+                    "total_tasks": metrics["total_tasks"],
+                    "completed_tasks": metrics["completed_tasks"],
+                    "completion_rate": metrics["completion_rate"],
+                    "focus_minutes": metrics["focus_minutes"],
+                    "logged_minutes": ea.get("logged_minutes", 0),
+                    "deferred_count": len(deferred_tasks),
+                    "interrupted_count": len(interrupted_tasks),
+                    "done_titles": [t["title"] for t in done_tasks[:12]],
+                    "deferred_titles": [f"{t['title']}({t.get('defer_reason','')})" for t in deferred_tasks[:8]],
+                },
+                "life_state_logs": [
+                    {
+                        "time": lg["recorded_at"][11:16],
+                        "source": lg["source"],
+                        "summary": summarize_log_compact(lg),
+                        "raw_text": lg.get("raw_text", ""),
+                        "wishes": lg.get("wishes", []),
+                    }
+                    for lg in reversed(today_logs)
+                ],
+                "reflection_text": reflection_text,
+                "strategy_hint": {"mode": strategy["mode"], "label": strategy["label"], "rationale": strategy["rationale"]},
+            }
+            llm_res = await self.llm.chat(
+                messages=[
+                    {"role": "system", "content": sys_prompt},
+                    {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False, indent=2)},
+                ],
+                role="planning",
+                temperature=0.25,
+                expect_json=False,
+                provider_id=provider_id,
+                timeout=60.0,
+                max_retries=1,
+                allow_fallback=self._allow_model_fallback(),
+            )
+            if (llm_res.content or "").strip():
+                report_md = llm_res.content.strip()
+                model_used = llm_res.model_used
+        except Exception:
+            pass
+
+        now_iso = utc_now_iso()
+        rid = new_id("rev")
+        title = f"{target_date} 日终状态与任务联合复盘"
+        metrics_to_save = {
+            **{k: v for k, v in metrics.items() if k != "tasks"},
+            "okr_writebacks": [],
+            "life_state_count": len(today_logs),
+            "strategy_mode": strategy["mode"],
+            "strategy_label": strategy["label"],
+            "reflection_text": reflection_text,
+            "review_state_log_id": saved_review_log["id"] if saved_review_log else "",
+            "brief_30s": {
+                "best_win": f"今日完成 {metrics['completed_tasks']}/{metrics['total_tasks']} 项任务，实际投入 {metrics['focus_minutes']} 分钟",
+                "main_blocker": strategy["rationale"][:42],
+                "next_tiny_action": tomorrow_hint[:42],
+            },
+        }
+        with self.db.session() as conn:
+            conn.execute(
+                """
+                INSERT INTO reviews (
+                    id, title, level, period_key, completion_rate, p0_rate,
+                    total_tasks, completed_tasks, metrics_json, markdown_content,
+                    model_used, notion_page_id, created_at
+                )
+                VALUES (?, ?, 'day', ?, ?, ?, ?, ?, ?, ?, ?, '', ?)
+                """,
+                (
+                    rid,
+                    title,
+                    target_date,
+                    metrics["completion_rate"],
+                    metrics["p0_rate"],
+                    metrics["total_tasks"],
+                    metrics["completed_tasks"],
+                    json.dumps(metrics_to_save, ensure_ascii=False),
+                    report_md,
+                    model_used,
+                    now_iso,
+                ),
+            )
+            row = conn.execute("SELECT * FROM reviews WHERE id = ?", (rid,)).fetchone()
+        out = dict(row)
+        out["okr_writebacks"] = []
+        out["updated_goal_ids"] = []
+        out["review_state_log"] = saved_review_log
+        return out
+
     async def run_review_job(
         self,
         job_id: str,
         level: str,
         period_key: Optional[str] = None,
         provider_id: Optional[str] = None,
+        reflection_text: str = "",
     ) -> None:
         """Async background worker for period review generation + OKR writeback + optional Notion sync."""
         from backend.services.notifier import notifier
         from backend.services.notion_sync import notion_sync
 
-        level_cn = {"week": "周", "month": "月", "year": "年"}.get(level, level)
+        level_cn = {"day": "日", "week": "周", "month": "月", "year": "年"}.get(level, level)
         try:
             self._set_review_job_state(
                 job_id,
                 status="running",
                 progress=22,
-                step=f"正在汇总本{level_cn}日程产出、重排记录与活跃 OKR…",
+                step=f"正在汇总本{level_cn}日程产出、生活状态与活跃 OKR…",
             )
             self._set_review_job_state(
                 job_id,
                 status="running",
                 progress=48,
-                step=f"正在调用 AI 客观评估{level_cn}度执行情况并计算 OKR 回写…",
+                step=f"正在生成{level_cn}度客观复盘总结…",
             )
-            review = await self.generate_period_review(
-                level=level,
-                period_key=period_key,
-                provider_id=provider_id,
-            )
+            gen_kwargs: Dict[str, Any] = {
+                "level": level,
+                "period_key": period_key,
+                "provider_id": provider_id,
+            }
+            if reflection_text:
+                gen_kwargs["reflection_text"] = reflection_text
+            review = await self.generate_period_review(**gen_kwargs)
             wb_count = len(review.get("okr_writebacks") or [])
             notion_warning = ""
             cfg = notion_sync.get_config(include_token=False)

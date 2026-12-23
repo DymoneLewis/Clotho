@@ -30,6 +30,8 @@ SYNC_WORKSPACE_TABLES: Tuple[str, ...] = (
     "goal_tags",
     "tasks",
     "task_execution_logs",
+    "life_state_logs",
+    "state_decision_audits",
     "plan_drafts",
     "draft_versions",
     "draft_comments",
@@ -105,6 +107,8 @@ def get_local_workspace_counts() -> Dict[str, int]:
         for tbl in (
             "tasks",
             "task_execution_logs",
+            "life_state_logs",
+            "state_decision_audits",
             "goals",
             "plan_drafts",
             "reviews",

@@ -64,6 +64,7 @@ def _serialize_task_row(row: Any) -> Dict[str, Any]:
     d["schedule_mode"] = d.get("schedule_mode") if d.get("schedule_mode") in VALID_SCHEDULE_MODES else "exact"
     d["time_slot_label"] = str(d.get("time_slot_label") or "")
     d["sub_items"] = _normalize_sub_items(d.get("sub_items_json") or "[]")
+    d["cognitive_load"] = str(d.get("cognitive_load") or "")
     return d
 
 
@@ -226,6 +227,7 @@ class TaskCreate(BaseModel):
     schedule_mode: str = Field(default="exact", pattern="^(exact|loose)$")
     time_slot_label: str = ""
     sub_items: List[Dict[str, Any]] = Field(default_factory=list)
+    cognitive_load: str = Field(default="", pattern="^(|low|medium|high)$")
     sync_targets: Optional[List[str]] = None
 
 
@@ -259,6 +261,7 @@ class TaskPatch(BaseModel):
     schedule_mode: Optional[str] = Field(default=None, pattern="^(exact|loose)$")
     time_slot_label: Optional[str] = None
     sub_items: Optional[List[Dict[str, Any]]] = None
+    cognitive_load: Optional[str] = Field(default=None, pattern="^(|low|medium|high)$")
     sync_notion: bool = False
     sync_targets: Optional[List[str]] = None
 
@@ -720,10 +723,10 @@ async def create_task(payload: TaskCreate):
                 remind_at, reminder_sent_at, status, is_locked, defer_reason,
                 progress_note, completed_at,
                 recurrence_rule, recurrence_series_id, recurrence_end_date,
-                schedule_mode, time_slot_label, sub_items_json,
+                schedule_mode, time_slot_label, sub_items_json, cognitive_load,
                 goal_id, notion_page_id, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'todo', ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'todo', ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
             """,
             (
                 tid,
@@ -746,6 +749,7 @@ async def create_task(payload: TaskCreate):
                 sched_mode,
                 slot_label,
                 sub_items_str,
+                (payload.cognitive_load or "").strip(),
                 payload.goal_id,
                 now,
                 now,
@@ -789,6 +793,7 @@ async def update_task(task_id: str, payload: TaskPatch):
             "recurrence_end_date",
             "schedule_mode",
             "time_slot_label",
+            "cognitive_load",
         ):
             val = getattr(payload, field)
             if val is not None:

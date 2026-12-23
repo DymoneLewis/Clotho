@@ -2629,7 +2629,7 @@
   }
 
   // ---------- Navigation ----------
-  const VIEW_NAV_ORDER = ["today", "drafts", "goals", "dashboard", "reviews", "growth", "trash", "guide", "feedback", "settings"];
+  const VIEW_NAV_ORDER = ["today", "life_state", "drafts", "goals", "dashboard", "reviews", "growth", "trash", "guide", "feedback", "settings"];
   let _activeViewPushCleanup = null;
 
   function _clearActiveViewPush() {
@@ -2752,6 +2752,13 @@
       } else if (viewName === "today") {
         await renderTodayView(navCtx);
         if (isAgentChatModule) mountEdgeReturnBookmark("today");
+      } else if (viewName === "life_state") {
+        if (window.ClothoLifeStateUI) {
+          await window.ClothoLifeStateUI.renderLifeStateView(container, {
+            date: state.selectedDate,
+            onNavigate: switchView,
+          });
+        }
       } else if (viewName === "drafts") {
         await renderDraftsView(navCtx);
         if (isAgentChatModule) mountEdgeReturnBookmark("drafts");
@@ -2853,18 +2860,20 @@
     const reqOpts = signal ? { signal } : {};
     const needGoals = !state._goalsFetchedAt || Date.now() - state._goalsFetchedAt > 45000 || !state.goals.length;
 
-    const [taskRes, goalRes, reschedRes, verRes, execRes] = await Promise.all([
+    const [taskRes, goalRes, reschedRes, verRes, execRes, lifeStateRes] = await Promise.all([
       request(`/api/tasks?scheduled_date=${encodeURIComponent(targetDate)}`, reqOpts),
       needGoals ? request("/api/goals?status=active", reqOpts) : Promise.resolve(null),
       request("/api/reschedule/jobs", reqOpts),
       request(`/api/schedule/versions?date=${encodeURIComponent(targetDate)}`, reqOpts).catch(() => ({ versions: [] })),
       request(`/api/executions?date=${encodeURIComponent(targetDate)}`, reqOpts).catch(() => ({ executions: [] })),
+      request(`/api/life-state/overview?date=${encodeURIComponent(targetDate)}&days=7`, reqOpts).catch(() => null),
     ]);
     if (isNavStale({ navSeq: seq }, "today") || state.selectedDate !== targetDate) return;
     if (isOnAgentChatFace("today") && !(opts && opts.forceDocFace)) return;
 
     state.tasks = taskRes.tasks || [];
     state.dayExecutions = Array.isArray(execRes && execRes.executions) ? execRes.executions : [];
+    state.lifeStateOverview = lifeStateRes || null;
     state.scheduleVersions = Array.isArray(verRes && verRes.versions) ? verRes.versions : [];
     if (state.previewScheduleVersionDate !== targetDate) {
       state.previewScheduleVersionId = null;
@@ -3061,6 +3070,7 @@
         </div>
       </div>
 
+      ${window.ClothoLifeStateUI ? window.ClothoLifeStateUI.renderTodayStateStripHtml(state.lifeStateOverview) : ""}
       ${nowFocusBarHtml}
       ${
         !isAgentMode
@@ -3209,6 +3219,12 @@
     document.getElementById("btn-date-today").onclick = () => { state.selectedDate = todayStr(0); renderTodayView(); };
     document.getElementById("btn-date-tomorrow").onclick = () => { state.selectedDate = todayStr(1); renderTodayView(); };
     document.getElementById("btn-add-task").onclick = () => openCreateTaskModal();
+    if (window.ClothoLifeStateUI) {
+      window.ClothoLifeStateUI.bindTodayStateStrip(state.selectedDate, {
+        onChanged: () => renderTodayView(),
+        onNavigate: (v) => switchView(v),
+      });
+    }
     const dbAddRowBtn = document.getElementById("btn-db-add-row");
     if (dbAddRowBtn) dbAddRowBtn.onclick = () => openCreateTaskModal();
     const verSel = document.getElementById("today-version-select");
@@ -5000,6 +5016,15 @@
           <label class="field-label">优先级</label>
           ${prioSelectHtml}
         </div>
+        <div class="form-group" style="flex:1;min-width:120px">
+          <label class="field-label">认知负荷</label>
+          <select id="et-cog-load" class="select cc-select">
+            <option value="" ${!task.cognitive_load ? "selected" : ""}>自动推断</option>
+            <option value="low" ${task.cognitive_load === "low" ? "selected" : ""}>轻量</option>
+            <option value="medium" ${task.cognitive_load === "medium" ? "selected" : ""}>中等</option>
+            <option value="high" ${task.cognitive_load === "high" ? "selected" : ""}>高耗脑</option>
+          </select>
+        </div>
       </div>
 
       <div class="form-group">
@@ -5270,6 +5295,7 @@
           schedule_mode: isLooseMode ? "loose" : "exact",
           time_slot_label: isLooseMode ? (document.getElementById("et-slot-label")?.value || "").trim() : "",
           sub_items: isLooseMode ? subItemsEditor.getItems() : [],
+          cognitive_load: document.getElementById("et-cog-load")?.value ?? "",
           sync_notion: selectedSyncTargets.includes("notion"),
           sync_targets: selectedSyncTargets,
           ...remPayload,

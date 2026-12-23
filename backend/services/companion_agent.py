@@ -426,6 +426,67 @@ def try_handle_today_companion_turn(
             except Exception:
                 pass
 
+    # 0.5 Natural-language Life State capture (non-destructive: extracts & saves state, NEVER silently rewrites approved tasks!)
+    if not awaiting_tid and not is_wake_resched and not is_start_focus and not is_finish:
+        try:
+            from backend.services.life_state_decision import evaluate_life_state_strategy
+            from backend.services.life_state_service import (
+                create_life_state_log,
+                extract_life_state_deterministic,
+                is_life_state_expression,
+                summarize_log_compact,
+            )
+
+            if is_life_state_expression(text):
+                extracted = extract_life_state_deterministic(text)
+                has_extracted = bool(
+                    any(extracted.get(d) is not None for d in ("energy", "focus", "stress", "fulfillment", "recovery"))
+                    or extracted.get("mood_tags")
+                    or extracted.get("wishes")
+                    or extracted.get("constraints")
+                )
+                if has_extracted:
+                    saved_log = create_life_state_log(
+                        {
+                            "record_date": today_str,
+                            "raw_text": text,
+                            "energy": extracted.get("energy"),
+                            "focus": extracted.get("focus"),
+                            "stress": extracted.get("stress"),
+                            "fulfillment": extracted.get("fulfillment"),
+                            "recovery": extracted.get("recovery"),
+                            "mood_tags": extracted.get("mood_tags") or [],
+                            "mood_note": extracted.get("mood_note") or "",
+                            "wishes": extracted.get("wishes") or [],
+                            "constraints": extracted.get("constraints") or [],
+                            "source": "active",
+                            "confidence": extracted.get("confidence") or "medium",
+                            "field_provenance": extracted.get("field_provenance") or {},
+                            "ai_extracted": extracted,
+                        }
+                    )
+                    strategy = evaluate_life_state_strategy(target_date=today_str)
+                    compact_desc = summarize_log_compact(saved_log)
+                    reeval_hint = (
+                        f"\n\n{strategy['reevaluation_reason']} 如需调整，可点击下方按钮先预览草案，由你确认后再更新。"
+                        if strategy.get("needs_reevaluation")
+                        else "\n\n当前排期负荷整体可控，保持原计划即可；你也可以随时点击下方胶囊修正识别结果。"
+                    )
+                    return {
+                        "intent": "companion_life_state_captured",
+                        "reply": f"已记下你此刻的状态：**{compact_desc}**（未提及的维度已保持未知，不做臆测）。{reeval_hint}",
+                        "companion_card": {
+                            "type": "life_state_captured",
+                            "log": saved_log,
+                            "strategy": strategy,
+                            "extraction_notes": extracted.get("extraction_notes") or [],
+                        },
+                        "detected_memories": detected_memories,
+                        "next_draft_state": cur_draft,
+                    }
+        except Exception:
+            pass
+
     # 1. If waiting for reflection from a finished task/clock, settle the reflection!
     if awaiting_tid and not is_wake_resched and not is_start_focus:
         return _settle_reflection_turn(

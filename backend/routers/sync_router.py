@@ -270,6 +270,8 @@ def get_incremental_sync_delta(since: str = Query(default="")):
     ts_tables = {
         "tasks": "updated_at",
         "task_execution_logs": "updated_at",
+        "life_state_logs": "updated_at",
+        "state_decision_audits": "updated_at",
         "goals": "updated_at",
         "key_results": "updated_at",
         "plan_drafts": "updated_at",

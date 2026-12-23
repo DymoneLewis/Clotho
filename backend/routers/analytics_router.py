@@ -46,9 +46,10 @@ def get_dashboard(level: str = "week", period_key: Optional[str] = None):
 
 
 class ReviewGenerateRequest(BaseModel):
-    level: str = Field(..., pattern="^(week|month|year)$")
+    level: str = Field(..., pattern="^(day|week|month|year)$")
     period_key: Optional[str] = None
     provider_id: Optional[str] = None
+    reflection_text: str = Field(default="", max_length=2000)
 
 
 @router.get("/reviews")
@@ -68,6 +69,7 @@ async def generate_review(payload: ReviewGenerateRequest):
             level=payload.level,
             period_key=payload.period_key,
             provider_id=payload.provider_id,
+            reflection_text=payload.reflection_text,
         )
     except (LLMError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -89,8 +91,8 @@ async def generate_review(payload: ReviewGenerateRequest):
 async def generate_review_async(payload: ReviewGenerateRequest):
     tz_name = db.get_setting("timezone", "Asia/Shanghai")
     resolved_period = (payload.period_key or "").strip() or current_period_key(payload.level, get_local_now(tz_name))
-    level_cn = {"week": "周", "month": "月", "year": "年"}[payload.level]
-    title = f"{resolved_period} {level_cn}复盘总结"
+    level_cn = {"day": "日", "week": "周", "month": "月", "year": "年"}[payload.level]
+    title = f"{resolved_period} 日终状态与任务联合复盘" if payload.level == "day" else f"{resolved_period} {level_cn}复盘总结"
     now_iso = utc_now_iso()
     jid = new_id("rvj")
 
@@ -112,6 +114,7 @@ async def generate_review_async(payload: ReviewGenerateRequest):
             level=payload.level,
             period_key=resolved_period,
             provider_id=payload.provider_id,
+            reflection_text=payload.reflection_text,
         )
     )
     _REVIEW_BG_TASKS.add(task)
