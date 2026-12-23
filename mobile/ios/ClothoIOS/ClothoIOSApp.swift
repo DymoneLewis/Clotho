@@ -17,6 +17,12 @@ struct ClothoIOSApp: App {
                 .onChange(of: scenePhase) { newPhase in
                     if newPhase == .active || newPhase == .background {
                         notificationManager.syncFromBackend(store: serverStore)
+                        ClothoSharedStore.refreshInBackground()
+                    }
+                }
+                .onOpenURL { url in
+                    if url.scheme?.lowercased() == "clotho" {
+                        serverStore.pendingDeepLink = url.absoluteString
                     }
                 }
         }

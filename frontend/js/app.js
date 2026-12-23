@@ -495,8 +495,11 @@
 
     html.setAttribute("data-theme", resolved);
     html.style.colorScheme = resolved;
-    html.style.backgroundColor =
+    const canvasColor =
       resolved === "dark" ? (state.bgEffect === "snow" ? "#151a24" : "#191919") : state.bgEffect === "snow" ? "#f6faff" : "#ffffff";
+    html.style.backgroundColor = canvasColor;
+    const metaTheme = document.getElementById("meta-theme-color") || document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute("content", canvasColor);
 
     if (!shouldAnimate) {
       void html.offsetHeight;
@@ -529,8 +532,11 @@
     }
     html.setAttribute("data-bg-effect", normalized);
     const resolved = html.getAttribute("data-theme") === "dark" ? "dark" : "light";
-    html.style.backgroundColor =
+    const canvasColor =
       resolved === "dark" ? (normalized === "snow" ? "#151a24" : "#191919") : normalized === "snow" ? "#f6faff" : "#ffffff";
+    html.style.backgroundColor = canvasColor;
+    const metaTheme = document.getElementById("meta-theme-color") || document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute("content", canvasColor);
     if (!animate) {
       void html.offsetHeight;
       requestAnimationFrame(() => html.classList.remove("theme-switching"));
@@ -1117,7 +1123,13 @@
   }
 
   function setMobileNavOpen(open) {
-    document.body.classList.toggle("mobile-nav-open", Boolean(open));
+    const isOpen = Boolean(open);
+    document.body.classList.toggle("mobile-nav-open", isOpen);
+    const moreBtn = document.getElementById("mobile-more-tab");
+    if (moreBtn) moreBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+    if (window.ClothoNativeBridge && typeof window.ClothoNativeBridge.setModalOpen === "function") {
+      window.ClothoNativeBridge.setModalOpen(isOpen);
+    }
     updateNavOrbAria();
   }
 
@@ -2732,8 +2744,13 @@
     unmountAgentDrawerDom();
     unmountAgentEdgeChrome();
     if (isMobileViewport()) setMobileNavOpen(false);
+    const primaryMobileTabs = new Set(["today", "life_state", "drafts", "dashboard"]);
     document.querySelectorAll(".sidebar .nav-item, #left-quick-dock [data-view], #mobile-nav .tab-item").forEach((el) => {
-      el.classList.toggle("active", el.dataset.view === viewName);
+      if (el.dataset.mobileMore === "1") {
+        el.classList.toggle("active", !primaryMobileTabs.has(viewName));
+      } else {
+        el.classList.toggle("active", el.dataset.view === viewName);
+      }
     });
     const tbTitle = document.getElementById("topbar-title");
     if (tbTitle) tbTitle.textContent = VIEW_TITLES[viewName] || "Clotho";
@@ -6876,7 +6893,7 @@
           <div class="draft-actions-row">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
               <span style="font-size:12px;color:var(--text-muted)">历史版本</span>
-              <select id="draft-ver-select" class="select" style="width:auto;min-width:170px;height:32px;font-size:12.5px">${versionOptions}</select>
+              <select id="draft-ver-select" class="select" style="width:auto;min-width:170px;height:32px">${versionOptions}</select>
             </div>
             <div class="form-row">
               ${
@@ -8563,8 +8580,8 @@
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
               ${
                 curLevelVal === "year" || !yearTags.length
-                  ? `<input class="input kr-f-tag" list="kr-tag-datalist" value="${escapeHtml(kr.tag || "")}" maxlength="16" placeholder="标签（如：画画）" style="width:118px;height:28px;padding:2px 8px;font-size:12px" />`
-                  : `<select class="select kr-f-tag" style="width:auto;min-width:108px;height:28px;padding:2px 8px;font-size:12px">
+                  ? `<input class="input kr-f-tag" list="kr-tag-datalist" value="${escapeHtml(kr.tag || "")}" maxlength="16" placeholder="标签（如：画画）" style="width:118px;height:28px;padding:2px 8px" />`
+                  : `<select class="select kr-f-tag" style="width:auto;min-width:108px;height:28px;padding:2px 8px">
                       <option value="">无标签</option>
                       ${yearTags.map((tn) => `<option value="${escapeHtml(tn)}" ${kr.tag === tn ? "selected" : ""}>${escapeHtml(tn)}</option>`).join("")}
                       ${kr.tag && !yearTags.includes(kr.tag) ? `<option value="${escapeHtml(kr.tag)}" selected>${escapeHtml(kr.tag)}</option>` : ""}
@@ -8774,8 +8791,67 @@
 
   function bindShellEvents() {
     document.querySelectorAll(".sidebar .nav-item, #left-quick-dock [data-view], #mobile-nav .tab-item").forEach((el) => {
-      el.onclick = () => switchView(el.dataset.view);
+      if (el.dataset.mobileMore === "1") {
+        el.onclick = () => setMobileNavOpen(!document.body.classList.contains("mobile-nav-open"));
+      } else {
+        el.onclick = () => switchView(el.dataset.view);
+      }
     });
+    if (window.ClothoNativeBridge && typeof window.ClothoNativeBridge.registerDeepLinkHandler === "function") {
+      window.ClothoNativeBridge.registerDeepLinkHandler(async (rawUrl) => {
+        try {
+          const parsed = new URL(rawUrl);
+          const host = (parsed.hostname || "").toLowerCase();
+          const path = (parsed.pathname || "").replace(/^\/+/, "");
+          if (host === "life-state" || host === "lifestate") {
+            if (path === "quick" && window.ClothoLifeStateUI) {
+              await switchView("today");
+              window.ClothoLifeStateUI.openQuickStateModal({
+                targetDate: state.selectedDate,
+                onSaved: () => renderTodayView(),
+                onEvaluateRequested: () => window.ClothoLifeStateUI.openStateProposalModal(state.selectedDate, { onApplied: () => renderTodayView() }),
+              });
+            } else {
+              await switchView("life_state");
+            }
+          } else if (host === "reschedule") {
+            await switchView("today");
+            setTimeout(() => {
+              const rte = document.getElementById("today-situation-rte");
+              if (rte) {
+                rte.scrollIntoView({ behavior: "smooth", block: "center" });
+                rte.focus();
+              }
+            }, 260);
+          } else if (host === "focus") {
+            const tid = parsed.searchParams.get("task") || "";
+            await switchView("today");
+            setTimeout(() => {
+              const t = tid ? (state.tasks || []).find((x) => x.id === tid) : (state.tasks || []).find((x) => x.status === "in_progress" || x.status === "todo");
+              if (typeof openFocusLauncher === "function") {
+                openFocusLauncher({
+                  taskId: t ? t.id : null,
+                  taskTitle: t ? t.title : "专注时刻",
+                  durationMinutes: t ? Number(t.duration_minutes || 25) : 25,
+                });
+              }
+            }, 260);
+          } else if (host === "task" && path) {
+            await switchView("today");
+            setTimeout(() => {
+              const t = (state.tasks || []).find((x) => x.id === path);
+              if (t && window.ClothoExecutionLogsUI) {
+                window.ClothoExecutionLogsUI.openExecutionLogModal(t, { onChanged: () => renderTodayView() });
+              }
+            }, 260);
+          } else if (["today", "drafts", "goals", "dashboard", "reviews", "growth", "settings"].includes(host)) {
+            await switchView(host);
+          } else {
+            await switchView("today");
+          }
+        } catch {}
+      });
+    }
     document.getElementById("active-model-pill").onclick = () => {
       state.settingsTab = "models";
       switchView("settings");

@@ -1809,7 +1809,7 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
         <div class="notion-callout blue" style="margin-bottom:12px">
           <div class="callout-content" style="min-width:0">
             <div style="font-size:12.5px;font-weight:600;color:var(--text-strong);margin-bottom:4px">专属苹果日历实时订阅地址（含独立密钥，请勿外泄）</div>
-            <input id="ac-feed-url" class="input" readonly value="${escapeHtml(ac.webcal_url || "")}" style="font-size:12px;margin-bottom:8px" />
+            <input id="ac-feed-url" class="input" readonly value="${escapeHtml(ac.webcal_url || "")}" style="margin-bottom:8px" />
             <div class="form-row">
               <button type="button" class="btn btn-sm" id="btn-ac-copy-feed">复制 webcal 订阅地址</button>
               <button type="button" class="btn btn-sm" id="btn-ac-open-cal">一键拉起苹果日历订阅</button>

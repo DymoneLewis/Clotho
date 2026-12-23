@@ -375,6 +375,8 @@ html.theme-transitioning *::after {
 
 html {
   scroll-padding-block-start: 80px;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
 }
 
 * { box-sizing: border-box; }
@@ -391,7 +393,31 @@ html, body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   -webkit-text-size-adjust: 100%;
+  overscroll-behavior: none;
   overflow-x: clip;
+}
+
+/* Global touch-native control baseline (zero 300ms tap delay, no long-press text selection on controls) */
+button,
+a,
+[role="button"],
+.chip-btn,
+.nav-item,
+.tab-item,
+.task-icon-btn,
+.liquid-quick-btn {
+  touch-action: manipulation;
+}
+button,
+[role="button"],
+.chip-btn,
+.nav-item,
+.tab-item,
+.task-icon-btn,
+.liquid-quick-btn {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 /* Subtle Theme-Matched Scrollbars */

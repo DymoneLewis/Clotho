@@ -15,7 +15,41 @@
 		C10000060000000000000001 /* ServerSetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000060000000000000001 /* ServerSetupView.swift */; };
 		C10000070000000000000001 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000070000000000000001 /* RootView.swift */; };
 		C10000080000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = C20000080000000000000001 /* Assets.xcassets */; };
+		C10000090000000000000001 /* ClothoWidgetModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000100000000000000001 /* ClothoWidgetModels.swift */; };
+		C10000100000000000000001 /* ClothoSharedStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000110000000000000001 /* ClothoSharedStore.swift */; };
+		C10000110000000000000001 /* ClothoWidgetExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C20000200000000000000001 /* ClothoWidgetExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		C10000210000000000000001 /* ClothoWidgetModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000100000000000000001 /* ClothoWidgetModels.swift */; };
+		C10000220000000000000001 /* ClothoSharedStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000110000000000000001 /* ClothoSharedStore.swift */; };
+		C10000230000000000000001 /* ClothoWidgetIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000210000000000000001 /* ClothoWidgetIntents.swift */; };
+		C10000240000000000000001 /* ClothoTimelineProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000220000000000000001 /* ClothoTimelineProvider.swift */; };
+		C10000250000000000000001 /* ClothoTodayWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000230000000000000001 /* ClothoTodayWidget.swift */; };
+		C10000260000000000000001 /* ClothoLifeStateWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000240000000000000001 /* ClothoLifeStateWidget.swift */; };
+		C10000270000000000000001 /* ClothoWidgetBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000250000000000000001 /* ClothoWidgetBundle.swift */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		CB0000010000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = C90000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C50000020000000000000001;
+			remoteInfo = ClothoWidgetExtension;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		CC0000010000000000000001 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				C10000110000000000000001 /* ClothoWidgetExtension.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		C20000000000000000000001 /* Clotho.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Clotho.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -28,10 +62,28 @@
 		C20000070000000000000001 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		C20000080000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		C20000090000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		C20000100000000000000001 /* ClothoWidgetModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClothoWidgetModels.swift; sourceTree = "<group>"; };
+		C20000110000000000000001 /* ClothoSharedStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClothoSharedStore.swift; sourceTree = "<group>"; };
+		C20000120000000000000001 /* ClothoIOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ClothoIOS.entitlements; sourceTree = "<group>"; };
+		C20000200000000000000001 /* ClothoWidgetExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ClothoWidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		C20000210000000000000001 /* ClothoWidgetIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClothoWidgetIntents.swift; sourceTree = "<group>"; };
+		C20000220000000000000001 /* ClothoTimelineProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClothoTimelineProvider.swift; sourceTree = "<group>"; };
+		C20000230000000000000001 /* ClothoTodayWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClothoTodayWidget.swift; sourceTree = "<group>"; };
+		C20000240000000000000001 /* ClothoLifeStateWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClothoLifeStateWidget.swift; sourceTree = "<group>"; };
+		C20000250000000000000001 /* ClothoWidgetBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClothoWidgetBundle.swift; sourceTree = "<group>"; };
+		C20000260000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		C20000270000000000000001 /* ClothoWidgetExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ClothoWidgetExtension.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		C30000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C30000020000000000000001 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -45,6 +97,7 @@
 			isa = PBXGroup;
 			children = (
 				C40000010000000000000001 /* ClothoIOS */,
+				C40000070000000000000001 /* ClothoWidgetExtension */,
 				C40000020000000000000001 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -56,8 +109,10 @@
 				C40000030000000000000001 /* Models */,
 				C40000040000000000000001 /* Services */,
 				C40000050000000000000001 /* Views */,
+				C40000060000000000000001 /* Shared */,
 				C20000080000000000000001 /* Assets.xcassets */,
 				C20000090000000000000001 /* Info.plist */,
+				C20000120000000000000001 /* ClothoIOS.entitlements */,
 			);
 			path = ClothoIOS;
 			sourceTree = "<group>";
@@ -66,6 +121,7 @@
 			isa = PBXGroup;
 			children = (
 				C20000000000000000000001 /* Clotho.app */,
+				C20000200000000000000001 /* ClothoWidgetExtension.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -97,6 +153,29 @@
 			path = Views;
 			sourceTree = "<group>";
 		};
+		C40000060000000000000001 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				C20000100000000000000001 /* ClothoWidgetModels.swift */,
+				C20000110000000000000001 /* ClothoSharedStore.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		C40000070000000000000001 /* ClothoWidgetExtension */ = {
+			isa = PBXGroup;
+			children = (
+				C20000210000000000000001 /* ClothoWidgetIntents.swift */,
+				C20000220000000000000001 /* ClothoTimelineProvider.swift */,
+				C20000230000000000000001 /* ClothoTodayWidget.swift */,
+				C20000240000000000000001 /* ClothoLifeStateWidget.swift */,
+				C20000250000000000000001 /* ClothoWidgetBundle.swift */,
+				C20000260000000000000001 /* Info.plist */,
+				C20000270000000000000001 /* ClothoWidgetExtension.entitlements */,
+			);
+			path = ClothoWidgetExtension;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -107,15 +186,34 @@
 				C70000010000000000000001 /* Sources */,
 				C30000010000000000000001 /* Frameworks */,
 				C80000010000000000000001 /* Resources */,
+				CC0000010000000000000001 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				CD0000010000000000000001 /* PBXTargetDependency */,
 			);
 			name = ClothoIOS;
 			productName = Clotho;
 			productReference = C20000000000000000000001 /* Clotho.app */;
 			productType = "com.apple.product-type.application";
+		};
+		C50000020000000000000001 /* ClothoWidgetExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C60000030000000000000001 /* Build configuration list for PBXNativeTarget "ClothoWidgetExtension" */;
+			buildPhases = (
+				C70000020000000000000001 /* Sources */,
+				C30000020000000000000001 /* Frameworks */,
+				C80000020000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ClothoWidgetExtension;
+			productName = ClothoWidgetExtension;
+			productReference = C20000200000000000000001 /* ClothoWidgetExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -128,6 +226,9 @@
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					C50000010000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					C50000020000000000000001 = {
 						CreatedOnToolsVersion = 16.0;
 					};
 				};
@@ -147,6 +248,7 @@
 			projectRoot = "";
 			targets = (
 				C50000010000000000000001 /* ClothoIOS */,
+				C50000020000000000000001 /* ClothoWidgetExtension */,
 			);
 		};
 /* End PBXProject section */
@@ -157,6 +259,13 @@
 			buildActionMask = 2147483647;
 			files = (
 				C10000080000000000000001 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C80000020000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -174,10 +283,34 @@
 				C10000050000000000000001 /* ClothoWebView.swift in Sources */,
 				C10000060000000000000001 /* ServerSetupView.swift in Sources */,
 				C10000070000000000000001 /* RootView.swift in Sources */,
+				C10000090000000000000001 /* ClothoWidgetModels.swift in Sources */,
+				C10000100000000000000001 /* ClothoSharedStore.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C70000020000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C10000210000000000000001 /* ClothoWidgetModels.swift in Sources */,
+				C10000220000000000000001 /* ClothoSharedStore.swift in Sources */,
+				C10000230000000000000001 /* ClothoWidgetIntents.swift in Sources */,
+				C10000240000000000000001 /* ClothoTimelineProvider.swift in Sources */,
+				C10000250000000000000001 /* ClothoTodayWidget.swift in Sources */,
+				C10000260000000000000001 /* ClothoLifeStateWidget.swift in Sources */,
+				C10000270000000000000001 /* ClothoWidgetBundle.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		CD0000010000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C50000020000000000000001 /* ClothoWidgetExtension */;
+			targetProxy = CB0000010000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		CA0000010000000000000001 /* Debug */ = {
@@ -220,6 +353,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = ClothoIOS/ClothoIOS.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = N2FAMGT9Z5;
@@ -245,6 +379,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = ClothoIOS/ClothoIOS.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = N2FAMGT9Z5;
@@ -258,6 +393,62 @@
 				MARKETING_VERSION = 1.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.dymone.clotho.ios;
 				PRODUCT_NAME = Clotho;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		CA0000050000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = ClothoWidgetExtension/ClothoWidgetExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = N2FAMGT9Z5;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ClothoWidgetExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.dymone.clotho.ios.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		CA0000060000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = ClothoWidgetExtension/ClothoWidgetExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = N2FAMGT9Z5;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ClothoWidgetExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.dymone.clotho.ios.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -283,6 +474,15 @@
 			buildConfigurations = (
 				CA0000030000000000000001 /* Debug */,
 				CA0000040000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C60000030000000000000001 /* Build configuration list for PBXNativeTarget "ClothoWidgetExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CA0000050000000000000001 /* Debug */,
+				CA0000060000000000000001 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

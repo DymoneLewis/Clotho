@@ -37,10 +37,11 @@ struct ClothoWebView: UIViewRepresentable {
         webView.backgroundColor = bgCol
         webView.scrollView.backgroundColor = bgCol
 
-        // Native iOS pull-to-refresh
+        // Native iOS pull-to-refresh (auto-disabled while web modals/drawers are open)
         let refresh = UIRefreshControl()
         refresh.addTarget(context.coordinator, action: #selector(Coordinator.handlePullToRefresh(_:)), for: .valueChanged)
         webView.scrollView.refreshControl = refresh
+        context.coordinator.refreshControl = refresh
 
         context.coordinator.webView = webView
         context.coordinator.loadInitialURL(url)
@@ -58,6 +59,9 @@ struct ClothoWebView: UIViewRepresentable {
             context.coordinator.lastReloadToken = reloadToken
             context.coordinator.loadInitialURL(url)
         }
+        if let deepLink = serverStore.pendingDeepLink, !deepLink.isEmpty {
+            context.coordinator.dispatchDeepLink(deepLink)
+        }
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
@@ -67,8 +71,10 @@ struct ClothoWebView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         var parent: ClothoWebView
         weak var webView: WKWebView?
+        weak var refreshControl: UIRefreshControl?
         var lastURL: URL?
         var lastReloadToken: UUID?
+        var hasFinishedInitialLoad: Bool = false
 
         init(_ parent: ClothoWebView) {
             self.parent = parent
@@ -77,8 +83,22 @@ struct ClothoWebView: UIViewRepresentable {
 
         func loadInitialURL(_ targetURL: URL) {
             lastURL = targetURL
+            hasFinishedInitialLoad = false
             let req = URLRequest(url: targetURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
             webView?.load(req)
+        }
+
+        func dispatchDeepLink(_ rawURL: String) {
+            guard hasFinishedInitialLoad, let wv = webView else { return }
+            let escaped = rawURL
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "'", with: "\\'")
+            wv.evaluateJavaScript("window.ClothoNativeBridge && window.ClothoNativeBridge.handleDeepLink('\(escaped)');")
+            Task { @MainActor in
+                if parent.serverStore.pendingDeepLink == rawURL {
+                    parent.serverStore.pendingDeepLink = nil
+                }
+            }
         }
 
         @objc func handlePullToRefresh(_ sender: UIRefreshControl) {
@@ -106,6 +126,15 @@ struct ClothoWebView: UIViewRepresentable {
                     }
                 case "syncReminders":
                     parent.notificationManager.syncFromBackend(store: parent.serverStore)
+                case "refreshWidgets":
+                    ClothoSharedStore.refreshInBackground()
+                case "modalState":
+                    let isOpen = (body["open"] as? Bool) ?? false
+                    if isOpen {
+                        webView?.scrollView.refreshControl = nil
+                    } else if let rc = refreshControl, webView?.scrollView.refreshControl == nil {
+                        webView?.scrollView.refreshControl = rc
+                    }
                 case "localNotification":
                     let title = body["title"] as? String ?? "Clotho 提醒"
                     let msgBody = body["body"] as? String ?? ""
@@ -138,9 +167,13 @@ struct ClothoWebView: UIViewRepresentable {
 
         // MARK: WKNavigationDelegate
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            hasFinishedInitialLoad = true
             Task { @MainActor in
                 parent.serverStore.isConnected = true
                 parent.onLoadError(nil)
+                if let pending = parent.serverStore.pendingDeepLink, !pending.isEmpty {
+                    dispatchDeepLink(pending)
+                }
             }
         }
 

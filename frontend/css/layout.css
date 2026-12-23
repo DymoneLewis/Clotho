@@ -23,7 +23,7 @@
 .login-screen {
   position: relative;
   z-index: 1;
-  min-height: 100vh;
+  min-height: 100svh;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -85,7 +85,7 @@
   position: relative;
   z-index: 1;
   display: flex;
-  min-height: 100vh;
+  min-height: 100dvh;
   background: transparent;
 }
 
@@ -264,7 +264,7 @@ body.sidebar-collapsed .sidebar {
   top: 0;
   left: 0;
   width: 248px;
-  height: calc(100vh - 86px);
+  height: calc(100dvh - 86px);
   opacity: 0;
   transform: scale(0.18, 0.09) translateY(-10px);
   filter: blur(6px);

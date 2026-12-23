@@ -21,6 +21,9 @@ window.ClothoNativeBridge = (() => {
       // Ignore bridge errors when running in standard web browser
     }
   }
+  let _deepLinkHandler = null;
+  let _pendingDeepLink = "";
+
   return {
     isNativeApp,
     isIOSNative,
@@ -28,9 +31,28 @@ window.ClothoNativeBridge = (() => {
     post,
     syncAuthToken: (token) => post("authToken", { token: token || "" }),
     syncReminders: () => post("syncReminders"),
+    refreshWidgets: () => post("refreshWidgets"),
+    setModalOpen: (open) => post("modalState", { open: Boolean(open) }),
     showLocalNotification: (title, body, url = "/") => post("localNotification", { title, body, url }),
     haptic: (style = "light") => post("haptic", { style }),
     openServerSettings: () => post("openServerSettings"),
+    registerDeepLinkHandler: (fn) => {
+      _deepLinkHandler = typeof fn === "function" ? fn : null;
+      if (_deepLinkHandler && _pendingDeepLink) {
+        const pending = _pendingDeepLink;
+        _pendingDeepLink = "";
+        try { _deepLinkHandler(pending); } catch {}
+      }
+    },
+    handleDeepLink: (rawUrl) => {
+      const s = String(rawUrl || "").trim();
+      if (!s) return;
+      if (_deepLinkHandler) {
+        try { _deepLinkHandler(s); } catch {}
+      } else {
+        _pendingDeepLink = s;
+      }
+    },
   };
 })();
 
@@ -274,9 +296,16 @@ window.ClothoAPI = (() => {
       window.ClothoNativeBridge &&
       window.ClothoNativeBridge.isNativeApp() &&
       method !== "GET" &&
-      (path.includes("/api/tasks") || path.includes("/api/reschedule/apply") || path.includes("/approve"))
+      (path.includes("/api/tasks") ||
+        path.includes("/api/reschedule/apply") ||
+        path.includes("/approve") ||
+        path.includes("/api/life-state") ||
+        path.includes("/api/focus"))
     ) {
-      window.ClothoNativeBridge.syncReminders();
+      if (path.includes("/api/tasks") || path.includes("/api/reschedule/apply") || path.includes("/approve")) {
+        window.ClothoNativeBridge.syncReminders();
+      }
+      window.ClothoNativeBridge.refreshWidgets();
       window.ClothoNativeBridge.haptic("light");
     }
     return data;

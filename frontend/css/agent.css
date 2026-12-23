@@ -6,7 +6,7 @@
   display: grid;
   grid-template-columns: 244px minmax(0, 1fr);
   gap: 16px;
-  min-height: calc(100vh - 108px);
+  min-height: calc(100dvh - 108px);
   align-items: stretch;
 }
 
@@ -22,7 +22,7 @@
   padding: 12px;
   position: sticky;
   top: 76px;
-  max-height: calc(100vh - 104px);
+  max-height: calc(100dvh - 104px);
   min-height: 460px;
   overflow: hidden;
 }
@@ -141,8 +141,8 @@
   backdrop-filter: saturate(165%) blur(18px);
   -webkit-backdrop-filter: saturate(165%) blur(18px);
   box-shadow: var(--glass-shadow);
-  min-height: calc(100vh - 108px);
-  max-height: calc(100vh - 104px);
+  min-height: calc(100dvh - 108px);
+  max-height: calc(100dvh - 104px);
   overflow: hidden;
   position: relative;
 }
@@ -1739,20 +1739,103 @@ html.is-macos-desktop .topbar {
   padding-top: calc(12px + 4px);
 }
 
-/* Mobile 16px Input Anti-Zoom (paired with removing user-scalable=no) */
-@media (max-width: 860px) {
+/* Mobile / Touch 16px Anti-Zoom Baseline (explicit 16px — NEVER 1rem because html root is 14px!) */
+@media (pointer: coarse), (max-width: 860px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="hidden"]),
+  textarea,
+  select,
+  [contenteditable="true"],
   .input,
   .select,
   .textarea,
+  .cc-select,
+  .cc-select.cc-select-sm,
+  .login-lang-bar .cc-select,
+  .login-lang-bar .cc-select.cc-select-sm,
+  .task-status-select,
+  .task-item .task-status-select,
+  .task-item.is-compact-col .task-status-select,
+  .sched-ver-select,
   .agent-chat-textarea,
+  .agent-inline-edit-ta,
   .agent-q-custom-input,
   .rte-editor,
   .resched-progress-input,
-  .np-direct-input {
-    font-size: 1rem;
+  .np-direct-input,
+  .admin-ms-search,
+  .task-ai-nl-row .textarea,
+  #draft-ver-select {
+    font-size: 16px !important;
   }
+
+  /* Keep compact selects visually balanced at 16px without text clipping */
+  .login-lang-bar .cc-select,
+  .login-lang-bar .cc-select.cc-select-sm {
+    height: 34px;
+    min-height: 34px;
+    min-width: 112px;
+    padding: 4px 28px 4px 10px;
+  }
+  .task-item .task-status-select,
+  .task-item.is-compact-col .task-status-select {
+    height: 34px;
+    min-width: 96px;
+    padding: 0 26px 0 10px;
+  }
+
+  /* Contain inner scrollbars cleanly so modal/drawer scroll never chains to document body */
+  .modal-overlay,
+  .modal-dialog,
+  .modal-scroll-body,
+  .sidebar,
+  .exec-seg-list,
+  .ls-prop-list,
+  .agent-messages {
+    overscroll-behavior: contain;
+  }
+
+  /* Comfortable thumb targets on touchscreens */
+  .task-icon-btn,
+  .ghost-icon-btn {
+    min-width: 36px;
+    min-height: 36px;
+  }
+  .ls-dot-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  /* Instant tactile press feedback on touch */
+  .btn:active,
+  .chip-btn:active,
+  .tab-item:active,
+  .nav-item:active,
+  .task-icon-btn:active,
+  .liquid-quick-btn:active,
+  .ls-dot-btn:active {
+    transform: scale(0.96);
+    transition: transform 110ms ease-out;
+  }
+
   .agent-workspace {
     min-height: calc(100dvh - 150px);
+  }
+}
+
+/* Eliminate sticky :hover lift/highlight artifacts on touch-primary devices */
+@media (hover: none) {
+  .btn:hover,
+  .chip-btn:hover,
+  .card:hover,
+  .bento-card:hover,
+  .task-item:hover,
+  .nav-item:hover,
+  .tab-item:hover,
+  .task-icon-btn:hover,
+  .task-actual-pill:hover,
+  .tl-actual-row:hover,
+  .ls-prop-row:hover {
+    transform: none !important;
   }
 }
 

@@ -381,6 +381,9 @@
 
     if (appShell) appShell.inert = true;
     overlay.classList.remove("hidden");
+    if (window.ClothoNativeBridge && typeof window.ClothoNativeBridge.setModalOpen === "function") {
+      window.ClothoNativeBridge.setModalOpen(true);
+    }
 
     if (_modalKeyHandler) document.removeEventListener("keydown", _modalKeyHandler);
     _modalKeyHandler = (e) => {
@@ -434,6 +437,9 @@
     }
     if (appShell && !document.getElementById("clotho-confirm-overlay")) {
       appShell.inert = false;
+    }
+    if (window.ClothoNativeBridge && typeof window.ClothoNativeBridge.setModalOpen === "function") {
+      window.ClothoNativeBridge.setModalOpen(false);
     }
     const target = _modalPrevFocus;
     _modalPrevFocus = null;

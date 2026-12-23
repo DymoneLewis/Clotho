@@ -119,20 +119,26 @@ final class ServerStore: ObservableObject {
         if let m = mode, ["light", "dark", "system"].contains(m) {
             self.themeMode = m
             UserDefaults.standard.set(m, forKey: themeModeKey)
+            ClothoSharedStore.themeMode = m
         }
         if let r = resolved, ["light", "dark"].contains(r) {
             self.resolvedTheme = r
             UserDefaults.standard.set(r, forKey: resolvedThemeKey)
+            ClothoSharedStore.resolvedTheme = r
         }
-        if let bg = bgEffect, ["stars", "snow"].contains(bg) {
+        if let bg = bgEffect, ["stars", "snow", "off"].contains(bg) {
             self.bgEffect = bg
             UserDefaults.standard.set(bg, forKey: bgEffectKey)
+            ClothoSharedStore.bgEffect = bg
         }
+        ClothoSharedStore.reloadAllWidgets()
     }
 
     @Published var activeURLString: String {
         didSet {
             UserDefaults.standard.set(activeURLString, forKey: activeURLKey)
+            ClothoSharedStore.serverURL = activeURLString
+            ClothoSharedStore.refreshInBackground()
         }
     }
 
@@ -147,8 +153,12 @@ final class ServerStore: ObservableObject {
     @Published var authToken: String {
         didSet {
             UserDefaults.standard.set(authToken, forKey: authTokenKey)
+            ClothoSharedStore.authToken = authToken
+            ClothoSharedStore.refreshInBackground()
         }
     }
+
+    @Published var pendingDeepLink: String? = nil
 
     @Published var isConnected: Bool = false
     @Published var lastError: String? = nil
@@ -187,6 +197,13 @@ final class ServerStore: ObservableObject {
             )
         }
         self.savedServers = loadedServers
+
+        // Mirror existing credentials & theme into App Group container for WidgetKit extension
+        ClothoSharedStore.serverURL = self.activeURLString
+        ClothoSharedStore.authToken = self.authToken
+        ClothoSharedStore.themeMode = self.themeMode
+        ClothoSharedStore.resolvedTheme = self.resolvedTheme
+        ClothoSharedStore.bgEffect = self.bgEffect
     }
 
     static func normalizeURL(_ raw: String) -> String? {

@@ -309,3 +309,33 @@ def test_daily_joint_review_and_cloud_sync_and_http_api(isolated_env):
     )
     assert merge_res.status_code == 200
     assert merge_res.json()["tables"].get("life_state_logs", 0) >= 1
+
+    # 6. iOS Widget summary & one-tap quick-complete endpoints
+    ct = client.post(
+        "/api/tasks",
+        json={
+            "title": "小组件测试日程",
+            "scheduled_date": today,
+            "start_time": "16:00",
+            "end_time": "16:45",
+            "duration_minutes": 45,
+            "priority": "P0",
+        },
+        headers=headers,
+    )
+    assert ct.status_code == 200
+    wt_id = ct.json()["task"]["id"]
+
+    ws = client.get(f"/api/mobile/widget-summary?date={today}", headers=headers)
+    assert ws.status_code == 200
+    wdata = ws.json()
+    assert wdata["ok"] is True
+    assert wdata["progress"]["total"] >= 1
+    assert wdata["now_task"]["id"] == wt_id
+    assert wdata["life_state"]["has_today_state"] is True
+
+    qc = client.post("/api/mobile/widget-complete-task", json={"task_id": wt_id}, headers=headers)
+    assert qc.status_code == 200
+    assert qc.json()["ok"] is True
+    assert qc.json()["summary"]["progress"]["done"] >= 1
+    assert all(t["id"] != wt_id for t in qc.json()["summary"]["upcoming_tasks"])

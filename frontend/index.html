@@ -2,9 +2,9 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
-  <meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="color-scheme" content="light dark" />
+  <meta id="meta-theme-color" name="theme-color" content="#ffffff" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Clotho" />
@@ -12,13 +12,13 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg?v=7" />
   <link rel="apple-touch-icon" sizes="192x192" href="/icons/icon-192.png?v=2" />
-  <script src="/js/theme-boot.js?v=139"></script>
-  <script src="/js/i18n.js?v=139"></script>
-  <link rel="stylesheet" href="/css/tokens.css?v=139" />
-  <link rel="stylesheet" href="/css/layout.css?v=139" />
-  <link rel="stylesheet" href="/css/components.css?v=139" />
-  <link rel="stylesheet" href="/css/views.css?v=139" />
-  <link rel="stylesheet" href="/css/agent.css?v=139" />
+  <script src="/js/theme-boot.js?v=141"></script>
+  <script src="/js/i18n.js?v=141"></script>
+  <link rel="stylesheet" href="/css/tokens.css?v=141" />
+  <link rel="stylesheet" href="/css/layout.css?v=141" />
+  <link rel="stylesheet" href="/css/components.css?v=141" />
+  <link rel="stylesheet" href="/css/views.css?v=141" />
+  <link rel="stylesheet" href="/css/agent.css?v=141" />
 </head>
 <body>
   <!-- Interactive Starry Sky Dynamic Poster Background -->
@@ -50,7 +50,7 @@
       <form id="login-form">
         <div class="form-group" style="margin-bottom:12px">
           <label class="field-label" for="login-username">用户名</label>
-          <input id="login-username" type="text" class="input" placeholder="请输入用户名" autocomplete="username" />
+          <input id="login-username" type="text" class="input" placeholder="请输入用户名" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next" />
         </div>
         <div class="form-group" style="margin-bottom:12px">
           <div class="auth-label-row">
@@ -76,11 +76,11 @@
         <form id="reset-recovery-form">
           <div class="form-group" style="margin-bottom:10px">
             <label class="field-label" for="reset-rk-username">用户名 *</label>
-            <input id="reset-rk-username" type="text" class="input" placeholder="请输入要重置的用户名" autocomplete="username" required />
+            <input id="reset-rk-username" type="text" class="input" placeholder="请输入要重置的用户名" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required />
           </div>
           <div class="form-group" style="margin-bottom:10px">
             <label class="field-label" for="reset-rk-key">账号恢复密钥 *</label>
-            <input id="reset-rk-key" type="text" class="input auth-mono-input" placeholder="例如 CLTH-7K3M-9P2Q-4W8N" autocomplete="off" required />
+            <input id="reset-rk-key" type="text" class="input auth-mono-input" placeholder="例如 CLTH-7K3M-9P2Q-4W8N" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" required />
           </div>
           <div class="form-group" style="margin-bottom:10px">
             <label class="field-label" for="reset-rk-pw">设置新密码 *</label>
@@ -128,7 +128,7 @@
       <form id="register-form" class="hidden">
         <div class="form-group" style="margin-bottom:10px">
           <label class="field-label" for="reg-username">用户名 *</label>
-          <input id="reg-username" type="text" class="input" placeholder="2–32 位中英文、数字或下划线" autocomplete="username" required />
+          <input id="reg-username" type="text" class="input" placeholder="2–32 位中英文、数字或下划线" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required />
         </div>
         <div class="form-group" style="margin-bottom:10px">
           <label class="field-label" for="reg-display-name">显示昵称</label>
@@ -328,35 +328,27 @@
       </div>
     </main>
 
-    <!-- iPhone Notion-style Bottom Tab Bar -->
-    <nav class="mobile-tabbar" id="mobile-nav">
-      <button class="tab-item active" data-view="today">
+    <!-- iPhone Apple HIG 5-Tab Bottom Bar (Single Unified Mobile Navigation — Zero Duplication) -->
+    <nav class="mobile-tabbar" id="mobile-nav" aria-label="主导航">
+      <button type="button" class="tab-item active" data-view="today">
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="14" height="13" rx="2.5"/><path d="M3 8h14M6.5 2.5v2.5M13.5 2.5v2.5"/></svg>
         <small>日程</small>
       </button>
-      <button class="tab-item" data-view="drafts">
+      <button type="button" class="tab-item" data-view="life_state">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 10.6h3.1l1.9-5.1 2.7 8.8 2.2-5.7 1.5 2h3.6"/></svg>
+        <small>状态</small>
+      </button>
+      <button type="button" class="tab-item" data-view="drafts">
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4.5 3h7.5l3.5 3.5V16a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M11.5 3v4h4M6.5 10.2h7M6.5 13.2h4.5"/></svg>
         <small>计划</small>
       </button>
-      <button class="tab-item" data-view="goals">
-        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="7"/><circle cx="10" cy="10" r="3.2"/><circle cx="10" cy="10" r="0.9" fill="currentColor"/></svg>
-        <small>目标</small>
-      </button>
-      <button class="tab-item" data-view="dashboard">
+      <button type="button" class="tab-item" data-view="dashboard">
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3.5 16.5V10.5M7.8 16.5V6.5M12.2 16.5V8.8M16.5 16.5V4" stroke-linecap="round"/></svg>
         <small>看板</small>
       </button>
-      <button class="tab-item" data-view="reviews">
-        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3.5" y="2.8" width="13" height="14.4" rx="2"/><path d="M6.5 7h7M6.5 10.2h7M6.5 13.4h4.2" stroke-linecap="round"/></svg>
-        <small>复盘</small>
-      </button>
-      <button class="tab-item" data-view="trash">
-        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5.5h13M7.5 5.5V4a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.5M5.2 5.5l.8 10.4a1.3 1.3 0 0 0 1.3 1.1h5.4a1.3 1.3 0 0 0 1.3-1.1l.8-10.4"/></svg>
-        <small>废弃箱</small>
-      </button>
-      <button class="tab-item" data-view="settings">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
-        <small>设置</small>
+      <button type="button" class="tab-item" id="mobile-more-tab" data-mobile-more="1" aria-expanded="false" aria-controls="left-nav-cluster">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="3.2" y="3.2" width="5.4" height="5.4" rx="1.4"/><rect x="11.4" y="3.2" width="5.4" height="5.4" rx="1.4"/><rect x="3.2" y="11.4" width="5.4" height="5.4" rx="1.4"/><rect x="11.4" y="11.4" width="5.4" height="5.4" rx="1.4"/></svg>
+        <small>更多</small>
       </button>
     </nav>
   </div>
@@ -369,21 +361,21 @@
   <!-- Subtle Floating Toast (Live Region) -->
   <div id="toast-container" class="toast-container" role="status" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="/js/starfield.js?v=139"></script>
-  <script src="/js/local-store.js?v=139"></script>
-  <script src="/js/api.js?v=139"></script>
-  <script src="/js/pickers.js?v=139"></script>
-  <script src="/js/components.js?v=139"></script>
-  <script src="/js/ui-kit.js?v=139"></script>
-  <script src="/js/execution-logs-ui.js?v=139"></script>
-  <script src="/js/life-state-ui.js?v=139"></script>
-  <script src="/js/focus-clock.js?v=139"></script>
-  <script src="/js/agent-ui.js?v=139"></script>
-  <script src="/js/analytics-ui.js?v=139"></script>
-  <script src="/js/growth-ui.js?v=139"></script>
-  <script src="/js/settings-ui.js?v=139"></script>
-  <script src="/js/guide.js?v=139"></script>
-  <script src="/js/feedback-ui.js?v=139"></script>
-  <script src="/js/app.js?v=139"></script>
+  <script src="/js/starfield.js?v=141"></script>
+  <script src="/js/local-store.js?v=141"></script>
+  <script src="/js/api.js?v=141"></script>
+  <script src="/js/pickers.js?v=141"></script>
+  <script src="/js/components.js?v=141"></script>
+  <script src="/js/ui-kit.js?v=141"></script>
+  <script src="/js/execution-logs-ui.js?v=141"></script>
+  <script src="/js/life-state-ui.js?v=141"></script>
+  <script src="/js/focus-clock.js?v=141"></script>
+  <script src="/js/agent-ui.js?v=141"></script>
+  <script src="/js/analytics-ui.js?v=141"></script>
+  <script src="/js/growth-ui.js?v=141"></script>
+  <script src="/js/settings-ui.js?v=141"></script>
+  <script src="/js/guide.js?v=141"></script>
+  <script src="/js/feedback-ui.js?v=141"></script>
+  <script src="/js/app.js?v=141"></script>
 </body>
 </html>

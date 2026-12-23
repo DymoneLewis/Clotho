@@ -20,8 +20,11 @@
     html.setAttribute("data-bg-effect", bgEffect);
     html.setAttribute("data-liquid-glass", glassEnabled ? "on" : "off");
     html.style.colorScheme = resolved;
-    html.style.backgroundColor =
+    const canvasColor =
       resolved === "dark" ? (bgEffect === "snow" ? "#151a24" : "#191919") : bgEffect === "snow" ? "#f6faff" : "#ffffff";
+    html.style.backgroundColor = canvasColor;
+    const metaTheme = document.getElementById("meta-theme-color") || document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute("content", canvasColor);
 
     const savedOp = parseFloat(localStorage.getItem("clotho_glass_opacity") || "0.58");
     const alpha = Math.max(0.15, Math.min(0.95, Number.isFinite(savedOp) ? savedOp : 0.58));

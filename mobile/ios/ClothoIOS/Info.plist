@@ -51,5 +51,18 @@
     <array>
         <string>_clotho._tcp</string>
     </array>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>CFBundleURLName</key>
+            <string>com.dymone.clotho.ios</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>clotho</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>

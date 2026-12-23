@@ -1119,6 +1119,171 @@ def get_mobile_upcoming_reminders(request: Request, days: int = Query(default=7,
     }
 
 
+def _build_mobile_widget_summary(target_date: Optional[str] = None) -> Dict[str, Any]:
+    """Build compact (< 4 KB) JSON snapshot tailored for iOS WidgetKit (30 MB RAM budget)."""
+    tz_name = _db_mod.db.get_setting("timezone", "Asia/Shanghai")
+    now_local = get_local_now(tz_name)
+    day_str = (target_date or "").strip()[:10] or now_local.strftime("%Y-%m-%d")
+    now_mins = now_local.hour * 60 + now_local.minute
+
+    with _db_mod.db.session() as conn:
+        raw_rows = [
+            _serialize_task_row(r)
+            for r in conn.execute(
+                """
+                SELECT * FROM tasks
+                WHERE deleted_at = '' AND status != 'cancelled' AND scheduled_date = ?
+                ORDER BY CASE WHEN start_time = '' THEN 1 ELSE 0 END, start_time ASC, created_at ASC
+                """,
+                (day_str,),
+            ).fetchall()
+        ]
+        attach_execution_logs_to_tasks(raw_rows, conn=conn)
+
+    day_execs = list_execution_logs_by_range(day_str, day_str)
+    actual_minutes_today = sum(int(x.get("duration_minutes") or 0) for x in day_execs)
+
+    total = len(raw_rows)
+    done_rows = [t for t in raw_rows if t["status"] in ("done", "deferred_done")]
+    rem_rows = [t for t in raw_rows if t["status"] in ("todo", "in_progress")]
+    p0_rows = [t for t in raw_rows if t["priority"] == "P0"]
+    p0_done = [t for t in p0_rows if t["status"] in ("done", "deferred_done")]
+
+    def _compact_task(t: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "id": str(t["id"]),
+            "title": str(t.get("title") or "")[:64],
+            "priority": str(t.get("priority") or "P1"),
+            "status": str(t.get("status") or "todo"),
+            "start_time": str(t.get("start_time") or ""),
+            "end_time": str(t.get("end_time") or ""),
+            "duration_minutes": int(t.get("duration_minutes") or 30),
+            "actual_duration_minutes": int(t.get("actual_duration_minutes") or 0),
+        }
+
+    # Pick "now_task": in_progress first, else first upcoming todo, else first remaining todo
+    now_task_raw = next((t for t in rem_rows if t["status"] == "in_progress"), None)
+    if now_task_raw is None and rem_rows:
+        for cand in rem_rows:
+            em = parse_hhmm(cand.get("end_time") or "")
+            if em is None or em >= now_mins:
+                now_task_raw = cand
+                break
+        if now_task_raw is None:
+            now_task_raw = rem_rows[0]
+
+    life_state_out: Dict[str, Any] = {
+        "has_today_state": False,
+        "latest_time": "",
+        "summary": "",
+        "strategy_mode": "normal",
+        "strategy_label": "正常模式",
+    }
+    try:
+        from backend.services.life_state_decision import evaluate_life_state_strategy
+        from backend.services.life_state_service import build_state_context_for_prompt, summarize_log_compact
+
+        ls_ctx = build_state_context_for_prompt(target_date=day_str, lookback_days=7)
+        strat = evaluate_life_state_strategy(target_date=day_str, state_ctx=ls_ctx)
+        latest = ls_ctx.get("latest_today")
+        life_state_out = {
+            "has_today_state": bool(ls_ctx.get("has_today_state") and latest),
+            "latest_time": str((latest or {}).get("recorded_at") or "")[11:16],
+            "summary": summarize_log_compact(latest) if latest else "",
+            "strategy_mode": str(strat.get("mode") or "normal"),
+            "strategy_label": str(strat.get("label") or "正常模式"),
+        }
+    except Exception:
+        pass
+
+    active_focus_out = None
+    try:
+        from backend.services.focus_service import get_focus_status
+
+        fs = get_focus_status().get("active_session")
+        if fs:
+            active_focus_out = {
+                "id": str(fs.get("id") or ""),
+                "task_id": str(fs.get("task_id") or ""),
+                "task_title": str(fs.get("task_title") or "")[:48],
+                "mode": str(fs.get("mode") or "pomodoro"),
+                "planned_minutes": int(fs.get("planned_minutes") or 25),
+                "started_at": str(fs.get("started_at") or ""),
+            }
+    except Exception:
+        pass
+
+    return {
+        "ok": True,
+        "date": day_str,
+        "timezone": tz_name,
+        "generated_at": now_local.replace(microsecond=0).isoformat(),
+        "progress": {
+            "total": total,
+            "done": len(done_rows),
+            "remaining": len(rem_rows),
+            "p0_total": len(p0_rows),
+            "p0_done": len(p0_done),
+            "actual_minutes_today": actual_minutes_today,
+        },
+        "now_task": _compact_task(now_task_raw) if now_task_raw else None,
+        "upcoming_tasks": [_compact_task(t) for t in rem_rows[:6]],
+        "recent_done_tasks": [_compact_task(t) for t in done_rows[-2:]],
+        "life_state": life_state_out,
+        "active_focus": active_focus_out,
+    }
+
+
+@router.get("/mobile/widget-summary")
+def get_mobile_widget_summary(date: Optional[str] = Query(default=None)):
+    """Lightweight single-round-trip snapshot for iOS Home Screen & Lock Screen widgets."""
+    return _build_mobile_widget_summary(target_date=date)
+
+
+class WidgetQuickCompleteRequest(BaseModel):
+    task_id: str = Field(..., min_length=1, max_length=80)
+    note: str = Field(default="桌面小组件快捷完成", max_length=240)
+
+
+@router.post("/mobile/widget-complete-task")
+def post_mobile_widget_complete_task(body: WidgetQuickCompleteRequest):
+    """One-tap task completion from iOS 17+ Interactive Widget; returns fresh widget summary in 1 RTT."""
+    now_iso = utc_now_iso()
+    tz_name = _db_mod.db.get_setting("timezone", "Asia/Shanghai")
+    completed_local = get_local_now(tz_name).strftime("%Y-%m-%d %H:%M")
+
+    with _db_mod.db.session() as conn:
+        row = conn.execute(
+            "SELECT * FROM tasks WHERE id = ? AND deleted_at = ''",
+            (body.task_id.strip(),),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="任务不存在或已删除。")
+        existing = dict(row)
+        next_note = (existing.get("progress_note") or "").strip() or (body.note or "桌面小组件快捷完成").strip()
+        conn.execute(
+            """
+            UPDATE tasks
+            SET status = 'done', progress_note = ?, completed_at = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (next_note, completed_local, now_iso, existing["id"]),
+        )
+        sched_date = str(existing.get("scheduled_date") or "")
+
+    try:
+        from backend.services.growth_service import handle_task_completed_growth
+        handle_task_completed_growth(existing["id"])
+    except Exception:
+        pass
+
+    return {
+        "ok": True,
+        "task_id": existing["id"],
+        "summary": _build_mobile_widget_summary(target_date=sched_date or None),
+    }
+
+
 @router.delete("/tasks/{task_id}")
 async def delete_task(task_id: str, delete_series: bool = Query(default=False)):
     now = utc_now_iso()
