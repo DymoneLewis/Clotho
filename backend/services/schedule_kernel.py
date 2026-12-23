@@ -8,9 +8,11 @@ from typing import Any, Dict, List, Optional, Tuple
 from backend.services.llm_router import extract_json_payload
 from backend.services.sop_utils import (
     PRIORITY_RANK,
+    find_nearest_free_slot,
     format_hhmm,
     parse_hhmm,
     task_titles_highly_similar,
+    time_band_index,
     validate_and_fix_schedule,
 )
 
@@ -31,6 +33,56 @@ _HIGH_COGNITIVE_HINTS = (
 _LIGHT_MODE_CUES = (
     "轻装", "轻一点", "轻松一点", "状态不好", "没状态", "有点累", "很累", "精力不足", "低能量", "别排太满", "少排点", "少排一点",
 )
+
+_FULL_REPLAN_CUES = (
+    "重新排一下今天",
+    "重新规划今天",
+    "整体重排",
+    "全天重排",
+    "全天重新",
+    "全部重排",
+    "推倒重排",
+    "推倒重来",
+    "彻底重排",
+    "打乱重排",
+    "重新安排今天",
+    "今天全部重新",
+    "重新排布全天",
+    "replan the whole day",
+    "reschedule everything",
+    "full replan",
+)
+
+_DEFER_INTENT_CUES = (
+    "顺延", "推到明天", "改天", "取消", "砍掉", "删掉", "不做", "先不做", "放掉", "跳过",
+    "起晚", "睡过头", "来不及", "时间不够", "压缩", "忙不过来", "推迟",
+)
+
+_TIME_BAND_CN = {0: "上午", 1: "下午", 2: "晚上"}
+
+
+def detect_full_replan_intent(situation: str) -> bool:
+    """Detect whether the user explicitly asked to re-plan the whole day from scratch.
+    Default is False (gentle-compact minimal-perturbation anchor preservation).
+    """
+    low = str(situation or "").strip().lower()
+    if not low:
+        return False
+    return any(cue in low for cue in _FULL_REPLAN_CUES)
+
+
+def build_anchor_slot_map(tasks: List[Dict[str, Any]]) -> Dict[str, Tuple[int, int]]:
+    """Map task id -> (orig_start_min, orig_end_min) for all tasks with valid existing time blocks."""
+    out: Dict[str, Tuple[int, int]] = {}
+    for t in tasks or []:
+        tid = str(t.get("id") or "").strip()
+        if not tid:
+            continue
+        s = parse_hhmm(t.get("start_time") or "")
+        e = parse_hhmm(t.get("end_time") or "")
+        if s is not None and e is not None and e > s:
+            out[tid] = (s, e)
+    return out
 
 
 def _cn_or_int(raw: str) -> Optional[int]:
@@ -193,7 +245,7 @@ def extract_fixed_events_from_text(text: str, target_date: str) -> List[Dict[str
             before_txt = clause[:m.start()].strip()
             title_cand = after_txt or before_txt
             title_cand = re.sub(
-                r"^(有|有个|有一场|要|需要|要去|参加|固定|安排了|预约了|是|在|的|进行)+",
+                r"^(有一个|有个|有一场|一场|一个|有|需要|要去|安排了|预约了|参加|固定|要|是|在|的|进行)+",
                 "",
                 title_cand,
             ).strip()
@@ -550,32 +602,310 @@ def _find_free_slot(
     *,
     max_end: Optional[int] = None,
     prefer_start: Optional[int] = None,
+    anchor_start: Optional[int] = None,
 ) -> Optional[Tuple[int, int]]:
-    eff_end = min(win_end, max_end) if max_end is not None else win_end
-    if eff_end - win_start < duration:
-        return None
-    merged = _merge_intervals(busy)
-    gaps: List[Tuple[int, int]] = []
-    cursor = win_start
-    for bs, be in merged:
-        if be <= win_start:
-            continue
-        if bs >= eff_end:
-            break
-        if bs > cursor:
-            gaps.append((cursor, min(bs, eff_end)))
-        cursor = max(cursor, be)
-    if cursor < eff_end:
-        gaps.append((cursor, eff_end))
+    return find_nearest_free_slot(
+        duration,
+        prefer_start,
+        busy,
+        win_start,
+        win_end,
+        anchor_start=anchor_start if anchor_start is not None else prefer_start,
+        max_end=max_end,
+    )
 
-    candidates = [g for g in gaps if g[1] - g[0] >= duration]
-    if not candidates:
-        return None
-    if prefer_start is not None:
-        for gs, ge in candidates:
-            if gs <= prefer_start and prefer_start + duration <= ge:
-                return (prefer_start, prefer_start + duration)
-    return (candidates[0][0], candidates[0][0] + duration)
+
+def _strip_task_tag_prefix(title: str) -> Tuple[str, str]:
+    raw = str(title or "").strip()
+    m = re.match(r"^\[([^\]：:]{1,24})\s*[:：]\s*(.+)\]$", raw)
+    if m:
+        return m.group(1).strip(), m.group(2).strip()
+    return "", raw
+
+
+def _task_mentioned_in_situation(task: Dict[str, Any], situation: str) -> bool:
+    """Check whether user's situation text explicitly references this task or a broad adjustment of its time band."""
+    raw = str(situation or "").strip()
+    if not raw:
+        return False
+    low = raw.lower()
+    tag, clean_title = _strip_task_tag_prefix(task.get("title") or "")
+    if clean_title and len(clean_title) >= 2 and clean_title.lower() in low:
+        return True
+    if tag and len(tag) >= 2 and tag.lower() in low:
+        return True
+
+    # Meaningful tokens from task title (>= 2 chars)
+    tokens = [tok for tok in re.split(r"[\s,，。、：:·\-_/()（）\[\]【】]+", clean_title.lower()) if len(tok) >= 2]
+    for tok in tokens:
+        if tok in low:
+            return True
+
+    # Check if user explicitly referenced the task's exact start time (e.g. '14:00' or '下午2点')
+    orig_s = parse_hhmm(task.get("start_time") or "")
+    if orig_s is not None:
+        hhmm = format_hhmm(orig_s)
+        h24 = orig_s // 60
+        m = orig_s % 60
+        if hhmm in raw:
+            return True
+        if m == 0 and (f"{h24}点" in raw or (h24 > 12 and f"{h24 - 12}点" in raw)):
+            # Only treat hour mention as targeting this task when coupled with move/adjust cues
+            if any(k in raw for k in ("改到", "挪到", "调到", "推迟", "提前", "取消", "顺延", "换到")):
+                return True
+        # Band-wide explicit adjustment like "下午全部..." / "晚上都调一下"
+        band_word = _TIME_BAND_CN.get(time_band_index(orig_s), "")
+        if band_word and any(f"{band_word}{suffix}" in raw for suffix in ("全部", "都", "整体", "重排", "清空", "腾出来")):
+            return True
+
+    return False
+
+
+def _orig_slot_has_hard_conflict(
+    orig: Dict[str, Any],
+    *,
+    hard_obstacles: List[Tuple[int, int]],
+    win_s: int,
+    win_e: int,
+    active_memories: List[Dict[str, Any]],
+    target_date: str,
+) -> bool:
+    s = parse_hhmm(orig.get("start_time") or "")
+    e = parse_hhmm(orig.get("end_time") or "")
+    if s is None or e is None or e <= s:
+        return True
+    if s < win_s or e > win_e:
+        return True
+    for bs, be in hard_obstacles:
+        if not (e <= bs or s >= be):
+            return True
+
+    # Check direct conflict with energy_window or habit_constraint memories
+    for m in active_memories or []:
+        cat = m.get("category")
+        sr = m.get("structured_rule") if isinstance(m.get("structured_rule"), dict) else {}
+        if cat == "energy_window":
+            avoid_after = parse_hhmm(str(sr.get("avoid_after") or ""))
+            avoid_kws = [str(k) for k in (sr.get("avoid_keywords") or m.get("trigger_tags") or []) if str(k).strip()]
+            if avoid_after is not None and e > avoid_after and _task_matches_keywords(orig, avoid_kws, high_cog_fallback=True):
+                return True
+        elif cat == "habit_constraint":
+            parsed_h = _parse_habit_forbidden_interval(m, target_date)
+            if parsed_h:
+                fbs, fbe, fkws = parsed_h
+                if not (e <= fbs or s >= fbe) and _task_matches_keywords(orig, fkws):
+                    return True
+    return False
+
+
+def enforce_schedule_stability_guard(
+    *,
+    before_movable: List[Dict[str, Any]],
+    llm_kept: List[Dict[str, Any]],
+    llm_deferred: List[Dict[str, Any]],
+    locked_with_urgent: List[Dict[str, Any]],
+    pinned_in_progress: List[Dict[str, Any]],
+    situation: str,
+    constraints: Dict[str, Any],
+    active_memories: List[Dict[str, Any]],
+    full_replan: bool = False,
+    max_gentle_forward_minutes: int = 30,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[str], int]:
+    """Post-LLM Stability Guard (Gentle-Compact Mode):
+    Prevents LLMs from unpromptedly shuffling unaffected, non-conflicting existing tasks.
+    - Unmentioned + non-conflicting tasks stay at their exact original slot, OR may gently shift
+      forward by <= 30 minutes within the SAME time-of-day band (morning/afternoon/evening) to close gaps.
+    - Any unprompted backward push, >30m jump, or cross-band move is snapped cleanly back to orig slot.
+    Returns (guarded_kept, guarded_deferred, stability_notes, snapped_back_count).
+    """
+    if full_replan or not before_movable:
+        notes = ["已识别全天重排诉求，放开全部待办时段重新规划"] if full_replan else []
+        return llm_kept, llm_deferred, notes, 0
+
+    win_s = parse_hhmm(constraints.get("window_start") or "09:00") or (9 * 60)
+    win_e = parse_hhmm(constraints.get("window_end") or "22:00") or (22 * 60)
+    lb = constraints.get("lunch_break") or {}
+    eb = constraints.get("evening_break") or {}
+    target_date = constraints.get("target_date") or ""
+
+    hard_obstacles: List[Tuple[int, int]] = []
+    for item in list(pinned_in_progress or []) + list(locked_with_urgent or []) + list(constraints.get("pre_locked_events") or []):
+        s = parse_hhmm(item.get("start_time") or "")
+        e = parse_hhmm(item.get("end_time") or "")
+        if s is not None and e is not None and e > s:
+            hard_obstacles.append((s, e))
+    # Also treat newly added urgent/planned items with explicit non-empty slots as obstacles
+    for item in llm_kept:
+        if item.get("is_new"):
+            s = parse_hhmm(item.get("start_time") or "")
+            e = parse_hhmm(item.get("end_time") or "")
+            if s is not None and e is not None and e > s:
+                hard_obstacles.append((s, e))
+    ls_m = parse_hhmm(lb.get("start") or "")
+    le_m = parse_hhmm(lb.get("end") or "")
+    if ls_m is not None and le_m is not None and le_m > ls_m and win_s < ls_m < win_e:
+        hard_obstacles.append((ls_m, le_m))
+    es_m = parse_hhmm(eb.get("start") or "")
+    ee_m = parse_hhmm(eb.get("end") or "")
+    if es_m is not None and ee_m is not None and ee_m > es_m and win_s < es_m < win_e:
+        hard_obstacles.append((es_m, ee_m))
+
+    orig_by_id = {str(t["id"]): t for t in before_movable if t.get("id")}
+    stability_notes: List[str] = []
+    snapped_back_count = 0
+
+    guarded_kept: List[Dict[str, Any]] = []
+    for item in llm_kept:
+        tid = str(item.get("id") or "").strip()
+        if item.get("is_new") or not tid or tid not in orig_by_id:
+            guarded_kept.append(item)
+            continue
+
+        orig = orig_by_id[tid]
+        orig_s = parse_hhmm(orig.get("start_time") or "")
+        orig_e = parse_hhmm(orig.get("end_time") or "")
+        new_s = parse_hhmm(item.get("start_time") or "")
+        new_e = parse_hhmm(item.get("end_time") or "")
+
+        if orig_s is None or orig_e is None or orig_e <= orig_s:
+            guarded_kept.append(item)
+            continue
+
+        # Already unchanged -> keep as-is
+        if new_s == orig_s and new_e == orig_e:
+            guarded_kept.append(item)
+            continue
+
+        mentioned = _task_mentioned_in_situation(orig, situation)
+        has_conflict = _orig_slot_has_hard_conflict(
+            orig,
+            hard_obstacles=hard_obstacles,
+            win_s=win_s,
+            win_e=win_e,
+            active_memories=active_memories,
+            target_date=target_date,
+        )
+
+        if not mentioned and not has_conflict:
+            # Option B (温和紧凑): allow <= 30m forward shift within the SAME time-of-day band
+            orig_dur = orig_e - orig_s
+            new_dur = (new_e - new_s) if (new_s is not None and new_e is not None and new_e > new_s) else orig_dur
+            forward_delta = (orig_s - new_s) if new_s is not None else -1
+            same_band = new_s is not None and time_band_index(new_s) == time_band_index(orig_s)
+            new_slot_free = (
+                new_s is not None
+                and new_e is not None
+                and new_s >= win_s
+                and new_e <= win_e
+                and all(new_e <= bs or new_s >= be for bs, be in hard_obstacles)
+            )
+            is_gentle_compact = (
+                0 < forward_delta <= max_gentle_forward_minutes
+                and same_band
+                and abs(new_dur - orig_dur) <= 5
+                and new_slot_free
+            )
+            if is_gentle_compact:
+                kept_copy = dict(item)
+                if not kept_copy.get("note") or kept_copy.get("note") == "保持原时段":
+                    kept_copy["note"] = f"同大时段温和紧凑前移 {forward_delta} 分钟"
+                guarded_kept.append(kept_copy)
+            else:
+                # Snap back to original slot!
+                snapped = dict(item)
+                snapped["start_time"] = format_hhmm(orig_s)
+                snapped["end_time"] = format_hhmm(orig_e)
+                snapped["duration_minutes"] = orig_dur
+                snapped["note"] = "原时段无冲突，稳定性保护已保持原时段"
+                guarded_kept.append(snapped)
+                snapped_back_count += 1
+                stability_notes.append(
+                    f"稳定性保护：已拦截对无关任务「{orig.get('title', '')}」的非必要移动，保持原时段 {snapped['start_time']}–{snapped['end_time']}"
+                )
+        else:
+            guarded_kept.append(item)
+
+    # Also guard against unprompted random deferrals of unaffected tasks
+    allow_defer_unmentioned = bool(
+        constraints.get("light_mode")
+        or constraints.get("max_focus_minutes") is not None
+        or any(c in str(situation or "") for c in _DEFER_INTENT_CUES)
+    )
+    guarded_deferred: List[Dict[str, Any]] = []
+    for d in llm_deferred:
+        tid = str(d.get("id") or "").strip()
+        if allow_defer_unmentioned or not tid or tid not in orig_by_id:
+            guarded_deferred.append(d)
+            continue
+        orig = orig_by_id[tid]
+        mentioned = _task_mentioned_in_situation(orig, situation)
+        has_conflict = _orig_slot_has_hard_conflict(
+            orig,
+            hard_obstacles=hard_obstacles,
+            win_s=win_s,
+            win_e=win_e,
+            active_memories=active_memories,
+            target_date=target_date,
+        )
+        if not mentioned and not has_conflict:
+            restored = dict(orig)
+            restored["note"] = "原时段无冲突，稳定性保护已保留今日原时段"
+            guarded_kept.append(restored)
+            snapped_back_count += 1
+            stability_notes.append(
+                f"稳定性保护：任务「{orig.get('title', '')}」原时段无冲突，已取消非必要顺延并保留 {orig.get('start_time', '')}–{orig.get('end_time', '')}"
+            )
+        else:
+            guarded_deferred.append(d)
+
+    return guarded_kept, guarded_deferred, stability_notes, snapped_back_count
+
+
+def compute_stability_summary(
+    *,
+    before_tasks: List[Dict[str, Any]],
+    after_tasks: List[Dict[str, Any]],
+    new_tasks: List[Dict[str, Any]],
+    deferred_tasks: List[Dict[str, Any]],
+    full_replan: bool = False,
+    snapped_back_count: int = 0,
+) -> Dict[str, Any]:
+    """Compute transparent schedule stability metrics for proposal response and review UI."""
+    orig_map = {str(t["id"]): t for t in (before_tasks or []) if t.get("id")}
+    unchanged = 0
+    gentle_compact = 0
+    adjusted = 0
+
+    for t in after_tasks or []:
+        tid = str(t.get("id") or "")
+        orig = orig_map.get(tid)
+        if not orig:
+            continue
+        os_m = parse_hhmm(orig.get("start_time") or "")
+        oe_m = parse_hhmm(orig.get("end_time") or "")
+        ns_m = parse_hhmm(t.get("start_time") or "")
+        ne_m = parse_hhmm(t.get("end_time") or "")
+        if os_m is not None and ns_m is not None and os_m == ns_m and oe_m == ne_m:
+            unchanged += 1
+        elif (
+            os_m is not None
+            and ns_m is not None
+            and 0 < (os_m - ns_m) <= 30
+            and time_band_index(ns_m) == time_band_index(os_m)
+        ):
+            gentle_compact += 1
+        else:
+            adjusted += 1
+
+    return {
+        "mode": "full_replan" if full_replan else "gentle_compact",
+        "unchanged_count": unchanged,
+        "gentle_compact_count": gentle_compact,
+        "adjusted_count": adjusted,
+        "snapped_back_count": snapped_back_count,
+        "new_count": len(new_tasks or []),
+        "deferred_count": len(deferred_tasks or []),
+    }
 
 
 def enforce_all_memories_and_quality_gate(
@@ -588,6 +918,8 @@ def enforce_all_memories_and_quality_gate(
     active_memories: List[Dict[str, Any]],
     seven_day_avg_focus_minutes: Optional[int] = None,
     tomorrow_str: str = "",
+    anchor_slots: Optional[Dict[str, Tuple[int, int]]] = None,
+    preserve_anchors: bool = True,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[str]]:
     """Layer 3 + Layer 5:
     Hard-enforce ALL 4 structured memory categories (buffer, energy_window, block_rule, habit_constraint)
@@ -706,7 +1038,7 @@ def enforce_all_memories_and_quality_gate(
                 continue
             avoid_kws = [str(k) for k in (sr.get("avoid_keywords") or m.get("trigger_tags") or []) if str(k).strip()]
             if e > avoid_after and _task_matches_keywords(t, avoid_kws, high_cog_fallback=True):
-                slot = _find_free_slot(_busy_excluding(idx), win_s, win_e, dur, max_end=avoid_after)
+                slot = _find_free_slot(_busy_excluding(idx), win_s, win_e, dur, max_end=avoid_after, prefer_start=s, anchor_start=s)
                 applied_map[m["id"]] = m
                 if slot:
                     t["start_time"] = format_hhmm(slot[0])
@@ -746,7 +1078,7 @@ def enforce_all_memories_and_quality_gate(
             fbs, fbe, fkws = parsed_h
             if not (e <= fbs or s >= fbe) and _task_matches_keywords(t, fkws):
                 busy = _busy_excluding(idx) + [(fbs, fbe)]
-                slot = _find_free_slot(busy, win_s, win_e, dur)
+                slot = _find_free_slot(busy, win_s, win_e, dur, prefer_start=s, anchor_start=s)
                 applied_map[m["id"]] = m
                 if slot:
                     t["start_time"] = format_hhmm(slot[0])
@@ -874,6 +1206,8 @@ def enforce_all_memories_and_quality_gate(
         evening_break_end=eb.get("end") or "19:30",
         target_date=target_date,
         pinned_tasks=[t for t in immovable_final if not t.get("is_locked")],
+        anchor_slots=anchor_slots,
+        preserve_anchors=preserve_anchors,
     )
 
     # Deduplicate any identical titles on the same day (Quality Gate invariant #4)
@@ -977,6 +1311,9 @@ def build_deterministic_fallback_reschedule(
     locked_pool = [dict(t) for t in locked_tasks] + [dict(fe) for fe in (constraints.get("pre_locked_events") or [])]
     kept_pool: List[Dict[str, Any]] = []
 
+    full_replan = detect_full_replan_intent(situation)
+    anchor_slots = build_anchor_slot_map(movable_tasks)
+
     if is_fresh_mode:
         # Generate pragmatic starter blocks from explicit situation clauses or active goals
         raw_clauses = [c.strip() for c in re.split(r"[，,。；;\n、]+", situation) if len(c.strip()) >= 3]
@@ -1025,11 +1362,15 @@ def build_deterministic_fallback_reschedule(
                     }
                 )
     else:
+        # Preserve original time anchors instead of wiping them so fallback stays minimal-perturbation!
         for t in movable_tasks:
             c = dict(t)
-            c["start_time"] = ""
-            c["end_time"] = ""
-            c["note"] = "按优先级与时间窗重新排布（本地内核保底）"
+            if full_replan:
+                c["start_time"] = ""
+                c["end_time"] = ""
+                c["note"] = "按全天重排诉求重新排布（本地内核保底）"
+            else:
+                c["note"] = "保留原时段锚点，仅对冲突项最小位移微调（本地内核保底）"
             kept_pool.append(c)
 
     validated_all, overflow_deferred, warnings = validate_and_fix_schedule(
@@ -1043,6 +1384,8 @@ def build_deterministic_fallback_reschedule(
         evening_break_end=eb["end"],
         target_date=target_date,
         pinned_tasks=pinned,
+        anchor_slots=anchor_slots if not is_fresh_mode else None,
+        preserve_anchors=(not is_fresh_mode and not full_replan),
     )
 
     val_existing = [x for x in validated_all if not x.get("is_new")]
@@ -1067,8 +1410,20 @@ def build_deterministic_fallback_reschedule(
         active_memories=active_memories,
         seven_day_avg_focus_minutes=seven_day_avg_focus_minutes,
         tomorrow_str=tomorrow_str,
+        anchor_slots=anchor_slots if not is_fresh_mode else None,
+        preserve_anchors=(not is_fresh_mode and not full_replan),
     )
-    quality_checks.insert(0, f"{fallback_reason}，已自动切换至纯本地确定性排程内核兜底（0-LLM 零冲突重排）")
+    quality_checks.insert(0, f"{fallback_reason}，已自动切换至纯本地确定性排程内核兜底（保原时段最小扰动）")
+
+    before_all = list(in_progress_tasks) + list(locked_tasks) + list(movable_tasks) + list(done_tasks)
+    stability_summary = compute_stability_summary(
+        before_tasks=before_all,
+        after_tasks=val_existing,
+        new_tasks=val_new,
+        deferred_tasks=deferred,
+        full_replan=full_replan,
+        snapped_back_count=0,
+    )
 
     return {
         "mode": "create" if is_fresh_mode else "reschedule",
@@ -1076,8 +1431,8 @@ def build_deterministic_fallback_reschedule(
         "situation": situation,
         "window_start": win_start,
         "window_end": win_end,
-        "rationale": f"{fallback_reason}，Clotho 已启用纯本地确定性排程内核，按优先级、锁定块、午晚休与你的长期记忆完成零冲突重排。",
-        "before_tasks": list(in_progress_tasks) + list(locked_tasks) + list(movable_tasks) + list(done_tasks),
+        "rationale": f"{fallback_reason}，Clotho 已启用纯本地确定性排程内核，在尽量保留原时段的前提下完成零冲突微调。",
+        "before_tasks": before_all,
         "after_tasks": val_existing,
         "new_tasks": val_new,
         "deferred_tasks": deferred,
@@ -1086,6 +1441,7 @@ def build_deterministic_fallback_reschedule(
         "applied_memories": [{"id": m["id"], "rule_text": m["rule_text"]} for m in applied_mems],
         "detected_memories": [],
         "quality_checks": quality_checks,
+        "stability_summary": stability_summary,
         "fallback_used": True,
         "model_used": "deterministic-kernel-fallback",
     }

@@ -138,7 +138,13 @@ def _compute_today_reschedule_proposal(user_text: str) -> Dict[str, Any]:
 
     # Round current time up to next 5-minute mark for crisp scheduling; respect explicit start time in user text
     from backend.services.sop_reschedule import extract_explicit_start_time_from_text
-    from backend.services.schedule_kernel import compile_schedule_constraints, enforce_all_memories_and_quality_gate
+    from backend.services.schedule_kernel import (
+        build_anchor_slot_map,
+        compile_schedule_constraints,
+        compute_stability_summary,
+        detect_full_replan_intent,
+        enforce_all_memories_and_quality_gate,
+    )
     from backend.services.memory_service import list_memories
     explicit_text_start = extract_explicit_start_time_from_text(user_text)
     cur_min = local_now.hour * 60 + local_now.minute
@@ -157,6 +163,8 @@ def _compute_today_reschedule_proposal(user_text: str) -> Dict[str, Any]:
     all_todo = _get_today_unfinished_tasks(today_str)
     locked = [t for t in all_todo if int(t.get("is_locked") or 0) == 1]
     movable = [t for t in all_todo if int(t.get("is_locked") or 0) != 1]
+    full_replan = detect_full_replan_intent(user_text)
+    anchor_slots = build_anchor_slot_map(movable)
 
     constraints = compile_schedule_constraints(
         situation=user_text,
@@ -195,6 +203,8 @@ def _compute_today_reschedule_proposal(user_text: str) -> Dict[str, Any]:
         evening_break_start=evening_break_start,
         evening_break_end=evening_break_end,
         target_date=today_str,
+        anchor_slots=anchor_slots,
+        preserve_anchors=(not full_replan),
     )
     overflow = list(overflow) + pre_deferred
 
@@ -208,6 +218,15 @@ def _compute_today_reschedule_proposal(user_text: str) -> Dict[str, Any]:
         constraints=constraints,
         active_memories=active_mems,
         tomorrow_str=tomorrow_str,
+        anchor_slots=anchor_slots,
+        preserve_anchors=(not full_replan),
+    )
+    stability_summary = compute_stability_summary(
+        before_tasks=all_todo,
+        after_tasks=kept,
+        new_tasks=[],
+        deferred_tasks=overflow,
+        full_replan=full_replan,
     )
     if applied_memories:
         now_hit = utc_now_iso()
@@ -250,6 +269,7 @@ def _compute_today_reschedule_proposal(user_text: str) -> Dict[str, Any]:
         "warnings": warnings,
         "applied_memories": [{"id": m["id"], "rule_text": m["rule_text"], "category": m["category"]} for m in applied_memories],
         "quality_checks": quality_checks,
+        "stability_summary": stability_summary,
         "risk_level": risk_level,
         "risk_reasons": risk_reasons,
     }

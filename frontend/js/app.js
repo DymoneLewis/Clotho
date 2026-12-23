@@ -5996,10 +5996,35 @@
     const isAllNew = newSchedule.every((n) => selectedNewKeys.has(n._key)) && deferredTasks.every((d) => !d.id || selectedDeferIds.has(d.id));
 
     const fmtSlot = (t) => (t.start_time && t.end_time ? `${t.start_time}–${t.end_time}` : `${t.duration_minutes || 30}m`);
+    const parseMinLocal = (hhmm) => {
+      if (!hhmm || !String(hhmm).includes(":")) return null;
+      const [h, m] = String(hhmm).split(":").map(Number);
+      return Number.isNaN(h) || Number.isNaN(m) ? null : h * 60 + m;
+    };
     const appliedMems = Array.isArray(proposal.applied_memories) ? proposal.applied_memories : [];
     const qualityChecks = Array.isArray(proposal.quality_checks) ? proposal.quality_checks.filter(Boolean) : [];
     const totalPicked = selectedOldIds.size + selectedNewKeys.size;
     const totalAuditCount = qualityChecks.length + appliedMems.length;
+
+    // Compute concise stability summary badge (unchanged vs gently shifted vs adjusted)
+    const stSum = proposal.stability_summary || null;
+    let unchangedCnt = stSum ? Number(stSum.unchanged_count || 0) : 0;
+    let adjustedCnt = stSum ? Number((stSum.gentle_compact_count || 0) + (stSum.adjusted_count || 0)) : 0;
+    if (!stSum && oldTasks.length) {
+      newSchedule.forEach((n) => {
+        if (n._kind !== "after") return;
+        const o = oldMap[n.id];
+        if (!o) return;
+        if (o.start_time === n.start_time && o.end_time === n.end_time) unchangedCnt += 1;
+        else adjustedCnt += 1;
+      });
+    }
+    const stabilityPillParts = [];
+    if (unchangedCnt > 0) stabilityPillParts.push(`保持原时段 ${unchangedCnt} 项`);
+    if (adjustedCnt > 0) stabilityPillParts.push(`局部微调 ${adjustedCnt} 项`);
+    if (proposal.new_tasks && proposal.new_tasks.length) stabilityPillParts.push(`新增 ${proposal.new_tasks.length} 项`);
+    if (deferredTasks.length) stabilityPillParts.push(`顺延 ${deferredTasks.length} 项`);
+    const stabilityPillText = stabilityPillParts.join(" · ");
 
     slot.innerHTML = `
       <div class="resched-split-stage ${rev.entering ? "is-entering" : ""}" id="resched-split-stage">
@@ -6008,6 +6033,7 @@
             <div class="resched-split-kicker">
               <strong>日程重排对比审阅</strong>
               <span class="badge">${escapeHtml(proposal.window_start || "")}–${escapeHtml(proposal.window_end || "")}</span>
+              ${stabilityPillText ? `<span class="badge badge-done">${escapeHtml(stabilityPillText)}</span>` : ""}
               ${proposal.model_used ? `<span class="badge badge-draft">${escapeHtml(proposal.model_used)}</span>` : ""}
               ${proposal.fallback_used ? `<span class="badge badge-P1">本地内核兜底</span>` : ""}
             </div>
@@ -6122,6 +6148,25 @@
                         const checked = selectedNewKeys.has(t._key);
                         const orig = t._kind === "after" ? oldMap[t.id] : null;
                         const timeChanged = Boolean(orig && (orig.start_time !== t.start_time || orig.end_time !== t.end_time));
+                        let shiftBadgeHtml = "";
+                        if (t._kind === "new") {
+                          shiftBadgeHtml = `<span class="badge badge-approved">新增</span>`;
+                        } else if (orig && !timeChanged) {
+                          shiftBadgeHtml = `<span class="badge badge-P2">原时段保持</span>`;
+                        } else if (orig && timeChanged) {
+                          const osMin = parseMinLocal(orig.start_time);
+                          const nsMin = parseMinLocal(t.start_time);
+                          const delta = osMin != null && nsMin != null ? nsMin - osMin : null;
+                          const deltaText =
+                            delta == null
+                              ? "时段微调"
+                              : delta < 0
+                              ? `原 ${orig.start_time} · 前移 ${Math.abs(delta)}m`
+                              : delta > 0
+                              ? `原 ${orig.start_time} · 顺延 +${delta}m`
+                              : "时长微调";
+                          shiftBadgeHtml = `<span class="badge badge-draft">${escapeHtml(deltaText)}</span>`;
+                        }
                         const prio = String(t.priority || "P1").toUpperCase();
                         return `
                           <label class="resched-pick-card ${checked ? "is-selected is-selected-new" : ""}" data-new-key="${escapeHtml(t._key)}">
@@ -6130,7 +6175,7 @@
                               <div class="resched-pick-top">
                                 <span class="resched-pick-time ${timeChanged ? "is-changed" : ""}">${escapeHtml(fmtSlot(t))}</span>
                                 <span class="badge badge-${prio}">${escapeHtml(prio)}</span>
-                                ${t._kind === "new" ? `<span class="badge badge-approved">新增</span>` : timeChanged ? `<span class="badge badge-draft">时段调整</span>` : ""}
+                                ${shiftBadgeHtml}
                                 ${checked ? `<span class="resched-pick-state is-kept">采纳新版</span>` : ""}
                               </div>
                               <div class="resched-pick-title">${escapeHtml(splitTaskTagAndTitle(t.title || "").title)}</div>

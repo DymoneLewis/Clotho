@@ -8,10 +8,14 @@ from typing import Any, Dict, List, Optional, Tuple
 from backend.database import new_id, utc_now_iso
 from backend.services.llm_router import LLMError, extract_json_payload
 from backend.services.schedule_kernel import (
+    build_anchor_slot_map,
     build_deterministic_fallback_reschedule,
     compile_schedule_constraints,
     compress_discard_feedback_for_prompt,
+    compute_stability_summary,
+    detect_full_replan_intent,
     enforce_all_memories_and_quality_gate,
+    enforce_schedule_stability_guard,
     normalize_llm_reschedule_payload,
 )
 from backend.services.sop_utils import (
@@ -202,6 +206,8 @@ class RescheduleMixin:
         movable_tasks = [t for t in todo_tasks if not t["is_locked"]]
 
         is_fresh_mode = not in_progress_tasks and not movable_tasks
+        full_replan = detect_full_replan_intent(situation)
+        anchor_slots = build_anchor_slot_map(movable_tasks)
         now_hm = now.strftime("%H:%M")
         target_dt = datetime.strptime(day_str, "%Y-%m-%d")
         tomorrow_str = (target_dt + timedelta(days=1)).strftime("%Y-%m-%d")
@@ -392,11 +398,22 @@ class RescheduleMixin:
                 indent=2,
             )
         else:
+            stability_rule_block = (
+                "0. **当前为【全天重排模式】**：用户明确要求重新规划全天，可在尊重硬锁定项与午晚休前提下自由重新排布未开始任务。"
+                if full_replan
+                else (
+                    "0. **【最小扰动 · 温和紧凑铁律（最高优先级）】**：\n"
+                    "   - 每一条既有未开始任务（`upcoming_tasks`）都带有原有锚点时段 `original_slot` 与大时段 `time_band`（上午/下午/晚上）；\n"
+                    "   - **凡是未被用户在 `situation` 中提及、且其 `original_slot` 未与新事件/窗口起点/午晚休/长期记忆冲突的任务，严禁大改或打乱**：必须保持 `original_slot` 不变，最多只允许在同一大时段（上午/下午/晚上不串门）内温和前移 ≤ 30 分钟以填补紧邻空隙；\n"
+                    "   - 严禁把原本下午的任务无故挪到上午或晚上，严禁把无关任务顺延或两两互换顺序！仅调整真正受冲突影响或被用户点名的任务。"
+                )
+            )
             system_prompt = f"""{self._get_persona()}
 
 你正在处理用户的【状态感知 · 突发日程动态重排】（目标日期：{day_str}，当前参考时间：{win_start}，系统当前时钟：{now_hm}）。
 
 核心铁律（必须严格遵守）：
+{stability_rule_block}
 1. **严格保护进行中任务（`in_progress_tasks`）**：
    - 进行中任务已经开始，**绝对不要随意改动它的 `start_time`**，也不要把它大幅推后或顺延！
    - 对进行中任务的变更必须写在 `in_progress_updates` 中。
@@ -479,7 +496,20 @@ class RescheduleMixin:
                     "light_mode": constraints["light_mode"],
                     "in_progress_tasks": in_progress_tasks,
                     "locked_events": locked_tasks,
-                    "upcoming_tasks": movable_tasks,
+                    "reschedule_mode": "full_replan" if full_replan else "gentle_compact",
+                    "upcoming_tasks": [
+                        {
+                            **t,
+                            "original_slot": f"{t.get('start_time', '')}-{t.get('end_time', '')}".strip("-"),
+                            "time_band": (
+                                "上午"
+                                if (parse_hhmm(t.get("start_time") or "") or 0) < 12 * 60
+                                else ("下午" if (parse_hhmm(t.get("start_time") or "") or 0) < 18 * 60 else "晚上")
+                            ),
+                            "anchor_policy": "free" if full_replan else "keep_or_gentle_forward_30m_same_band",
+                        }
+                        for t in movable_tasks
+                    ],
                     "completed_or_interrupted_tasks": [
                         {"id": t["id"], "title": t["title"], "status": t["status"], "start_time": t["start_time"], "end_time": t["end_time"]}
                         for t in done_tasks
@@ -754,6 +784,23 @@ class RescheduleMixin:
             if tid not in seen_ids:
                 llm_kept.append(dict(orig))
 
+        # Layer 2.5: Post-LLM Stability Guard (Gentle-Compact Mode) — snap back unprompted shuffles
+        stability_notes: List[str] = []
+        snapped_back_count = 0
+        if not is_fresh_mode:
+            llm_kept, llm_deferred, stability_notes, snapped_back_count = enforce_schedule_stability_guard(
+                before_movable=movable_tasks,
+                llm_kept=llm_kept,
+                llm_deferred=llm_deferred,
+                locked_with_urgent=locked_with_urgent,
+                pinned_in_progress=pinned_in_progress,
+                situation=situation,
+                constraints=constraints,
+                active_memories=all_sched_mems,
+                full_replan=full_replan,
+                max_gentle_forward_minutes=30,
+            )
+
         validated_all, overflow_deferred, warnings = validate_and_fix_schedule(
             kept_tasks=llm_kept,
             locked_tasks=locked_with_urgent,
@@ -765,6 +812,8 @@ class RescheduleMixin:
             evening_break_end=evening_break_end,
             target_date=day_str,
             pinned_tasks=pinned_in_progress,
+            anchor_slots=anchor_slots if not is_fresh_mode else None,
+            preserve_anchors=(not is_fresh_mode and not full_replan),
         )
 
         validated_existing: List[Dict[str, Any]] = []
@@ -797,9 +846,32 @@ class RescheduleMixin:
             active_memories=all_sched_mems,
             seven_day_avg_focus_minutes=seven_day_avg_focus_minutes,
             tomorrow_str=tomorrow_str,
+            anchor_slots=anchor_slots if not is_fresh_mode else None,
+            preserve_anchors=(not is_fresh_mode and not full_replan),
         )
+        stability_summary = compute_stability_summary(
+            before_tasks=day_tasks,
+            after_tasks=validated_existing,
+            new_tasks=validated_new,
+            deferred_tasks=llm_deferred,
+            full_replan=full_replan,
+            snapped_back_count=snapped_back_count,
+        )
+        if stability_notes:
+            quality_checks = stability_notes + quality_checks
         if repair_notes:
             quality_checks = repair_notes + quality_checks
+        if not is_fresh_mode:
+            st_parts = []
+            if stability_summary["unchanged_count"]:
+                st_parts.append(f"保持原时段 {stability_summary['unchanged_count']} 项")
+            if stability_summary["gentle_compact_count"]:
+                st_parts.append(f"同大时段温和前移 {stability_summary['gentle_compact_count']} 项")
+            if stability_summary["adjusted_count"]:
+                st_parts.append(f"冲突微调 {stability_summary['adjusted_count']} 项")
+            if st_parts:
+                mode_lbl = "全天重排" if full_replan else "稳定微调"
+                quality_checks.insert(0, f"{mode_lbl}：{' · '.join(st_parts)}")
         if parent_week_plan:
             quality_checks.append(f"已承接当周计划「{parent_week_plan['title'][:22]}」上下文对齐优先级")
         if applied_mems:
@@ -828,6 +900,7 @@ class RescheduleMixin:
             "applied_memories": [{"id": m["id"], "rule_text": m["rule_text"]} for m in applied_mems],
             "detected_memories": detected_mems,
             "quality_checks": quality_checks,
+            "stability_summary": stability_summary,
             "fallback_used": False,
             "model_used": model_used,
         }
