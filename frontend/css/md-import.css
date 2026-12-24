@@ -1,0 +1,286 @@
+/* Clotho — Markdown Import Studio Styles */
+
+.mdi-studio {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mdi-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-right: 32px;
+}
+
+.mdi-head h3 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 750;
+  color: var(--text-strong);
+}
+
+.mdi-sub {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.mdi-mode-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+
+.mdi-mode-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.mdi-mode-tab.active {
+  background: var(--text-strong);
+  color: var(--bg);
+}
+
+.mdi-dropzone {
+  border: 1.5px dashed var(--border-strong);
+  border-radius: 14px;
+  padding: 26px 18px;
+  text-align: center;
+  background: var(--surface-subtle);
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.mdi-dropzone:hover,
+.mdi-dropzone.is-dragover {
+  border-color: var(--accent, #2563eb);
+  background: rgba(37, 99, 235, 0.06);
+}
+
+.mdi-dropzone-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+
+.mdi-dropzone-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.mdi-file-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mdi-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 12.5px;
+  color: var(--text-strong);
+}
+
+.mdi-file-chip small {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.mdi-file-chip button {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 13px;
+}
+
+.mdi-options-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+}
+
+.mdi-progress-box {
+  padding: 24px 18px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mdi-progress-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--border-secondary);
+  overflow: hidden;
+}
+
+.mdi-progress-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent, #2563eb);
+  transition: width 0.25s ease;
+}
+
+/* Preview Review Studio */
+.mdi-summary-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.mdi-summary-counts {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.mdi-summary-counts strong {
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.mdi-review-scroll {
+  max-height: 52vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 4px;
+}
+
+.mdi-item-card {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mdi-item-card.is-unchecked {
+  opacity: 0.56;
+}
+
+.mdi-item-card.is-dup {
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.mdi-item-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mdi-item-title-input {
+  flex: 1;
+  min-width: 180px;
+  font-weight: 650;
+  font-size: 13.5px;
+}
+
+.mdi-item-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.mdi-kr-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 14px;
+  border-left: 2px solid var(--border);
+}
+
+.mdi-kr-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.mdi-kr-row .input {
+  font-size: 12.5px;
+  padding: 5px 8px;
+}
+
+.mdi-sticky-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.mdi-success-card {
+  padding: 20px;
+  border-radius: 14px;
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  background: rgba(16, 185, 129, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mdi-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 56vh;
+  overflow-y: auto;
+}
+
+.mdi-history-row {
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}

@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from backend.auth import decode_access_token
 from backend.config import PROJECT_ROOT, settings
 from backend.database import OWNER_USER_ID, db, reset_current_user_id, set_current_user_id
-from backend.routers import agent_router, analytics_router, auth_router, companion_router, feedback_router, life_state_router, planning_router, providers_router, security_ops_router, sync_router, weekly_planner_router
+from backend.routers import agent_router, analytics_router, auth_router, companion_router, feedback_router, life_state_router, md_import_router, planning_router, providers_router, security_ops_router, sync_router, weekly_planner_router
 from backend.services.crypto_vault import crypto_vault
 from backend.services.runtime_logger import runtime_log_manager
 from backend.services.scheduler import sop_scheduler
@@ -295,6 +295,7 @@ app.include_router(auth_router.router)
 app.include_router(providers_router.router)
 app.include_router(planning_router.router)
 app.include_router(weekly_planner_router.router)
+app.include_router(md_import_router.router)
 app.include_router(agent_router.router)
 app.include_router(companion_router.router)
 app.include_router(life_state_router.router)

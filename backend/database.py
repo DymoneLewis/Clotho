@@ -606,7 +606,25 @@ CREATE TABLE IF NOT EXISTS weekly_plan_revisions (
     UNIQUE(weekly_plan_id, version)
 );
 
+CREATE TABLE IF NOT EXISTS md_import_jobs (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL DEFAULT '',
+    source_files_json TEXT NOT NULL DEFAULT '[]',
+    raw_excerpt TEXT NOT NULL DEFAULT '',
+    options_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'running', 'ready', 'committed', 'reverted', 'failed', 'cancelled')),
+    progress INTEGER NOT NULL DEFAULT 0,
+    step TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    model_used TEXT NOT NULL DEFAULT '',
+    parsed_payload_json TEXT NOT NULL DEFAULT '{}',
+    commit_result_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_goals_level_period ON goals(level, period_key);
+CREATE INDEX IF NOT EXISTS idx_md_import_jobs_updated ON md_import_jobs(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_weekly_plans_week ON weekly_plans(week_key, deleted_at, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_weekly_plan_revs ON weekly_plan_revisions(weekly_plan_id, version DESC);
 CREATE INDEX IF NOT EXISTS idx_life_state_date ON life_state_logs(record_date, recorded_at);

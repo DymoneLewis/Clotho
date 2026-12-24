@@ -2166,6 +2166,18 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     body.innerHTML = `
       <div class="card" style="margin-bottom:16px">
         <div class="card-header">
+          <h2 class="card-title">Markdown 文档智能导入 ${renderInfoTip("支持上传多份 .md 文档或粘贴规划笔记，AI 批量拆解为目标、计划与任务")}</h2>
+        </div>
+        <p class="page-sub" style="margin:0 0 12px">
+          将你在 Obsidian、Notion、Typora 或本地撰写的年度规划、学习路线与待办清单导入 Clotho，自动拆分独立目标 OKR、宏观计划草案与可执行任务，先审阅后落盘，并支持一键撤回。
+        </p>
+        <div class="form-row">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-settings-import-md">打开 Markdown 导入工作台</button>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:16px">
+        <div class="card-header">
           <h2 class="card-title">数据导出下载 ${renderInfoTip("一键打包导出，可直接导入 Notion 与 Obsidian")}</h2>
         </div>
         <p class="page-sub" style="margin:0 0 12px">
@@ -2273,6 +2285,17 @@ window.ClothoSettingsUI = function initClothoSettingsUI(ctx) {
     const dowWrap = document.getElementById("bkp-dow-wrap");
     if (freqSel && dowWrap) {
       freqSel.onchange = () => { dowWrap.style.opacity = freqSel.value === "weekly" ? "1" : "0.5"; };
+    }
+
+    const settingsImportBtn = document.getElementById("btn-settings-import-md");
+    if (settingsImportBtn && window.ClothoMdImportUI) {
+      settingsImportBtn.onclick = () =>
+        window.ClothoMdImportUI.openMdImportStudio({
+          defaultScope: "all",
+          onNavigate: (v) => {
+            if (typeof ctx.switchView === "function") ctx.switchView(v);
+          },
+        });
     }
 
     document.querySelectorAll("[data-exp-fmt]").forEach((btn) => {

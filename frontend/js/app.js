@@ -6850,6 +6850,7 @@
             }</p>
           </div>
           <div class="form-row drafts-header-actions">
+            <button type="button" class="btn btn-sm" id="btn-drafts-import-md">导入 MD</button>
             ${
               isAgentMode
                 ? `
@@ -6946,6 +6947,16 @@
         ${state.drafts.length ? `<span class="mobile-drafts-fab-badge">${state.drafts.length}</span>` : ""}
       </button>
     `;
+
+    const btnDraftsImportMd = document.getElementById("btn-drafts-import-md");
+    if (btnDraftsImportMd && window.ClothoMdImportUI) {
+      btnDraftsImportMd.onclick = () =>
+        window.ClothoMdImportUI.openMdImportStudio({
+          defaultScope: "all",
+          onCommitted: () => renderDraftsView(),
+          onNavigate: (v) => switchView(v),
+        });
+    }
 
     // Bind Agent Drawer entry points when in Agent Mode
     if (isAgentMode) {
@@ -7854,6 +7865,7 @@
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8.5V3.5a1 1 0 0 1 1-1h5l5.3 5.3a1.4 1.4 0 0 1 0 2l-3.5 3.5a1.4 1.4 0 0 1-2 0L2.5 8.5z"/><circle cx="5.5" cy="5.5" r="0.9" fill="currentColor" stroke="none"/></svg>
               <span>目标标签 (${curYearTags.length}/12)</span>
             </button>
+            <button class="btn btn-sm" id="btn-goals-import-md">导入 Markdown</button>
             ${
               isAgentMode
                 ? `
@@ -7906,6 +7918,18 @@
     document.getElementById("btn-new-goal").onclick = () =>
       openGoalModal(null, state.goalsFilter === "all" ? "month" : state.goalsFilter);
     document.getElementById("btn-manage-tags").onclick = () => openGoalTagsModal(curYear);
+    const goalsImportMdBtn = document.getElementById("btn-goals-import-md");
+    if (goalsImportMdBtn && window.ClothoMdImportUI) {
+      goalsImportMdBtn.onclick = () =>
+        window.ClothoMdImportUI.openMdImportStudio({
+          defaultScope: "all",
+          onCommitted: () => {
+            state._goalsFetchedAt = 0;
+            renderGoalsView();
+          },
+          onNavigate: (v) => switchView(v),
+        });
+    }
     const annualWizBtn = document.getElementById("btn-annual-wizard");
     if (annualWizBtn) annualWizBtn.onclick = () => openAnnualGoalWizardModal();
     document.getElementById("btn-go-review").onclick = () => switchView("reviews");

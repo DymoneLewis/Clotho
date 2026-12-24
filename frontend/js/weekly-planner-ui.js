@@ -1129,6 +1129,7 @@
               <p class="wp-subtitle">先算 7 天现实时间预算，再按硬约束确定性排程，保护睡眠与固定日程，确认前不覆盖正式安排。</p>
             </div>
             <div class="wp-actions-row">
+              <button type="button" class="btn btn-sm" id="wp-btn-import-md">导入 MD</button>
               <button type="button" class="btn btn-sm" id="wp-btn-profile">计划档案</button>
               <button type="button" class="btn btn-sm" data-wp-add-task="candidate">+ 添加任务</button>
               <button type="button" class="btn btn-sm" id="wp-btn-revs">版本历史 (${ov.revisions_count || 0})</button>
@@ -1247,6 +1248,18 @@
         paintView(container);
       };
     });
+
+    const impBtn = container.querySelector("#wp-btn-import-md");
+    if (impBtn && window.ClothoMdImportUI) {
+      impBtn.onclick = () =>
+        window.ClothoMdImportUI.openMdImportStudio({
+          defaultScope: "all",
+          onCommitted: () => renderWeeklyPlannerView(container),
+          onNavigate: (v) => {
+            if (typeof wpState.onNavigate === "function") wpState.onNavigate(v);
+          },
+        });
+    }
 
     const profBtn = container.querySelector("#wp-btn-profile");
     if (profBtn) profBtn.onclick = () => openProfileModal(container);
