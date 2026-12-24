@@ -36,6 +36,25 @@ router = APIRouter(prefix="/api", tags=["tasks"], dependencies=[Depends(require_
 
 VALID_RECURRENCE_RULES = ("", "daily", "weekdays", "weekends", "weekly")
 VALID_SCHEDULE_MODES = ("exact", "loose")
+VALID_TASK_KINDS = ("must", "goal_advance", "optional", "maintenance")
+
+
+def _normalize_depends_on(raw: Any) -> List[str]:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw or "[]")
+        except Exception:
+            raw = []
+    if not isinstance(raw, list):
+        return []
+    out: List[str] = []
+    seen = set()
+    for x in raw:
+        s = str(x or "").strip()
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out[:12]
 
 
 def _normalize_sub_items(raw: Any) -> List[Dict[str, Any]]:
@@ -70,6 +89,15 @@ def _serialize_task_row(row: Any) -> Dict[str, Any]:
     d["time_slot_label"] = str(d.get("time_slot_label") or "")
     d["sub_items"] = _normalize_sub_items(d.get("sub_items_json") or "[]")
     d["cognitive_load"] = str(d.get("cognitive_load") or "")
+    d["due_date"] = str(d.get("due_date") or "")
+    tk = str(d.get("task_kind") or "goal_advance").strip().lower()
+    d["task_kind"] = tk if tk in VALID_TASK_KINDS else "goal_advance"
+    d["allow_split"] = bool(int(d.get("allow_split") or 0))
+    d["depends_on"] = _normalize_depends_on(d.get("depends_on_json") or "[]")
+    d["is_fixed_event"] = bool(int(d.get("is_fixed_event") or 0))
+    d["is_all_day"] = bool(int(d.get("is_all_day") or 0))
+    d["progress_pct"] = max(0, min(100, int(d.get("progress_pct") or 0)))
+    d["next_action"] = str(d.get("next_action") or "")
     return d
 
 
@@ -233,6 +261,14 @@ class TaskCreate(BaseModel):
     time_slot_label: str = ""
     sub_items: List[Dict[str, Any]] = Field(default_factory=list)
     cognitive_load: str = Field(default="", pattern="^(|low|medium|high)$")
+    due_date: str = ""
+    task_kind: str = Field(default="goal_advance", pattern="^(must|goal_advance|optional|maintenance)$")
+    allow_split: bool = False
+    depends_on: List[str] = Field(default_factory=list)
+    is_fixed_event: bool = False
+    is_all_day: bool = False
+    progress_pct: int = Field(default=0, ge=0, le=100)
+    next_action: str = ""
     sync_targets: Optional[List[str]] = None
 
 
@@ -267,6 +303,14 @@ class TaskPatch(BaseModel):
     time_slot_label: Optional[str] = None
     sub_items: Optional[List[Dict[str, Any]]] = None
     cognitive_load: Optional[str] = Field(default=None, pattern="^(|low|medium|high)$")
+    due_date: Optional[str] = None
+    task_kind: Optional[str] = Field(default=None, pattern="^(must|goal_advance|optional|maintenance)$")
+    allow_split: Optional[bool] = None
+    depends_on: Optional[List[str]] = None
+    is_fixed_event: Optional[bool] = None
+    is_all_day: Optional[bool] = None
+    progress_pct: Optional[int] = Field(default=None, ge=0, le=100)
+    next_action: Optional[str] = None
     continue_date: Optional[str] = None
     continue_start_time: Optional[str] = None
     continue_end_time: Optional[str] = None
@@ -724,6 +768,11 @@ async def create_task(payload: TaskCreate):
     slot_label = (payload.time_slot_label or "").strip()[:40]
     sub_items_norm = _normalize_sub_items(payload.sub_items)
     sub_items_str = json.dumps(sub_items_norm, ensure_ascii=False)
+    depends_on_str = json.dumps(_normalize_depends_on(payload.depends_on), ensure_ascii=False)
+    due_date_val = (payload.due_date or "").strip()[:10]
+    task_kind_val = payload.task_kind if payload.task_kind in VALID_TASK_KINDS else "goal_advance"
+    is_fixed_val = 1 if payload.is_fixed_event else 0
+    is_locked_val = 1 if (payload.is_locked or payload.is_fixed_event) else 0
     with _db_mod.db.session() as conn:
         conn.execute(
             """
@@ -734,9 +783,11 @@ async def create_task(payload: TaskCreate):
                 progress_note, completed_at,
                 recurrence_rule, recurrence_series_id, recurrence_end_date,
                 schedule_mode, time_slot_label, sub_items_json, cognitive_load,
+                due_date, task_kind, allow_split, depends_on_json,
+                is_fixed_event, is_all_day, progress_pct, next_action,
                 goal_id, notion_page_id, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'todo', ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'todo', ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
             """,
             (
                 tid,
@@ -750,7 +801,7 @@ async def create_task(payload: TaskCreate):
                 dur_val,
                 remind_before,
                 remind_at_val,
-                1 if payload.is_locked else 0,
+                is_locked_val,
                 payload.progress_note.strip(),
                 completed_at_val,
                 rec_rule,
@@ -760,6 +811,14 @@ async def create_task(payload: TaskCreate):
                 slot_label,
                 sub_items_str,
                 (payload.cognitive_load or "").strip(),
+                due_date_val,
+                task_kind_val,
+                1 if payload.allow_split else 0,
+                depends_on_str,
+                is_fixed_val,
+                1 if payload.is_all_day else 0,
+                max(0, min(100, int(payload.progress_pct or 0))),
+                (payload.next_action or "").strip()[:240],
                 payload.goal_id,
                 now,
                 now,
@@ -804,17 +863,33 @@ async def update_task(task_id: str, payload: TaskPatch):
             "schedule_mode",
             "time_slot_label",
             "cognitive_load",
+            "due_date",
+            "task_kind",
+            "progress_pct",
+            "next_action",
         ):
             val = getattr(payload, field)
             if val is not None:
                 if field == "completed_at":
                     updates[field] = normalize_completed_at(val)
-                elif field == "recurrence_end_date":
+                elif field in ("recurrence_end_date", "due_date"):
                     updates[field] = str(val).strip()[:10]
+                elif field == "next_action":
+                    updates[field] = str(val).strip()[:240]
                 else:
                     updates[field] = val.strip() if isinstance(val, str) else val
         if payload.is_locked is not None:
             updates["is_locked"] = 1 if payload.is_locked else 0
+        if payload.allow_split is not None:
+            updates["allow_split"] = 1 if payload.allow_split else 0
+        if payload.is_fixed_event is not None:
+            updates["is_fixed_event"] = 1 if payload.is_fixed_event else 0
+            if payload.is_fixed_event and payload.is_locked is None:
+                updates["is_locked"] = 1
+        if payload.is_all_day is not None:
+            updates["is_all_day"] = 1 if payload.is_all_day else 0
+        if payload.depends_on is not None:
+            updates["depends_on_json"] = json.dumps(_normalize_depends_on(payload.depends_on), ensure_ascii=False)
         if payload.sub_items is not None:
             updates["sub_items_json"] = json.dumps(_normalize_sub_items(payload.sub_items), ensure_ascii=False)
         if "recurrence_rule" in updates:

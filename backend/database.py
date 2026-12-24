@@ -149,7 +149,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     remind_before_minutes INTEGER,
     remind_at TEXT NOT NULL DEFAULT '',
     reminder_sent_at TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'todo' CHECK(status IN ('todo', 'in_progress', 'interrupted', 'done', 'deferred_done', 'deferred', 'expired', 'cancelled')),
+    status TEXT NOT NULL DEFAULT 'todo' CHECK(status IN ('todo', 'in_progress', 'interrupted', 'partially_completed', 'done', 'deferred_done', 'deferred', 'skipped', 'expired', 'cancelled')),
     is_locked INTEGER NOT NULL DEFAULT 0,
     defer_reason TEXT NOT NULL DEFAULT '',
     progress_note TEXT NOT NULL DEFAULT '',
@@ -162,6 +162,14 @@ CREATE TABLE IF NOT EXISTS tasks (
     time_slot_label TEXT NOT NULL DEFAULT '',
     sub_items_json TEXT NOT NULL DEFAULT '[]',
     cognitive_load TEXT NOT NULL DEFAULT '',
+    due_date TEXT NOT NULL DEFAULT '',
+    task_kind TEXT NOT NULL DEFAULT 'goal_advance',
+    allow_split INTEGER NOT NULL DEFAULT 0,
+    depends_on_json TEXT NOT NULL DEFAULT '[]',
+    is_fixed_event INTEGER NOT NULL DEFAULT 0,
+    is_all_day INTEGER NOT NULL DEFAULT 0,
+    progress_pct INTEGER NOT NULL DEFAULT 0,
+    next_action TEXT NOT NULL DEFAULT '',
     goal_id TEXT REFERENCES goals(id) ON DELETE SET NULL,
     notion_page_id TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
@@ -556,7 +564,51 @@ CREATE TABLE IF NOT EXISTS state_decision_audits (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS weekly_plans (
+    id TEXT PRIMARY KEY,
+    week_key TEXT NOT NULL,
+    week_start TEXT NOT NULL,
+    week_end TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft', 'active', 'completed', 'archived')),
+    mode TEXT NOT NULL DEFAULT 'normal' CHECK(mode IN ('normal', 'light', 'recovery', 'exploration')),
+    current_version INTEGER NOT NULL DEFAULT 1,
+    planned_minutes INTEGER NOT NULL DEFAULT 0,
+    available_minutes INTEGER NOT NULL DEFAULT 0,
+    budget_json TEXT NOT NULL DEFAULT '{}',
+    rationale TEXT NOT NULL DEFAULT '',
+    risks_json TEXT NOT NULL DEFAULT '[]',
+    conflicts_json TEXT NOT NULL DEFAULT '[]',
+    schedule_items_json TEXT NOT NULL DEFAULT '[]',
+    unscheduled_json TEXT NOT NULL DEFAULT '[]',
+    goals_summary_json TEXT NOT NULL DEFAULT '[]',
+    user_focus TEXT NOT NULL DEFAULT '',
+    model_used TEXT NOT NULL DEFAULT '',
+    source_agent_session_id TEXT NOT NULL DEFAULT '',
+    deleted_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS weekly_plan_revisions (
+    id TEXT PRIMARY KEY,
+    weekly_plan_id TEXT NOT NULL REFERENCES weekly_plans(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft', 'confirmed')),
+    mode TEXT NOT NULL DEFAULT 'normal',
+    snapshot_json TEXT NOT NULL DEFAULT '{}',
+    diff_json TEXT NOT NULL DEFAULT '{}',
+    change_summary TEXT NOT NULL DEFAULT '',
+    change_reason TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'ai' CHECK(source IN ('user', 'ai', 'system')),
+    user_confirmed INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    UNIQUE(weekly_plan_id, version)
+);
+
 CREATE INDEX IF NOT EXISTS idx_goals_level_period ON goals(level, period_key);
+CREATE INDEX IF NOT EXISTS idx_weekly_plans_week ON weekly_plans(week_key, deleted_at, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_weekly_plan_revs ON weekly_plan_revisions(weekly_plan_id, version DESC);
 CREATE INDEX IF NOT EXISTS idx_life_state_date ON life_state_logs(record_date, recorded_at);
 CREATE INDEX IF NOT EXISTS idx_state_audits_date ON state_decision_audits(target_date, created_at);
 CREATE INDEX IF NOT EXISTS idx_kr_goal ON key_results(goal_id);
@@ -634,6 +686,24 @@ DEFAULT_APP_SETTINGS: Dict[str, Any] = {
     "lunch_end": "13:30",
     "evening_break_start": "18:00",
     "evening_break_end": "19:30",
+    "weekly_planner_profile": {
+        "wake_time": "08:00",
+        "sleep_time": "23:30",
+        "work_days": [1, 2, 3, 4, 5],
+        "rest_days": [6, 7],
+        "daily_active_work_hours": 6.0,
+        "rest_day_active_hours": 2.0,
+        "deep_work_windows": [["09:30", "12:00"], ["14:30", "17:00"]],
+        "life_routines": [
+            {"label": "午休与午餐", "start": "12:00", "end": "13:30", "days": [1, 2, 3, 4, 5, 6, 7]},
+            {"label": "晚餐与放松", "start": "18:00", "end": "19:30", "days": [1, 2, 3, 4, 5, 6, 7]},
+        ],
+        "switch_cost_minutes": 10,
+        "daily_buffer_ratio": 0.15,
+        "max_high_cognitive_blocks_per_day": 2,
+        "default_mode": "normal",
+        "preferred_task_slots": {},
+    },
     "life_state_behavior_inference_enabled": True,
     "schedule_rules": {
         "daily": {"enabled": True, "hour": 21, "minute": 30},
@@ -935,6 +1005,14 @@ class Database:
                 ("time_slot_label", "TEXT NOT NULL DEFAULT ''"),
                 ("sub_items_json", "TEXT NOT NULL DEFAULT '[]'"),
                 ("cognitive_load", "TEXT NOT NULL DEFAULT ''"),
+                ("due_date", "TEXT NOT NULL DEFAULT ''"),
+                ("task_kind", "TEXT NOT NULL DEFAULT 'goal_advance'"),
+                ("allow_split", "INTEGER NOT NULL DEFAULT 0"),
+                ("depends_on_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("is_fixed_event", "INTEGER NOT NULL DEFAULT 0"),
+                ("is_all_day", "INTEGER NOT NULL DEFAULT 0"),
+                ("progress_pct", "INTEGER NOT NULL DEFAULT 0"),
+                ("next_action", "TEXT NOT NULL DEFAULT ''"),
             ]
             for col_name, col_def in task_migrations:
                 if col_name not in task_cols:
@@ -1028,7 +1106,7 @@ class Database:
                 if col_name not in rse_cols:
                     conn.execute(f"ALTER TABLE reschedule_events ADD COLUMN {col_name} {col_def}")
 
-            # Upgrade legacy tasks table CHECK constraint if it doesn't yet allow 'interrupted', 'deferred_done', or 'expired'
+            # Upgrade legacy tasks table CHECK constraint if it doesn't yet allow 'interrupted', 'deferred_done', 'expired', 'partially_completed', or 'skipped'
             tasks_sql_row = conn.execute(
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'"
             ).fetchone()
@@ -1037,6 +1115,8 @@ class Database:
                 "'interrupted'" not in tasks_ddl_sql
                 or "'deferred_done'" not in tasks_ddl_sql
                 or "'expired'" not in tasks_ddl_sql
+                or "'partially_completed'" not in tasks_ddl_sql
+                or "'skipped'" not in tasks_ddl_sql
             ):
                 existing_task_cols = [r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()]
                 conn.execute("PRAGMA foreign_keys = OFF;")
@@ -1055,7 +1135,7 @@ class Database:
                         remind_before_minutes INTEGER,
                         remind_at TEXT NOT NULL DEFAULT '',
                         reminder_sent_at TEXT NOT NULL DEFAULT '',
-                        status TEXT NOT NULL DEFAULT 'todo' CHECK(status IN ('todo', 'in_progress', 'interrupted', 'done', 'deferred_done', 'deferred', 'expired', 'cancelled')),
+                        status TEXT NOT NULL DEFAULT 'todo' CHECK(status IN ('todo', 'in_progress', 'interrupted', 'partially_completed', 'done', 'deferred_done', 'deferred', 'skipped', 'expired', 'cancelled')),
                         is_locked INTEGER NOT NULL DEFAULT 0,
                         defer_reason TEXT NOT NULL DEFAULT '',
                         progress_note TEXT NOT NULL DEFAULT '',
@@ -1068,6 +1148,14 @@ class Database:
                         time_slot_label TEXT NOT NULL DEFAULT '',
                         sub_items_json TEXT NOT NULL DEFAULT '[]',
                         cognitive_load TEXT NOT NULL DEFAULT '',
+                        due_date TEXT NOT NULL DEFAULT '',
+                        task_kind TEXT NOT NULL DEFAULT 'goal_advance',
+                        allow_split INTEGER NOT NULL DEFAULT 0,
+                        depends_on_json TEXT NOT NULL DEFAULT '[]',
+                        is_fixed_event INTEGER NOT NULL DEFAULT 0,
+                        is_all_day INTEGER NOT NULL DEFAULT 0,
+                        progress_pct INTEGER NOT NULL DEFAULT 0,
+                        next_action TEXT NOT NULL DEFAULT '',
                         goal_id TEXT REFERENCES goals(id) ON DELETE SET NULL,
                         notion_page_id TEXT NOT NULL DEFAULT '',
                         created_at TEXT NOT NULL,
@@ -1082,7 +1170,9 @@ class Database:
                     "status", "is_locked", "defer_reason", "progress_note",
                     "completed_at", "deleted_at", "recurrence_rule", "recurrence_series_id",
                     "recurrence_end_date", "schedule_mode", "time_slot_label", "sub_items_json",
-                    "cognitive_load", "goal_id", "notion_page_id", "created_at", "updated_at",
+                    "cognitive_load", "due_date", "task_kind", "allow_split", "depends_on_json",
+                    "is_fixed_event", "is_all_day", "progress_pct", "next_action",
+                    "goal_id", "notion_page_id", "created_at", "updated_at",
                 ]
                 copy_cols = [c for c in target_cols if c in existing_task_cols]
                 col_csv = ", ".join(copy_cols)

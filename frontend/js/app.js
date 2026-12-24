@@ -40,6 +40,7 @@
 
   const VALID_VIEWS = new Set([
     "today",
+    "weekly_planner",
     "life_state",
     "drafts",
     "goals",
@@ -2687,7 +2688,7 @@
   }
 
   // ---------- Navigation ----------
-  const VIEW_NAV_ORDER = ["today", "life_state", "drafts", "goals", "dashboard", "reviews", "growth", "trash", "guide", "feedback", "settings"];
+  const VIEW_NAV_ORDER = ["today", "weekly_planner", "life_state", "drafts", "goals", "dashboard", "reviews", "growth", "trash", "guide", "feedback", "settings"];
   let _activeViewPushCleanup = null;
 
   function _clearActiveViewPush() {
@@ -2825,6 +2826,12 @@
       } else if (viewName === "today") {
         await renderTodayView(navCtx);
         if (isAgentChatModule) mountEdgeReturnBookmark("today");
+      } else if (viewName === "weekly_planner") {
+        if (window.ClothoWeeklyPlannerUI) {
+          await window.ClothoWeeklyPlannerUI.renderWeeklyPlannerView(container, {
+            onNavigate: switchView,
+          });
+        }
       } else if (viewName === "life_state") {
         if (window.ClothoLifeStateUI) {
           await window.ClothoLifeStateUI.renderLifeStateView(container, {

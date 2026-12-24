@@ -4,6 +4,8 @@
 
   const VIEW_TITLES = {
     today: "日程安排",
+    weekly_planner: "周计划",
+    life_state: "生活状态",
     drafts: "计划拟定",
     goals: "目标制定",
     dashboard: "执行看板",
@@ -26,7 +28,9 @@
     todo: "未开始",
     in_progress: "进行中",
     interrupted: "被打断",
+    partially_completed: "部分完成",
     deferred: "已延期",
+    skipped: "已跳过",
     expired: "已过期",
     deferred_done: "延期完成",
     done: "已完成",
