@@ -962,13 +962,15 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
     const defDone = Number(metrics.deferred_done_tasks || 0);
     const interrupted = Number(metrics.interrupted_tasks || 0);
     const deferred = Number(metrics.deferred_tasks || 0);
+    const expiredItems = Array.isArray(metrics.expired_items) ? metrics.expired_items : [];
+    const expired = Number(metrics.expired_tasks ?? expiredItems.length ?? 0);
     const compRate = Math.max(0, Math.min(100, Number(metrics.completion_rate ?? activeRev.completion_rate ?? 0)));
     const p0Rate = Math.max(0, Math.min(100, Number(metrics.p0_rate ?? activeRev.p0_rate ?? 0)));
     const p0Comp = Number(metrics.p0_completed || 0);
     const p0Total = Number(metrics.p0_total || 0);
     const focusMin = Number(metrics.focus_minutes || 0);
     const focusHours = (focusMin / 60).toFixed(1);
-    const otherOpen = Math.max(0, total - done - interrupted - deferred);
+    const otherOpen = Math.max(0, total - done - interrupted - deferred - expired);
 
     const ra = (metrics && typeof metrics.reschedule_analytics === "object" && metrics.reschedule_analytics) || {};
     const totalResched = Number(ra.total_events || 0);
@@ -989,15 +991,44 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
           ${done > 0 ? `<span class="seg-done" style="width:${pctOf(done)}%" title="已完成 ${done} 项"></span>` : ""}
           ${interrupted > 0 ? `<span class="seg-int" style="width:${pctOf(interrupted)}%" title="被打断 ${interrupted} 项"></span>` : ""}
           ${deferred > 0 ? `<span class="seg-def" style="width:${pctOf(deferred)}%" title="已顺延 ${deferred} 项"></span>` : ""}
-          ${otherOpen > 0 ? `<span class="seg-open" style="width:${pctOf(otherOpen)}%" title="未完成 ${otherOpen} 项"></span>` : ""}
+          ${expired > 0 ? `<span class="seg-exp" style="width:${pctOf(expired)}%" title="已过期 ${expired} 项"></span>` : ""}
+          ${otherOpen > 0 ? `<span class="seg-open" style="width:${pctOf(otherOpen)}%" title="待推进 ${otherOpen} 项"></span>` : ""}
         </div>
         <div class="rev-status-legend">
           <span><i class="dot-done"></i>已完成 <strong>${done}</strong>${defDone ? `（含延期完成 ${defDone}）` : ""}</span>
           <span><i class="dot-int"></i>被打断 <strong>${interrupted}</strong></span>
           <span><i class="dot-def"></i>已顺延 <strong>${deferred}</strong></span>
+          ${expired > 0 ? `<span><i class="dot-exp"></i>已过期 <strong>${expired}</strong></span>` : ""}
           <span><i class="dot-open"></i>待推进 <strong>${otherOpen}</strong></span>
         </div>`
       : `<div class="rev-empty-inline">本周期暂无任务排期数据</div>`;
+
+    const expiredCardHtml = expiredItems.length
+      ? `
+      <div class="rev-resched-visual-card" id="rev-sec-expired">
+        <div class="rev-section-head" style="margin-bottom:10px">
+          <div class="rev-section-title">已过期未启动事项 ${renderInfoTip("次日 0 点仍处于未开始状态的日程会自动归类为已过期并纳入周期复盘")}</div>
+          <span class="badge badge-expired">${expired} 项已过期</span>
+        </div>
+        <div class="rev-resched-list">
+          ${expiredItems
+            .slice(0, 15)
+            .map((ex) => {
+              const slot = ex.start_time && ex.end_time ? `${ex.start_time}–${ex.end_time}` : "";
+              return `
+                <div class="rev-resched-row">
+                  <div class="rev-resched-row-top">
+                    <span class="rev-resched-date">${escapeHtml(ex.scheduled_date || "")}${slot ? ` ${escapeHtml(slot)}` : ""}</span>
+                    <span class="badge badge-${escapeHtml(ex.priority || "P1")}">${escapeHtml(ex.priority || "P1")}</span>
+                    <span class="badge badge-expired">已过期</span>
+                  </div>
+                  <div class="rev-resched-row-desc">${escapeHtml(ex.title || "")}</div>
+                </div>`;
+            })
+            .join("")}
+        </div>
+      </div>`
+      : "";
 
     const reschedItemsHtml = (() => {
       if (!totalResched && !deferReasons.length && !recentEvents.length) {
@@ -1089,6 +1120,7 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
         </div>
         ${reschedItemsHtml}
       </div>
+      ${expiredCardHtml}
     `;
   }
 
@@ -1455,6 +1487,7 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
       todo: 0,
       deferred: 0,
       interrupted: 0,
+      expired: 0,
     };
     activeTasks.forEach((t) => {
       const st = t.status || "todo";
@@ -1492,7 +1525,11 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
         { label: "按时完成", value: `${statusCounts.done} 项`, tone: "green" },
         { label: "延期完成", value: `${statusCounts.deferred_done} 项`, tone: "purple" },
         { label: "待办 / 进行中", value: `${statusCounts.todo + statusCounts.in_progress} 项`, tone: "blue" },
-        { label: "打断 / 顺延", value: `${statusCounts.interrupted + statusCounts.deferred} 项`, tone: statusCounts.interrupted + statusCounts.deferred > 0 ? "amber" : "neutral" },
+        {
+          label: statusCounts.expired > 0 ? "打断 / 顺延 / 过期" : "打断 / 顺延",
+          value: `${statusCounts.interrupted + statusCounts.deferred + statusCounts.expired} 项`,
+          tone: statusCounts.interrupted + statusCounts.deferred + statusCounts.expired > 0 ? "amber" : "neutral",
+        },
       ];
     } else {
       const activeDays = Math.max(1, trend.length);
@@ -1541,6 +1578,7 @@ window.ClothoAnalyticsUI = function initClothoAnalyticsUI(ctx) {
       { key: "todo", label: "待开始", color: "var(--border-strong)" },
       { key: "deferred", label: "已顺延", color: "var(--pill-amber-text)" },
       { key: "interrupted", label: "已打断", color: "var(--danger)" },
+      { key: "expired", label: "已过期", color: "#dc2626" },
     ];
     const mixActive = mixDefs
       .map((def) => ({

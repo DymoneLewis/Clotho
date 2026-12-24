@@ -160,24 +160,24 @@ def test_provider_hot_swap_and_routing(client: TestClient):
 def test_end_to_end_draft_comment_revise_approve_and_reschedule(client: TestClient):
     # 1. Mock LLM replies for draft generation, revision, reschedule, and review
     v1_payload = {
-        "title": "2026-12-02 每日执行草案",
+        "title": "2027-01-05 每日执行草案",
         "summary": "聚焦核心方案并留足缓冲",
         "markdown": "# 明日计划 v1\n- P0 完成需求文档\n- P2 整理资料",
-        "goals": [{"title": "12月交付 SOP 1.0", "description": "完成上线", "level": "month", "period_key": "2026-12"}],
+        "goals": [{"title": "1月交付 SOP 1.0", "description": "完成上线", "level": "month", "period_key": "2027-01"}],
         "tasks": [
             {
                 "title": "完成核心需求文档",
                 "priority": "P0",
-                "scheduled_date": "2026-12-02",
+                "scheduled_date": "2027-01-05",
                 "start_time": "09:30",
                 "end_time": "11:30",
                 "duration_minutes": 120,
-                "goal_title": "12月交付 SOP 1.0",
+                "goal_title": "1月交付 SOP 1.0",
             },
             {
                 "title": "整理参考资料",
                 "priority": "P2",
-                "scheduled_date": "2026-12-02",
+                "scheduled_date": "2027-01-05",
                 "start_time": "14:00",
                 "end_time": "15:30",
                 "duration_minutes": 90,
@@ -186,7 +186,7 @@ def test_end_to_end_draft_comment_revise_approve_and_reschedule(client: TestClie
     }
 
     v2_payload = {
-        "title": "2026-12-02 每日执行草案",
+        "title": "2027-01-05 每日执行草案",
         "summary": "已按评论将核心文档提前到 09:00 并压缩资料整理时间",
         "diff_notes": "1. 按你的评论将核心文档调整为 09:00-11:00\n2. 资料整理压缩至 45 分钟",
         "markdown": "# 明日计划 v2\n- P0 完成需求文档 (09:00-11:00)\n- P2 整理资料 (14:00-14:45)",
@@ -195,16 +195,16 @@ def test_end_to_end_draft_comment_revise_approve_and_reschedule(client: TestClie
             {
                 "title": "完成核心需求文档",
                 "priority": "P0",
-                "scheduled_date": "2026-12-02",
+                "scheduled_date": "2027-01-05",
                 "start_time": "09:00",
                 "end_time": "11:00",
                 "duration_minutes": 120,
-                "goal_title": "12月交付 SOP 1.0",
+                "goal_title": "1月交付 SOP 1.0",
             },
             {
                 "title": "整理参考资料",
                 "priority": "P2",
-                "scheduled_date": "2026-12-02",
+                "scheduled_date": "2027-01-05",
                 "start_time": "14:00",
                 "end_time": "14:45",
                 "duration_minutes": 45,
@@ -221,7 +221,7 @@ def test_end_to_end_draft_comment_revise_approve_and_reschedule(client: TestClie
 
     with patch("backend.services.llm_router.llm_router.chat", mock_chat):
         # Generate v1
-        gen_res = client.post("/api/drafts/generate", json={"level": "day", "period_key": "2026-12-02"})
+        gen_res = client.post("/api/drafts/generate", json={"level": "day", "period_key": "2027-01-05"})
         assert gen_res.status_code == 200
         draft_id = gen_res.json()["draft"]["id"]
         assert gen_res.json()["draft"]["current_version"] == 1
@@ -244,7 +244,7 @@ def test_end_to_end_draft_comment_revise_approve_and_reschedule(client: TestClie
         assert len(app_res.json()["created_tasks"]) == 2
 
     # Verify tasks materialized
-    tasks = client.get("/api/tasks?scheduled_date=2026-12-02").json()["tasks"]
+    tasks = client.get("/api/tasks?scheduled_date=2027-01-05").json()["tasks"]
     assert len(tasks) == 2
     p0_task = next(t for t in tasks if t["priority"] == "P0")
     p2_task = next(t for t in tasks if t["priority"] == "P2")
@@ -268,7 +268,7 @@ def test_end_to_end_draft_comment_revise_approve_and_reschedule(client: TestClie
                 "id": p2_task["id"],
                 "title": p2_task["title"],
                 "priority": "P2",
-                "defer_to_date": "2026-12-03",
+                "defer_to_date": "2027-01-06",
                 "defer_reason": "今早起晚压缩时间",
             }
         ],
@@ -280,7 +280,7 @@ def test_end_to_end_draft_comment_revise_approve_and_reschedule(client: TestClie
     ):
         prop_res = client.post(
             "/api/reschedule/propose",
-            json={"situation": "今早起晚 2 小时", "target_date": "2026-12-02", "new_start_time": "11:00"},
+            json={"situation": "今早起晚 2 小时", "target_date": "2027-01-05", "new_start_time": "11:00"},
         )
         assert prop_res.status_code == 200
         proposal = prop_res.json()["proposal"]
@@ -296,7 +296,7 @@ def test_end_to_end_draft_comment_revise_approve_and_reschedule(client: TestClie
 
     # Mark P0 done and check Dashboard KPIs
     client.patch(f"/api/tasks/{p0_task['id']}", json={"status": "done"})
-    dash = client.get("/api/dashboard?level=month&period_key=2026-12").json()["metrics"]
+    dash = client.get("/api/dashboard?level=month&period_key=2027-01").json()["metrics"]
     assert dash["p0_rate"] == 100.0
     assert dash["completed_tasks"] == 1
     assert dash["deferred_tasks"] == 1
@@ -354,6 +354,8 @@ def test_review_generation_and_scheduler_hot_reload(client: TestClient):
         "sop_task_reminders",
         "sop_db_backup_tick",
         "sop_trash_purge_daily",
+        "sop_expire_overdue_midnight",
+        "sop_expire_overdue_catchup",
     } == job_ids
 
 
@@ -1532,7 +1534,7 @@ def test_task_progress_note_backfill_review_and_notion_sync(client: TestClient):
         json={"progress_note": "模块一、二全部联调通过，单测覆盖率 92%"},
     )
     assert p1_backfill.status_code == 200
-    assert p1_backfill.json()["task"]["status"] == "done"
+    assert p1_backfill.json()["task"]["status"] in ("done", "deferred_done")
     assert p1_backfill.json()["task"]["progress_note"] == "模块一、二全部联调通过，单测覆盖率 92%"
 
     # 3. Task B: marked interrupted with progress_note

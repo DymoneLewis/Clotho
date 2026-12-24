@@ -270,12 +270,12 @@ window.ClothoLifeStateUI = (() => {
         <div class="form-row ls-modal-foot">
           <button type="button" class="btn btn-ghost btn-sm" id="btn-ls-cancel">取消</button>
           <div class="form-row" style="gap:8px;margin-left:auto">
-            <button type="button" class="btn btn-sm" id="btn-ls-save-only">${isEdit ? "保存修改" : "仅保存状态"}</button>
             ${
               isEdit
                 ? ""
-                : `<button type="button" class="btn btn-primary btn-sm" id="btn-ls-save-eval">保存并评估今日排期</button>`
+                : `<button type="button" class="btn btn-sm" id="btn-ls-save-eval">保存并评估今日排期</button>`
             }
+            <button type="button" class="btn btn-primary btn-sm" id="btn-ls-save-only">${isEdit ? "保存修改" : "仅保存状态"}</button>
           </div>
         </div>
       </div>

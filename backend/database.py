@@ -149,7 +149,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     remind_before_minutes INTEGER,
     remind_at TEXT NOT NULL DEFAULT '',
     reminder_sent_at TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'todo' CHECK(status IN ('todo', 'in_progress', 'interrupted', 'done', 'deferred_done', 'deferred', 'cancelled')),
+    status TEXT NOT NULL DEFAULT 'todo' CHECK(status IN ('todo', 'in_progress', 'interrupted', 'done', 'deferred_done', 'deferred', 'expired', 'cancelled')),
     is_locked INTEGER NOT NULL DEFAULT 0,
     defer_reason TEXT NOT NULL DEFAULT '',
     progress_note TEXT NOT NULL DEFAULT '',
@@ -1028,12 +1028,17 @@ class Database:
                 if col_name not in rse_cols:
                     conn.execute(f"ALTER TABLE reschedule_events ADD COLUMN {col_name} {col_def}")
 
-            # Upgrade legacy tasks table CHECK constraint if it doesn't yet allow 'interrupted' or 'deferred_done'
+            # Upgrade legacy tasks table CHECK constraint if it doesn't yet allow 'interrupted', 'deferred_done', or 'expired'
             tasks_sql_row = conn.execute(
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'"
             ).fetchone()
             tasks_ddl_sql = (tasks_sql_row["sql"] or "") if tasks_sql_row else ""
-            if tasks_sql_row and ("'interrupted'" not in tasks_ddl_sql or "'deferred_done'" not in tasks_ddl_sql):
+            if tasks_sql_row and (
+                "'interrupted'" not in tasks_ddl_sql
+                or "'deferred_done'" not in tasks_ddl_sql
+                or "'expired'" not in tasks_ddl_sql
+            ):
+                existing_task_cols = [r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()]
                 conn.execute("PRAGMA foreign_keys = OFF;")
                 conn.execute(
                     """
@@ -1050,10 +1055,19 @@ class Database:
                         remind_before_minutes INTEGER,
                         remind_at TEXT NOT NULL DEFAULT '',
                         reminder_sent_at TEXT NOT NULL DEFAULT '',
-                        status TEXT NOT NULL DEFAULT 'todo' CHECK(status IN ('todo', 'in_progress', 'interrupted', 'done', 'deferred_done', 'deferred', 'cancelled')),
+                        status TEXT NOT NULL DEFAULT 'todo' CHECK(status IN ('todo', 'in_progress', 'interrupted', 'done', 'deferred_done', 'deferred', 'expired', 'cancelled')),
                         is_locked INTEGER NOT NULL DEFAULT 0,
                         defer_reason TEXT NOT NULL DEFAULT '',
                         progress_note TEXT NOT NULL DEFAULT '',
+                        completed_at TEXT NOT NULL DEFAULT '',
+                        deleted_at TEXT NOT NULL DEFAULT '',
+                        recurrence_rule TEXT NOT NULL DEFAULT '',
+                        recurrence_series_id TEXT NOT NULL DEFAULT '',
+                        recurrence_end_date TEXT NOT NULL DEFAULT '',
+                        schedule_mode TEXT NOT NULL DEFAULT 'exact',
+                        time_slot_label TEXT NOT NULL DEFAULT '',
+                        sub_items_json TEXT NOT NULL DEFAULT '[]',
+                        cognitive_load TEXT NOT NULL DEFAULT '',
                         goal_id TEXT REFERENCES goals(id) ON DELETE SET NULL,
                         notion_page_id TEXT NOT NULL DEFAULT '',
                         created_at TEXT NOT NULL,
@@ -1061,14 +1075,17 @@ class Database:
                     )
                     """
                 )
-                cols = [
+                target_cols = [
                     "id", "title", "description", "priority", "plan_level",
                     "scheduled_date", "start_time", "end_time", "duration_minutes",
                     "remind_before_minutes", "remind_at", "reminder_sent_at",
-                    "status", "is_locked", "defer_reason", "progress_note", "goal_id",
-                    "notion_page_id", "created_at", "updated_at",
+                    "status", "is_locked", "defer_reason", "progress_note",
+                    "completed_at", "deleted_at", "recurrence_rule", "recurrence_series_id",
+                    "recurrence_end_date", "schedule_mode", "time_slot_label", "sub_items_json",
+                    "cognitive_load", "goal_id", "notion_page_id", "created_at", "updated_at",
                 ]
-                col_csv = ", ".join(cols)
+                copy_cols = [c for c in target_cols if c in existing_task_cols]
+                col_csv = ", ".join(copy_cols)
                 conn.execute(f"INSERT INTO tasks_new ({col_csv}) SELECT {col_csv} FROM tasks")
                 conn.execute("DROP TABLE tasks")
                 conn.execute("ALTER TABLE tasks_new RENAME TO tasks")

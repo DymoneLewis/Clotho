@@ -152,7 +152,7 @@ def resolve_reschedule_window_start(
     if parsed_text_start:
         return parsed_text_start
 
-    if target_date > today_str:
+    if target_date != today_str:
         return ws
 
     if target_date == today_str and now_min < ws_min:
@@ -982,7 +982,7 @@ class RescheduleMixin:
                         pass
                 new_date = t.get("scheduled_date", "")
                 new_status = (t.get("new_status") or t.get("status") or "").strip()
-                valid_statuses = ("todo", "in_progress", "interrupted", "done", "deferred_done", "deferred", "cancelled")
+                valid_statuses = ("todo", "in_progress", "interrupted", "done", "deferred_done", "deferred", "expired", "cancelled")
                 existing_row = conn.execute(
                     "SELECT remind_before_minutes, status FROM tasks WHERE id = ?", (tid,)
                 ).fetchone()

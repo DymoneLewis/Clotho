@@ -27,6 +27,7 @@
     in_progress: "进行中",
     interrupted: "被打断",
     deferred: "已延期",
+    expired: "已过期",
     deferred_done: "延期完成",
     done: "已完成",
   };

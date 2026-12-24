@@ -959,6 +959,7 @@
     renderScheduleTimelineHtml: (...args) => renderScheduleTimelineHtml(...args),
     renderTaskRow: (...args) => renderTaskRow(...args),
     bindTaskRowEvents: (...args) => bindTaskRowEvents(...args),
+    openProgressNoteModal: (...args) => openProgressNoteModal(...args),
     updateTimelineNowIndicator: (...args) => updateTimelineNowIndicator(...args),
     openCreateTaskModal: (...args) => openCreateTaskModal(...args),
     renderDraftDetailHtml: (...args) => renderDraftDetailHtml(...args),
@@ -3696,6 +3697,119 @@
   }
 
   const PROGRESS_REQUIRED_STATUSES = new Set(["done", "deferred_done", "interrupted", "deferred"]);
+  const USER_SELECTABLE_TASK_STATUSES = ["todo", "in_progress", "interrupted", "deferred", "done"];
+
+  function buildTaskStatusOptions(currentStatus) {
+    const opts = [];
+    if (currentStatus && !USER_SELECTABLE_TASK_STATUSES.includes(currentStatus)) {
+      opts.push({ value: currentStatus, label: TASK_STATUS_CN[currentStatus] || currentStatus, disabled: true });
+    }
+    USER_SELECTABLE_TASK_STATUSES.forEach((s) => {
+      opts.push({ value: s, label: TASK_STATUS_CN[s] || s, disabled: false });
+    });
+    return opts;
+  }
+
+  function renderTaskStatusOptionsHtml(currentStatus) {
+    return buildTaskStatusOptions(currentStatus)
+      .map(
+        (o) =>
+          `<option value="${escapeHtml(o.value)}" ${currentStatus === o.value ? "selected" : ""} ${o.disabled ? "disabled" : ""}>${escapeHtml(o.label)}</option>`
+      )
+      .join("");
+  }
+
+  function _parseHmMinutes(hm) {
+    const raw = String(hm || "").trim();
+    if (!raw || !raw.includes(":")) return null;
+    const [h, m] = raw.split(":").map(Number);
+    if (Number.isNaN(h) || Number.isNaN(m) || h < 0 || h > 23 || m < 0 || m > 59) return null;
+    return h * 60 + m;
+  }
+
+  function _formatHmMinutes(totalMin) {
+    const clamped = Math.max(0, Math.min(23 * 60 + 59, Math.round(totalMin)));
+    const h = Math.floor(clamped / 60);
+    const m = clamped % 60;
+    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+  }
+
+  /**
+   * Check whether completing `task` right now deviates from its planned completion time.
+   * Mirrors backend `is_completion_mismatched_with_plan`:
+   * - Different date than scheduled_date -> mismatched
+   * - Same date & past planned_end + 5m OR before planned_start -> mismatched
+   */
+  function checkCompletionTimingMismatch(task, graceMinutes = 5) {
+    const schedDate = String((task && task.scheduled_date) || "").trim().slice(0, 10);
+    const nowDate = todayStr(0);
+    const nowHm = nowHHMM();
+    const nowMin = _parseHmMinutes(nowHm);
+    if (!schedDate || nowMin == null) {
+      return { mismatched: false, reason: "", plannedLabel: "", nowLabel: `${nowDate} ${nowHm}` };
+    }
+    const startStr = String((task && task.start_time) || "").trim();
+    const endStr = String((task && task.end_time) || "").trim();
+    const sMin = _parseHmMinutes(startStr);
+    let eMin = _parseHmMinutes(endStr);
+    if (eMin == null && sMin != null) {
+      eMin = Math.min(23 * 60 + 59, sMin + Math.max(5, Number((task && task.duration_minutes) || 30)));
+    }
+    const plannedLabel = eMin != null
+      ? `${schedDate} ${sMin != null ? `${_formatHmMinutes(sMin)}–` : ""}${_formatHmMinutes(eMin)}`
+      : schedDate;
+    const nowLabel = `${nowDate} ${nowHm}`;
+
+    if (nowDate > schedDate) {
+      return { mismatched: true, reason: `原计划日期为 ${schedDate}，当前已跨日`, plannedLabel, nowLabel };
+    }
+    if (nowDate < schedDate) {
+      return { mismatched: true, reason: `原计划日期为 ${schedDate}，当前早于计划日期`, plannedLabel, nowLabel };
+    }
+    if (eMin != null && nowMin > eMin + graceMinutes) {
+      return { mismatched: true, reason: `晚于计划完成时刻 ${_formatHmMinutes(eMin)}`, plannedLabel, nowLabel };
+    }
+    if (sMin != null && nowMin < sMin) {
+      return { mismatched: true, reason: `早于计划开始时刻 ${_formatHmMinutes(sMin)}`, plannedLabel, nowLabel };
+    }
+    return { mismatched: false, reason: "", plannedLabel, nowLabel };
+  }
+
+  function computeDefaultContinuationSlot(task) {
+    const nowHm = nowHHMM();
+    const nowMin = _parseHmMinutes(nowHm) ?? 10 * 60;
+    const dur = Math.max(15, Math.min(240, Number((task && task.duration_minutes) || 45)));
+    // Round up to next 5-minute mark; if already late (>= 21:00), default to tomorrow 09:30
+    const rounded = Math.ceil((nowMin + 5) / 5) * 5;
+    if (rounded + dur <= 22 * 60 + 30 && nowMin < 21 * 60) {
+      return {
+        date: todayStr(0),
+        start: _formatHmMinutes(rounded),
+        end: _formatHmMinutes(rounded + dur),
+        duration: dur,
+      };
+    }
+    return {
+      date: todayStr(1),
+      start: "09:30",
+      end: _formatHmMinutes(9 * 60 + 30 + dur),
+      duration: dur,
+    };
+  }
+
+  function computeDefaultActualExecSegment(task) {
+    const nowDate = todayStr(0);
+    const nowHm = nowHHMM();
+    const nowMin = _parseHmMinutes(nowHm) ?? 10 * 60;
+    const dur = Math.max(10, Math.min(240, Number((task && task.duration_minutes) || 45)));
+    const endMin = Math.max(15, nowMin);
+    const startMin = Math.max(0, endMin - dur);
+    return {
+      date: nowDate,
+      start: _formatHmMinutes(startMin < endMin ? startMin : Math.max(0, endMin - 15)),
+      end: _formatHmMinutes(endMin),
+    };
+  }
 
   function playFocusTicketTearAnimation(taskId) {
     const card = document.querySelector(`.agent-now-focus-bar[data-focus-task-id="${CSS.escape(String(taskId || ""))}"]`);
@@ -3709,36 +3823,43 @@
     const isBackfill = Boolean(opts.isBackfill);
     const withDeferDate = Boolean(opts.withDeferDate);
     const hasExisting = Boolean((task.progress_note || "").trim());
-    const stLabel = TASK_STATUS_CN[targetStatus] || targetStatus;
+
+    // Requirement 3: When clicking "已完成" (done), auto-detect timing mismatch -> auto-classify as "延期完成" & require actual execution time!
+    const completionMismatch =
+      !isBackfill && targetStatus === "done" ? checkCompletionTimingMismatch(task) : { mismatched: false, reason: "", plannedLabel: "", nowLabel: "" };
+    const effectiveStatus = completionMismatch.mismatched ? "deferred_done" : targetStatus;
+    const requireActualExec = !isBackfill && effectiveStatus === "deferred_done";
+    const isInterruptedTransition = !isBackfill && effectiveStatus === "interrupted";
+    const isDeferTransition = !isBackfill && effectiveStatus === "deferred";
+
+    const stLabel = TASK_STATUS_CN[effectiveStatus] || effectiveStatus;
     const modalTitle = isBackfill
       ? `${hasExisting ? "编辑" : "补录"}日程进展`
-      : targetStatus === "done"
+      : effectiveStatus === "done"
       ? "完成日程 · 填写进展"
-      : targetStatus === "deferred_done"
-      ? "延期完成日程 · 填写进展"
-      : targetStatus === "interrupted"
-      ? "日程被打断 · 填写进展"
+      : effectiveStatus === "deferred_done"
+      ? "完成日程 · 填写实际执行时间与进展"
+      : effectiveStatus === "interrupted"
+      ? "日程被打断 · 选择继续执行时间"
       : "日程延期 · 填写进展";
     const placeholderMap = {
       done: "例：已完成接口联调并通过 3 个核心用例，文档已同步更新…",
-      deferred_done: "例：虽较原计划延期，但现已全部完成交付并通过验收，附原因与成果…",
-      interrupted: "例：已完成前 60%（初稿写完），因突发线上问题中断，剩余部分待续…",
+      deferred_done: "例：虽较原计划时段有出入，但已完成全部交付并通过验收…",
+      interrupted: "例：已完成前 60%（初稿写完），因突发急事中断，已安排后续时段续做…",
       deferred: "例：已梳理完需求清单，因外部依赖未就绪顺延至明日继续…",
     };
-    const isDeferTransition = targetStatus === "deferred" && !isBackfill;
-    const isDeferredDone = targetStatus === "deferred_done";
     const defaultDeferDate = withDeferDate ? todayStr(1) : task.scheduled_date || state.selectedDate || todayStr(1);
-    const existingComp = (task.completed_at || "").trim().replace("T", " ");
-    const initDoneDate = existingComp.length >= 10 ? existingComp.slice(0, 10) : todayStr(0);
-    const initDoneTime = existingComp.length >= 16 ? existingComp.slice(11, 16) : nowHHMM();
+    const defaultCont = isInterruptedTransition ? computeDefaultContinuationSlot(task) : null;
+    const existingExecCount = Number(task.execution_logs_count || 0);
+    const existingExecMins = Number(task.actual_duration_minutes || 0);
     const confirmLabel = isBackfill
-      ? "保存进展并同步 Notion"
-      : targetStatus === "done"
+      ? "保存进展"
+      : effectiveStatus === "done"
       ? "确认完成并保存进展"
-      : targetStatus === "deferred_done"
-      ? "确认延期完成并保存进展"
-      : targetStatus === "interrupted"
-      ? "确认被打断并保存进展"
+      : effectiveStatus === "deferred_done"
+      ? "保存实际时间并记为延期完成"
+      : effectiveStatus === "interrupted"
+      ? "确认打断并安排续做日程"
       : "确认延期并保存进展";
 
     const cancelAndClose = () => {
@@ -3750,29 +3871,76 @@
       <div class="card-header">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <h2 class="card-title">${escapeHtml(modalTitle)}</h2>
-          <span class="badge badge-${escapeHtml(targetStatus)}">${escapeHtml(stLabel)}</span>
+          <span class="badge badge-${escapeHtml(effectiveStatus)}">${escapeHtml(stLabel)}</span>
         </div>
         ${CLOSE_ICON_BTN}
       </div>
       <div style="font-size:13.5px;font-weight:500;color:var(--text-strong);margin-bottom:10px">
         ${escapeHtml(task.title)}
       </div>
-      <div class="notion-callout blue" style="margin-bottom:14px;padding:10px 12px">
-        <div class="callout-content" style="font-size:12.5px;color:var(--text-muted)">
-          进展记录将同步至 Notion，并在周期复盘与 OKR / KR 进度评估时作为核心事实依据。
-        </div>
-      </div>
       ${
-        isDeferredDone
+        requireActualExec
           ? `
-        <div class="form-row form-row-fields">
-          <div class="form-group">
-            <label class="field-label">实际完成日期 <span style="color:var(--accent-red, #e11d48)">*</span></label>
-            <div id="pn-done-date-slot"></div>
+        <div class="notion-callout yellow" style="margin-bottom:14px;padding:10px 12px">
+          <div class="callout-content" style="font-size:12.5px;line-height:1.55">
+            <strong>系统自动判定为「延期完成」</strong>：当前完成时间（${escapeHtml(completionMismatch.nowLabel)}）与原计划完成时间（${escapeHtml(completionMismatch.plannedLabel)}）存在出入，请填写本次<strong>实际执行时间</strong>（必填，支持添加多段）。
           </div>
-          <div class="form-group">
-            <label class="field-label">实际完成时刻 <span style="color:var(--accent-red, #e11d48)">*</span></label>
-            <div id="pn-done-time-slot"></div>
+        </div>
+        <div class="pn-subpanel" id="pn-exec-wrap">
+          <div class="pn-subpanel-head">
+            <span class="pn-subpanel-title">实际执行时间 <span style="color:var(--accent-red, #e11d48)">*</span></span>
+            <button type="button" class="btn btn-ghost btn-sm" id="pn-add-exec-seg">+ 添加时间段</button>
+          </div>
+          ${
+            existingExecCount > 0
+              ? `<div style="font-size:12px;color:var(--text-muted);margin-bottom:8px">该日程已有 <strong>${existingExecCount}</strong> 段实际执行记录（累计 ${existingExecMins} 分钟）；如需补充新时段可直接在下方填写，无需补充可清空保留既有记录。</div>`
+              : ""
+          }
+          <div id="pn-exec-seg-list" class="pn-exec-seg-list"></div>
+        </div>
+      `
+          : `
+        <div class="notion-callout blue" style="margin-bottom:14px;padding:10px 12px">
+          <div class="callout-content" style="font-size:12.5px;color:var(--text-muted)">
+            ${
+              isInterruptedTransition
+                ? `确认后原日程将标记为「被打断」，并在你选定的时间自动生成一条续做日程「${escapeHtml(task.title.endsWith("（续）") ? task.title : `${task.title}（续）`)}」。`
+                : "进展记录将用于周期复盘与 OKR / KR 进度评估，并同步至已配置的第三方应用。"
+            }
+          </div>
+        </div>
+      `
+      }
+      ${
+        isInterruptedTransition
+          ? `
+        <div class="pn-subpanel" id="pn-cont-wrap">
+          <div class="pn-subpanel-head">
+            <span class="pn-subpanel-title">选择继续执行日程的时间 <span style="color:var(--accent-red, #e11d48)">*</span></span>
+          </div>
+          <div class="form-row form-row-fields" style="margin-bottom:8px">
+            <div class="form-group">
+              <label class="field-label">继续执行日期</label>
+              <div id="pn-cont-date-slot"></div>
+            </div>
+            <div class="form-group">
+              <label class="field-label">开始时间</label>
+              <div id="pn-cont-start-slot"></div>
+            </div>
+            <div class="form-group">
+              <label class="field-label">结束时间</label>
+              <div id="pn-cont-end-slot"></div>
+            </div>
+          </div>
+          <div class="quick-chips" style="margin-top:2px">
+            <span style="font-size:11.5px;color:var(--text-faint);align-self:center;margin-right:2px">续做时长：</span>
+            ${[30, 45, 60, 90]
+              .map(
+                (m) =>
+                  `<button type="button" class="chip-btn pn-cont-dur-chip ${defaultCont && defaultCont.duration === m ? "active" : ""}" data-dur="${m}">${m >= 60 ? `${m / 60}h` : `${m}m`}</button>`
+              )
+              .join("")}
+            <input type="hidden" id="pn-cont-dur" value="${defaultCont ? defaultCont.duration : 45}" />
           </div>
         </div>
       `
@@ -3798,13 +3966,13 @@
         <label class="field-label">进展内容 <span style="color:var(--accent-red, #e11d48)">*</span></label>
         <div class="quick-chips pn-preset-chips" style="margin-bottom:8px">
           ${(
-            targetStatus === "deferred"
+            effectiveStatus === "deferred"
               ? [
                   "做了一半左右，剩下的挪到后面继续",
                   "被临时事情打断了，还没来得及开始",
                   "卡在前置配合上了，先往后放放",
                 ]
-              : targetStatus === "interrupted"
+              : effectiveStatus === "interrupted"
                 ? [
                     "做到一半被临时急事叫停了",
                     "前半段做完了，剩下的待会儿接上",
@@ -3819,7 +3987,7 @@
             .map((phrase) => `<button type="button" class="chip-btn pn-quick-phrase" data-phrase="${escapeHtml(phrase)}">${escapeHtml(phrase)}</button>`)
             .join("")}
         </div>
-        <textarea id="pn-note" class="textarea" rows="4" placeholder="${escapeHtml(placeholderMap[targetStatus] || placeholderMap.done)}">${escapeHtml(task.progress_note || "")}</textarea>
+        <textarea id="pn-note" class="textarea" rows="3" placeholder="${escapeHtml(placeholderMap[effectiveStatus] || placeholderMap.done)}">${escapeHtml(task.progress_note || "")}</textarea>
       </div>
       <div class="form-row" style="justify-content:flex-end;margin-top:16px">
         <button type="button" class="btn" id="pn-cancel">取消</button>
@@ -3827,16 +3995,75 @@
       </div>
     `, { closeOnBackdrop: false });
 
-    let doneDatePicker = null;
-    let doneTimePicker = null;
-    if (isDeferredDone) {
-      doneDatePicker = window.NotionPickers.mountDatePicker("pn-done-date-slot", {
-        id: "pn-done-date",
-        value: initDoneDate,
+    // Mount Actual Execution Time segments for auto-classified deferred_done
+    const execSegRows = [];
+    const renderExecSegRow = (segInit) => {
+      const listEl = document.getElementById("pn-exec-seg-list");
+      if (!listEl) return;
+      const idx = execSegRows.length;
+      const rowEl = document.createElement("div");
+      rowEl.className = "pn-exec-seg-row";
+      rowEl.innerHTML = `
+        <input type="date" class="input pn-exec-date" value="${escapeHtml(segInit.date)}" aria-label="实际执行日期" />
+        <input type="time" class="input pn-exec-start" value="${escapeHtml(segInit.start)}" aria-label="实际开始时间" />
+        <input type="time" class="input pn-exec-end" value="${escapeHtml(segInit.end)}" aria-label="实际结束时间" />
+        <button type="button" class="btn btn-ghost btn-sm pn-exec-rm" title="移除此时间段" ${idx === 0 && existingExecCount === 0 ? 'style="visibility:hidden"' : ""}>✕</button>
+      `;
+      listEl.appendChild(rowEl);
+      execSegRows.push(rowEl);
+      const rmBtn = rowEl.querySelector(".pn-exec-rm");
+      if (rmBtn) {
+        rmBtn.onclick = () => {
+          const i = execSegRows.indexOf(rowEl);
+          if (i >= 0) execSegRows.splice(i, 1);
+          rowEl.remove();
+        };
+      }
+    };
+
+    if (requireActualExec) {
+      if (existingExecCount === 0) {
+        renderExecSegRow(computeDefaultActualExecSegment(task));
+      }
+      const addSegBtn = document.getElementById("pn-add-exec-seg");
+      if (addSegBtn) {
+        addSegBtn.onclick = () => renderExecSegRow(computeDefaultActualExecSegment(task));
+      }
+    }
+
+    // Mount Continuation Date + Time Range Picker for interrupted transition
+    let contDatePicker = null;
+    let contStartPicker = null;
+    let contEndPicker = null;
+    if (isInterruptedTransition && defaultCont) {
+      contDatePicker = (window.ClothoComponents || window.NotionPickers).mountDatePicker("pn-cont-date-slot", {
+        id: "pn-cont-date",
+        value: defaultCont.date,
       });
-      doneTimePicker = window.NotionPickers.mountTimePicker("pn-done-time-slot", {
-        id: "pn-done-time",
-        value: initDoneTime,
+      const contDurEl = document.getElementById("pn-cont-dur");
+      const contRange = window.ClothoComponents
+        ? window.ClothoComponents.mountTimeRangePicker({
+            startSlot: "pn-cont-start-slot",
+            endSlot: "pn-cont-end-slot",
+            startId: "pn-cont-start",
+            endId: "pn-cont-end",
+            startValue: defaultCont.start,
+            endValue: defaultCont.end,
+            durationInput: contDurEl,
+            durationChipsSelector: ".pn-cont-dur-chip",
+          })
+        : null;
+      contStartPicker = contRange ? contRange.startPicker : null;
+      contEndPicker = contRange ? contRange.endPicker : null;
+      document.querySelectorAll(".pn-cont-dur-chip").forEach((chip) => {
+        chip.onclick = () => {
+          const mins = Math.max(15, Number(chip.dataset.dur || 45));
+          if (contDurEl) contDurEl.value = String(mins);
+          document.querySelectorAll(".pn-cont-dur-chip").forEach((c) => c.classList.toggle("active", c === chip));
+          if (contStartPicker && contEndPicker) {
+            contEndPicker.setValue(window.NotionPickers.addMinutesHM(contStartPicker.getValue(), mins), true);
+          }
+        };
       });
     }
 
@@ -3857,7 +4084,7 @@
         noteEl.focus();
       };
     });
-    if (noteEl) {
+    if (noteEl && !requireActualExec && !isInterruptedTransition) {
       setTimeout(() => {
         noteEl.focus();
         noteEl.setSelectionRange(noteEl.value.length, noteEl.value.length);
@@ -3876,21 +4103,63 @@
         return;
       }
 
+      // Collect & validate actual execution segments when auto-classified as deferred_done
+      const newExecSegments = [];
+      if (requireActualExec) {
+        for (const rEl of execSegRows) {
+          const dVal = (rEl.querySelector(".pn-exec-date")?.value || "").trim();
+          const sVal = (rEl.querySelector(".pn-exec-start")?.value || "").trim();
+          const eVal = (rEl.querySelector(".pn-exec-end")?.value || "").trim();
+          if (!dVal && !sVal && !eVal) continue;
+          if (!dVal || !sVal || !eVal) {
+            toast("请完整填写实际执行的日期、开始时间与结束时间", "error");
+            return;
+          }
+          const sM = _parseHmMinutes(sVal);
+          const eM = _parseHmMinutes(eVal);
+          if (sM == null || eM == null || eM <= sM) {
+            toast("实际执行的结束时间必须晚于开始时间", "error");
+            return;
+          }
+          newExecSegments.push({
+            execution_date: dVal,
+            start_time: sVal,
+            end_time: eVal,
+            duration_minutes: eM - sM,
+            source: "manual",
+            note: progressNote.slice(0, 160),
+          });
+        }
+        if (newExecSegments.length === 0 && existingExecCount === 0) {
+          toast("完成时间与原计划有出入，请至少填写一条实际执行时间段", "error");
+          return;
+        }
+      }
+
       const payload = {
         progress_note: progressNote,
         sync_notion: true,
       };
       if (!isBackfill) {
-        payload.status = targetStatus;
+        payload.status = effectiveStatus;
       }
-      if (isDeferredDone) {
-        const dDate = (doneDatePicker ? doneDatePicker.getValue() : document.getElementById("pn-done-date")?.value || "").trim();
-        const dTime = (doneTimePicker ? doneTimePicker.getValue() : document.getElementById("pn-done-time")?.value || "").trim();
-        if (!dDate || !dTime) {
-          toast("请选择具体的实际完成日期与时刻", "error");
+      if (requireActualExec) {
+        const lastSeg = newExecSegments[newExecSegments.length - 1];
+        payload.completed_at = lastSeg ? `${lastSeg.execution_date} ${lastSeg.end_time}` : `${todayStr(0)} ${nowHHMM()}`;
+      }
+      if (isInterruptedTransition) {
+        const cDate = (contDatePicker ? contDatePicker.getValue() : document.getElementById("pn-cont-date")?.value || "").trim();
+        const cStart = (contStartPicker ? contStartPicker.getValue() : document.getElementById("pn-cont-start")?.value || "").trim();
+        const cEnd = (contEndPicker ? contEndPicker.getValue() : document.getElementById("pn-cont-end")?.value || "").trim();
+        const csM = _parseHmMinutes(cStart);
+        const ceM = _parseHmMinutes(cEnd);
+        if (!cDate || csM == null || ceM == null || ceM <= csM) {
+          toast("请选择有效的继续执行日期与起止时间（结束时间需晚于开始时间）", "error");
           return;
         }
-        payload.completed_at = `${dDate} ${dTime}`;
+        payload.continue_date = cDate;
+        payload.continue_start_time = cStart;
+        payload.continue_end_time = cEnd;
       }
       if (isDeferTransition) {
         const deferDate = document.getElementById("pn-defer-date")?.value || "";
@@ -3904,21 +4173,30 @@
       }
 
       confirmBtn.disabled = true;
-      confirmBtn.textContent = "保存并同步中…";
+      confirmBtn.textContent = "保存中…";
       try {
+        if (newExecSegments.length > 0) {
+          await request(`/api/tasks/${task.id}/executions`, {
+            method: "POST",
+            body: JSON.stringify({ entries: newExecSegments, source: "manual" }),
+          });
+        }
         const res = await request(`/api/tasks/${task.id}`, {
           method: "PATCH",
           body: JSON.stringify(payload),
         });
         closeModal();
+        const contTask = res && res.continuation_task;
         const actionMsg = isBackfill
           ? "日程进展已保存"
-          : targetStatus === "done"
+          : effectiveStatus === "done"
           ? "已标记完成并记录进展"
-          : targetStatus === "deferred_done"
-          ? "已标记延期完成并记录进展"
-          : targetStatus === "interrupted"
-          ? "已标记被打断并记录进展"
+          : effectiveStatus === "deferred_done"
+          ? "已记录实际执行时间并自动归类为「延期完成」"
+          : effectiveStatus === "interrupted"
+          ? contTask
+            ? `已标记被打断，并安排续做：${contTask.scheduled_date} ${contTask.start_time}–${contTask.end_time}`
+            : "已标记被打断并记录进展"
           : "日程已延期并记录进展";
         if (res.notion_warning) {
           toast(`${actionMsg}，但 Notion 同步失败：${res.notion_warning}`, "error");
@@ -3926,9 +4204,10 @@
           toast(`${actionMsg}${res.notion_synced ? "并同步 Notion" : ""}`, "success");
         }
         notifyGrowthEvents(res && res.growth_events);
-        if ((targetStatus === "done" || targetStatus === "deferred_done") && !isBackfill) {
+        if ((effectiveStatus === "done" || effectiveStatus === "deferred_done") && !isBackfill) {
           await playFocusTicketTearAnimation(task.id);
         }
+        if (typeof opts.onSaved === "function") opts.onSaved(res);
         renderTodayView();
       } catch (err) {
         toast(err.message, "error");
@@ -4484,9 +4763,7 @@
       needsProgress && !isCompletedStatus
         ? `<button type="button" class="task-icon-btn ${!hasProgress ? "is-highlight" : ""} btn-progress-note-action" title="${hasProgress ? "编辑日程进展" : "补录日程进展"}" aria-label="${hasProgress ? "编辑日程进展" : "补录日程进展"}">${TASK_ICONS.progress}</button>`
         : "";
-    const statusOpts = ["todo", "in_progress", "interrupted", "deferred", "deferred_done", "done"]
-      .map((s) => `<option value="${s}" ${t.status === s ? "selected" : ""}>${TASK_STATUS_CN[s]}</option>`)
-      .join("");
+    const statusOpts = renderTaskStatusOptionsHtml(t.status);
     const rowStateCls =
       t.status === "done" || t.status === "deferred_done"
         ? "done"
@@ -4494,6 +4771,8 @@
         ? "is-in-progress"
         : t.status === "interrupted"
         ? "is-interrupted"
+        : t.status === "expired"
+        ? "is-expired"
         : "";
     const linkedGoal = t.goal_id ? state.goals.find((g) => g.id === t.goal_id) : null;
     const { tag: parsedGoalTag, title: displayTitle } = splitTaskTagAndTitle(t.title, (linkedGoal && linkedGoal.tag) || t.goal_tag || "");
@@ -4530,7 +4809,7 @@
         </div>
         <div class="task-actions">
           ${goalTagPill}
-          <select class="task-status-select status-${t.status}" title="切换日程状态（完成 / 延期完成 / 被打断 / 延期时需记录进展）" aria-label="日程状态">${statusOpts}</select>
+          <select class="task-status-select status-${t.status}" title="切换日程状态（完成 / 被打断 / 延期时需记录进展）" aria-label="日程状态">${statusOpts}</select>
           <div class="task-icon-row">
             ${progressActionBtn}
             <button type="button" class="task-icon-btn ${Number(t.execution_logs_count || 0) > 0 ? "is-active" : ""} btn-exec-log-task" title="记录实际执行时间（支持多时间段与补录过去时间）" aria-label="记录实际执行时间">${TASK_ICONS.execLog}</button>
@@ -4990,16 +5269,14 @@
     const initEnd = task.end_time || window.NotionPickers.addMinutesHM(initStart, initDur);
 
     const syncItems = buildThirdPartySyncItems(task);
+    const etStatusOptions = buildTaskStatusOptions(task.status);
     const statusSelectHtml = window.ClothoComponents
       ? window.ClothoComponents.renderSelect({
           id: "et-status",
           value: task.status,
-          options: ["todo", "in_progress", "interrupted", "deferred", "deferred_done", "done"].map((s) => ({
-            value: s,
-            label: TASK_STATUS_CN[s],
-          })),
+          options: etStatusOptions,
         })
-      : `<select id="et-status" class="select">${["todo", "in_progress", "interrupted", "deferred", "deferred_done", "done"].map((s) => `<option value="${s}" ${task.status === s ? "selected" : ""}>${TASK_STATUS_CN[s]}</option>`).join("")}</select>`;
+      : `<select id="et-status" class="select">${renderTaskStatusOptionsHtml(task.status)}</select>`;
 
     const prioSelectHtml = window.ClothoComponents
       ? window.ClothoComponents.renderSelect({
@@ -5109,15 +5386,33 @@
         <textarea id="et-progress-note" class="textarea" rows="2" placeholder="记录实际产出、阶段进度、中断或延期情况…">${escapeHtml(task.progress_note || "")}</textarea>
       </div>
 
-      <div id="et-completed-at-block" style="${task.status === "deferred_done" ? "" : "display:none"}">
+      <div id="et-delayed-exec-block" class="pn-subpanel" style="display:none">
+        <div class="pn-subpanel-head">
+          <span class="pn-subpanel-title">完成时间与计划有出入（将自动记为「延期完成」）· 填写实际执行时间 <span style="color:var(--accent-red, #e11d48)">*</span></span>
+        </div>
+        <div class="pn-exec-seg-row">
+          <input type="date" id="et-delayed-exec-date" class="input" value="${escapeHtml(computeDefaultActualExecSegment(task).date)}" aria-label="实际执行日期" />
+          <input type="time" id="et-delayed-exec-start" class="input" value="${escapeHtml(computeDefaultActualExecSegment(task).start)}" aria-label="实际开始时间" />
+          <input type="time" id="et-delayed-exec-end" class="input" value="${escapeHtml(computeDefaultActualExecSegment(task).end)}" aria-label="实际结束时间" />
+        </div>
+      </div>
+
+      <div id="et-interrupted-cont-block" class="pn-subpanel" style="display:none">
+        <div class="pn-subpanel-head">
+          <span class="pn-subpanel-title">选择继续执行日程的时间（自动创建续做日程） <span style="color:var(--accent-red, #e11d48)">*</span></span>
+        </div>
         <div class="form-row form-row-fields">
           <div class="form-group">
-            <label class="field-label">延期完成 · 实际完成日期</label>
-            <div id="et-done-date-slot"></div>
+            <label class="field-label">继续执行日期</label>
+            <div id="et-cont-date-slot"></div>
           </div>
           <div class="form-group">
-            <label class="field-label">实际完成时刻</label>
-            <div id="et-done-time-slot"></div>
+            <label class="field-label">开始时间</label>
+            <div id="et-cont-start-slot"></div>
+          </div>
+          <div class="form-group">
+            <label class="field-label">结束时间</label>
+            <div id="et-cont-end-slot"></div>
           </div>
         </div>
       </div>
@@ -5287,24 +5582,43 @@
       };
     });
 
-    const existingEtComp = (task.completed_at || "").trim().replace("T", " ");
-    const etDoneDatePicker = window.NotionPickers.mountDatePicker("et-done-date-slot", {
-      id: "et-done-date",
-      value: existingEtComp.length >= 10 ? existingEtComp.slice(0, 10) : todayStr(0),
+    const etDefaultCont = computeDefaultContinuationSlot(task);
+    const etContDatePicker = (window.ClothoComponents || window.NotionPickers).mountDatePicker("et-cont-date-slot", {
+      id: "et-cont-date",
+      value: etDefaultCont.date,
     });
-    const etDoneTimePicker = window.NotionPickers.mountTimePicker("et-done-time-slot", {
-      id: "et-done-time",
-      value: existingEtComp.length >= 16 ? existingEtComp.slice(11, 16) : nowHHMM(),
-    });
+    const etContRange = window.ClothoComponents
+      ? window.ClothoComponents.mountTimeRangePicker({
+          startSlot: "et-cont-start-slot",
+          endSlot: "et-cont-end-slot",
+          startId: "et-cont-start",
+          endId: "et-cont-end",
+          startValue: etDefaultCont.start,
+          endValue: etDefaultCont.end,
+        })
+      : null;
 
     const statusSelModal = document.getElementById("et-status");
     const progressReqEl = document.getElementById("et-progress-req");
-    const compAtBlock = document.getElementById("et-completed-at-block");
+    const delayedExecBlock = document.getElementById("et-delayed-exec-block");
+    const interruptedContBlock = document.getElementById("et-interrupted-cont-block");
+    const syncEditStatusBlocks = () => {
+      if (!statusSelModal) return;
+      const st = statusSelModal.value;
+      if (progressReqEl) progressReqEl.style.display = PROGRESS_REQUIRED_STATUSES.has(st) ? "" : "none";
+      const isNewDoneMismatch =
+        st === "done" &&
+        task.status !== "done" &&
+        task.status !== "deferred_done" &&
+        checkCompletionTimingMismatch(task).mismatched &&
+        Number(task.execution_logs_count || 0) === 0;
+      if (delayedExecBlock) delayedExecBlock.style.display = isNewDoneMismatch ? "" : "none";
+      const isNewInterrupted = st === "interrupted" && task.status !== "interrupted";
+      if (interruptedContBlock) interruptedContBlock.style.display = isNewInterrupted ? "" : "none";
+    };
     if (statusSelModal) {
-      statusSelModal.onchange = () => {
-        if (progressReqEl) progressReqEl.style.display = PROGRESS_REQUIRED_STATUSES.has(statusSelModal.value) ? "" : "none";
-        if (compAtBlock) compAtBlock.style.display = statusSelModal.value === "deferred_done" ? "" : "none";
-      };
+      statusSelModal.onchange = syncEditStatusBlocks;
+      syncEditStatusBlocks();
     }
 
     document.getElementById("m-close").onclick = closeModal;
@@ -5312,20 +5626,12 @@
       const title = document.getElementById("et-title").value.trim();
       if (!title) return toast("请输入任务名称", "error");
 
-      const nextStatus = document.getElementById("et-status").value;
+      let nextStatus = document.getElementById("et-status").value;
       const progressNoteVal = (document.getElementById("et-progress-note")?.value || "").trim();
       if (PROGRESS_REQUIRED_STATUSES.has(nextStatus) && nextStatus !== task.status && !progressNoteVal) {
         toast(`将日程设为「${TASK_STATUS_CN[nextStatus] || nextStatus}」时必须填写进展记录`, "error");
         document.getElementById("et-progress-note")?.focus();
         return;
-      }
-
-      let completedAtVal = undefined;
-      if (nextStatus === "deferred_done") {
-        const dDate = (etDoneDatePicker ? etDoneDatePicker.getValue() : "").trim();
-        const dTime = (etDoneTimePicker ? etDoneTimePicker.getValue() : "").trim();
-        if (!dDate || !dTime) return toast("请选择延期完成的实际完成日期与时刻", "error");
-        completedAtVal = `${dDate} ${dTime}`;
       }
 
       const modeVal = modeSel.value;
@@ -5344,10 +5650,72 @@
         newDur = diff;
       }
 
+      // Requirement 3: auto-check timing mismatch when transitioning to "done" inside Edit Task modal
+      let completedAtVal = undefined;
+      let etExecSegToCreate = null;
+      if (nextStatus === "done" && task.status !== "done" && task.status !== "deferred_done") {
+        const mm = checkCompletionTimingMismatch({
+          scheduled_date: newDate,
+          start_time: newStart,
+          end_time: newEnd,
+          duration_minutes: newDur,
+        });
+        if (mm.mismatched) {
+          nextStatus = "deferred_done";
+          const dDate = (document.getElementById("et-delayed-exec-date")?.value || "").trim();
+          const dStart = (document.getElementById("et-delayed-exec-start")?.value || "").trim();
+          const dEnd = (document.getElementById("et-delayed-exec-end")?.value || "").trim();
+          const dsM = _parseHmMinutes(dStart);
+          const deM = _parseHmMinutes(dEnd);
+          if (Number(task.execution_logs_count || 0) === 0) {
+            if (!dDate || dsM == null || deM == null || deM <= dsM) {
+              if (delayedExecBlock) delayedExecBlock.style.display = "";
+              return toast("完成时间与计划有出入，请填写有效的实际执行时间段", "error");
+            }
+            etExecSegToCreate = {
+              execution_date: dDate,
+              start_time: dStart,
+              end_time: dEnd,
+              duration_minutes: deM - dsM,
+              source: "manual",
+              note: progressNoteVal.slice(0, 160),
+            };
+            completedAtVal = `${dDate} ${dEnd}`;
+          } else {
+            completedAtVal = `${todayStr(0)} ${nowHHMM()}`;
+          }
+        }
+      }
+
+      // Requirement 4: require continuation slot when transitioning to "interrupted" inside Edit Task modal
+      let continuePayload = {};
+      if (nextStatus === "interrupted" && task.status !== "interrupted") {
+        const cDate = (etContDatePicker ? etContDatePicker.getValue() : document.getElementById("et-cont-date")?.value || "").trim();
+        const cStart = (etContRange && etContRange.startPicker ? etContRange.startPicker.getValue() : document.getElementById("et-cont-start")?.value || "").trim();
+        const cEnd = (etContRange && etContRange.endPicker ? etContRange.endPicker.getValue() : document.getElementById("et-cont-end")?.value || "").trim();
+        const csM = _parseHmMinutes(cStart);
+        const ceM = _parseHmMinutes(cEnd);
+        if (!cDate || csM == null || ceM == null || ceM <= csM) {
+          if (interruptedContBlock) interruptedContBlock.style.display = "";
+          return toast("日程被打断时请选择有效的继续执行日期与起止时间", "error");
+        }
+        continuePayload = {
+          continue_date: cDate,
+          continue_start_time: cStart,
+          continue_end_time: cEnd,
+        };
+      }
+
       const selectedSyncTargets = syncTargetsWidget ? syncTargetsWidget.getValues() : [];
       saveBtn.disabled = true;
       saveBtn.textContent = (window.ClothoI18n && window.ClothoI18n.t("common.saving")) || "保存中…";
       try {
+        if (etExecSegToCreate) {
+          await request(`/api/tasks/${task.id}/executions`, {
+            method: "POST",
+            body: JSON.stringify({ entries: [etExecSegToCreate], source: "manual" }),
+          });
+        }
         const remPayload = remWidget ? remWidget.getPayload() : {};
         const patchBody = {
           title,
@@ -5371,6 +5739,7 @@
           sync_notion: selectedSyncTargets.includes("notion"),
           sync_targets: selectedSyncTargets,
           ...remPayload,
+          ...continuePayload,
         };
         if (completedAtVal !== undefined) patchBody.completed_at = completedAtVal;
         const res = await request(`/api/tasks/${task.id}`, {
@@ -5379,7 +5748,8 @@
         });
         closeModal();
         const movedNote = newDate !== state.selectedDate ? `（已移至 ${newDate}）` : "";
-        showTaskSyncResultToast(`日程已保存${movedNote}`, res);
+        const contNote = res && res.continuation_task ? `，已安排续做 ${res.continuation_task.scheduled_date} ${res.continuation_task.start_time}–${res.continuation_task.end_time}` : "";
+        showTaskSyncResultToast(`日程已保存${movedNote}${contNote}`, res);
         notifyGrowthEvents(res && res.growth_events);
         renderTodayView();
       } catch (err) {

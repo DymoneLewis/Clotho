@@ -620,6 +620,17 @@ select.select::picker-icon,
 .task-item.is-interrupted {
   background: var(--callout-yellow-bg);
 }
+.task-item.is-expired {
+  background: rgba(185, 28, 28, 0.045);
+  border-color: rgba(185, 28, 28, 0.16);
+}
+[data-theme="dark"] .task-item.is-expired {
+  background: rgba(248, 113, 113, 0.08);
+  border-color: rgba(248, 113, 113, 0.22);
+}
+.task-item.is-expired .task-title {
+  color: var(--text-muted);
+}
 .badge-deferred_done {
   background: var(--pill-purple-bg);
   border-color: var(--pill-purple-border);
@@ -683,6 +694,16 @@ select.select::picker-icon,
 [data-theme="dark"] .task-status-select.status-deferred {
   color: #f0b849;
 }
+.task-status-select.status-expired {
+  background-color: rgba(220, 38, 38, 0.1);
+  border-color: rgba(220, 38, 38, 0.42);
+  color: #b91c1c;
+}
+[data-theme="dark"] .task-status-select.status-expired {
+  background-color: rgba(248, 113, 113, 0.15);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fca5a5;
+}
 .task-status-select.status-deferred_done {
   background-color: rgba(180, 145, 58, 0.18);
   border-color: rgba(180, 145, 58, 0.58);
@@ -712,6 +733,59 @@ select.select::picker-icon,
 }
 [data-theme="dark"] .badge-interrupted {
   color: #fbbf24;
+}
+.badge-expired {
+  background: rgba(220, 38, 38, 0.12);
+  color: #b91c1c;
+}
+[data-theme="dark"] .badge-expired {
+  background: rgba(248, 113, 113, 0.16);
+  color: #fca5a5;
+}
+.tl-node.status-expired {
+  background: rgba(220, 38, 38, 0.72);
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.14);
+}
+.pn-subpanel {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 13px;
+  background: var(--surface-subtle);
+  margin-bottom: 14px;
+}
+.pn-subpanel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.pn-subpanel-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+.pn-exec-seg-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pn-exec-seg-row {
+  display: grid;
+  grid-template-columns: minmax(118px, 1.1fr) minmax(88px, 0.9fr) minmax(88px, 0.9fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+@media (max-width: 600px) {
+  .pn-exec-seg-row {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+.rev-status-stack-bar .seg-exp {
+  background: #dc2626;
+}
+.rev-status-legend .dot-exp {
+  background: #dc2626;
 }
 .badge-in_progress {
   background: var(--callout-blue-bg);

@@ -33,6 +33,9 @@ class ReviewsMixin:
         resolved_period = period_key or current_period_key(level, now)
         start_d, end_d = period_date_range(level, resolved_period)
 
+        from backend.services.task_lifecycle_service import expire_overdue_todo_tasks
+        expire_overdue_todo_tasks(self.db)
+
         with self.db.session() as conn:
             tasks = [
                 dict(r)
@@ -70,6 +73,7 @@ class ReviewsMixin:
         done = [t for t in active_pool if t["status"] in ("done", "deferred_done")]
         deferred_done = [t for t in active_pool if t["status"] == "deferred_done"]
         deferred = [t for t in active_pool if t["status"] == "deferred"]
+        expired = [t for t in active_pool if t["status"] == "expired"]
         p0_all = [t for t in active_pool if t["priority"] == "P0"]
         p0_done = [t for t in p0_all if t["status"] in ("done", "deferred_done")]
 
@@ -166,6 +170,7 @@ class ReviewsMixin:
             "completed_tasks": len(done),
             "deferred_done_tasks": len(deferred_done),
             "deferred_tasks": len(deferred),
+            "expired_tasks": len(expired),
             "completion_rate": completion_rate,
             "p0_total": len(p0_all),
             "p0_completed": len(p0_done),
@@ -264,9 +269,11 @@ class ReviewsMixin:
 原则：
 1. 若某条 KR 在本周期没有已完成任务或带有明确量化进展的 `progress_note` 作为支撑证据，不要虚报进度（保持原值或省略）。
 2. 若被打断（`interrupted_items`）或延期（`deferred_items`）的日程在 `progress_note` 中记录了明确的阶段性实质成果，可客观计入对应的阶段进度，并在 `evidence` 中注明。
-3. `new_progress` 必须为 0–100 的整数；若目标有定量 `target_value`，`new_current_value` 与 `new_progress` 需一致。"""
+3. 若本周期存在已过期未启动事项（`expired_items`，即次日 0 点仍未开始的日程），必须将其作为复盘的重要事实记录与分析（区分排期过满、启动阻力或目标优先级偏差），但不要对用户做情绪化指责。
+4. `new_progress` 必须为 0–100 的整数；若目标有定量 `target_value`，`new_current_value` 与 `new_progress` 需一致。"""
 
         interrupted_tasks_list = [t for t in metrics["tasks"] if t["status"] == "interrupted"]
+        expired_tasks_list = [t for t in metrics["tasks"] if t["status"] == "expired"]
         compact_metrics = {
             "period_key": resolved_period,
             "date_range": metrics["date_range"],
@@ -275,6 +282,7 @@ class ReviewsMixin:
             "deferred_done_tasks": metrics.get("deferred_done_tasks", 0),
             "interrupted_tasks": len(interrupted_tasks_list),
             "deferred_tasks": metrics["deferred_tasks"],
+            "expired_tasks": len(expired_tasks_list),
             "completion_rate": metrics["completion_rate"],
             "p0_total": metrics["p0_total"],
             "p0_completed": metrics["p0_completed"],
@@ -327,6 +335,18 @@ class ReviewsMixin:
                 for t in metrics["tasks"]
                 if t["status"] == "deferred"
             ][:20],
+            "expired_items": [
+                {
+                    "title": t["title"],
+                    "priority": t["priority"],
+                    "goal_id": t.get("goal_id"),
+                    "scheduled_date": t.get("scheduled_date", ""),
+                    "start_time": t.get("start_time", ""),
+                    "end_time": t.get("end_time", ""),
+                    "duration_minutes": int(t.get("duration_minutes") or 0),
+                }
+                for t in expired_tasks_list
+            ][:25],
         }
         # Enrich weekly reviews with Life State trends (facts vs inferences strictly separated)
         if level == "week":
@@ -653,6 +673,7 @@ class ReviewsMixin:
         done_tasks = [t for t in metrics["tasks"] if t["status"] in ("done", "deferred_done")]
         deferred_tasks = [t for t in metrics["tasks"] if t["status"] == "deferred"]
         interrupted_tasks = [t for t in metrics["tasks"] if t["status"] == "interrupted"]
+        expired_tasks = [t for t in metrics["tasks"] if t["status"] == "expired"]
         ea = metrics.get("execution_analytics") or {}
 
         # Build deterministic baseline Markdown so daily joint review ALWAYS succeeds even offline
@@ -662,7 +683,7 @@ class ReviewsMixin:
             f"| 排期任务总数 | {metrics['total_tasks']} 项 |",
             f"| 已完成事项 | {metrics['completed_tasks']} 项（完成率 {metrics['completion_rate']}%） |",
             f"| 实际专注投入 | {metrics['focus_minutes']} 分钟（实录 {ea.get('logged_minutes', 0)} 分钟 / {ea.get('logged_segments', 0)} 段） |",
-            f"| 中断 / 顺延 | 中断 {len(interrupted_tasks)} 项 · 顺延 {len(deferred_tasks)} 项 |",
+            f"| 中断 / 顺延 / 过期 | 中断 {len(interrupted_tasks)} 项 · 顺延 {len(deferred_tasks)} 项 · 已过期 {len(expired_tasks)} 项 |",
         ]
         if done_tasks:
             done_md = "\n".join(
@@ -672,6 +693,17 @@ class ReviewsMixin:
             )
         else:
             done_md = "今日暂无已完成任务记录。"
+        expired_md = (
+            "\n\n### 已过期未启动事项（次日 0 点自动归档）\n"
+            + "\n".join(
+                f"- **{t['title']}**（{t.get('priority', 'P1')}"
+                + (f" · 原计划 {t.get('start_time', '')}–{t.get('end_time', '')}" if t.get("start_time") else "")
+                + "）"
+                for t in expired_tasks[:12]
+            )
+            if expired_tasks
+            else ""
+        )
 
         if today_logs:
             state_md = "\n".join(
@@ -692,7 +724,7 @@ class ReviewsMixin:
         fallback_md = (
             f"## 一、今日客观执行事实\n\n"
             + "\n".join(fact_lines)
-            + f"\n\n### 已完成记录\n{done_md}\n\n"
+            + f"\n\n### 已完成记录\n{done_md}{expired_md}\n\n"
             + f"## 二、今日生活状态与主观感受\n\n{state_md}\n\n"
             + f"## 三、系统观察（推测）与明日负荷建议\n\n"
             + f"> 以下观察标注为推测，仅供你参考；单日波动不会自动修改长期目标。\n\n"
@@ -723,8 +755,10 @@ class ReviewsMixin:
                     "logged_minutes": ea.get("logged_minutes", 0),
                     "deferred_count": len(deferred_tasks),
                     "interrupted_count": len(interrupted_tasks),
+                    "expired_count": len(expired_tasks),
                     "done_titles": [t["title"] for t in done_tasks[:12]],
                     "deferred_titles": [f"{t['title']}({t.get('defer_reason','')})" for t in deferred_tasks[:8]],
+                    "expired_titles": [t["title"] for t in expired_tasks[:12]],
                 },
                 "life_state_logs": [
                     {
@@ -763,6 +797,17 @@ class ReviewsMixin:
         title = f"{target_date} 日终状态与任务联合复盘"
         metrics_to_save = {
             **{k: v for k, v in metrics.items() if k != "tasks"},
+            "expired_tasks": len(expired_tasks),
+            "expired_items": [
+                {
+                    "title": t["title"],
+                    "priority": t["priority"],
+                    "scheduled_date": t.get("scheduled_date", ""),
+                    "start_time": t.get("start_time", ""),
+                    "end_time": t.get("end_time", ""),
+                }
+                for t in expired_tasks[:25]
+            ],
             "okr_writebacks": [],
             "life_state_count": len(today_logs),
             "strategy_mode": strategy["mode"],

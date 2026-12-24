@@ -192,6 +192,26 @@ class SOPScheduler:
             misfire_grace_time=3600,
         )
 
+        # Auto-expire unstarted ('todo') tasks from previous day at 00:00 + 15-min catch-up sweep
+        self.scheduler.add_job(
+            self.expire_overdue_tasks_all_users,
+            CronTrigger(hour=0, minute=0, timezone=tz),
+            id="sop_expire_overdue_midnight",
+            replace_existing=True,
+            coalesce=True,
+            max_instances=1,
+            misfire_grace_time=3600,
+        )
+        self.scheduler.add_job(
+            self.expire_overdue_tasks_all_users,
+            IntervalTrigger(minutes=15, timezone=tz),
+            id="sop_expire_overdue_catchup",
+            replace_existing=True,
+            coalesce=True,
+            max_instances=1,
+            misfire_grace_time=900,
+        )
+
     @staticmethod
     def _format_remind_lead(mins: Any) -> str:
         if mins is None:
@@ -206,6 +226,21 @@ class SOPScheduler:
         if m % 60 == 0 and m >= 120:
             return f"提前 {m // 60} 小时"
         return f"提前 {m} 分钟"
+
+    async def expire_overdue_tasks_all_users(self) -> Dict[str, Any]:
+        """Mark unstarted ('todo') tasks from earlier local dates as 'expired' across all user DBs."""
+        from backend.services.task_lifecycle_service import expire_overdue_todo_tasks
+
+        total_expired = 0
+        for uid in db.list_all_user_ids():
+            try:
+                with user_db_context(uid):
+                    total_expired += expire_overdue_todo_tasks()
+            except Exception as exc:
+                logger.warning("Overdue task expiration failed for user %s: %s", uid, exc)
+        if total_expired:
+            logger.info("Auto-expired %d overdue unstarted task(s) across user workspaces", total_expired)
+        return {"expired": total_expired}
 
     async def purge_expired_trash_all_users(self) -> Dict[str, Any]:
         """Permanently purge expired deprecated items (> retention_days, default 14d) across all user DBs."""

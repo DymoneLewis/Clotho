@@ -27,7 +27,7 @@ from backend.services.sop_engine import get_local_now, validate_and_fix_schedule
 _WAKE_RESCHEDULE_CUES = (
     "我醒了", "刚醒", "刚起", "起床", "睡过头", "起晚", "重排", "重新排", "调一下日程",
     "调整日程", "排一下今天", "今天怎么排", "临时", "有会", "插了个会", "挪一下", "推迟",
-    "状态不好", "有点累", "精力不够", "轻装", "路程", "通勤",
+    "轻装", "调松", "路程", "通勤",
 )
 _START_FOCUS_CUES = (
     "开始吧", "好，开始", "好的开始", "开干", "开始做", "开启专注", "开启番茄", "开始计时",
@@ -488,13 +488,13 @@ def try_handle_today_companion_turn(
                     strategy = evaluate_life_state_strategy(target_date=today_str)
                     compact_desc = summarize_log_compact(saved_log)
                     reeval_hint = (
-                        f"\n\n{strategy['reevaluation_reason']} 如需调整，可点击下方按钮先预览草案，由你确认后再更新。"
+                        "\n\n本次仅更新了你的生活状态记录，**不会自动改动今日日程**；如你后续希望按此状态轻调排期，随时可手动点下方按钮预览草案。"
                         if strategy.get("needs_reevaluation")
-                        else "\n\n当前排期负荷整体可控，保持原计划即可；你也可以随时点击下方胶囊修正识别结果。"
+                        else "\n\n本次仅记录你的生活状态，未改动原有日程；你也可以随时点击下方胶囊微调维度。"
                     )
                     return {
                         "intent": "companion_life_state_captured",
-                        "reply": f"已记下你此刻的状态：**{compact_desc}**（未提及的维度已保持未知，不做臆测）。{reeval_hint}",
+                        "reply": f"已记下你此刻的状态：**{compact_desc}**（未提及的维度保持未知）。{reeval_hint}",
                         "companion_card": {
                             "type": "life_state_captured",
                             "log": saved_log,

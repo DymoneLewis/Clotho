@@ -24,6 +24,11 @@ from backend.services.notifier import notifier
 from backend.services.notion_sync import notion_sync
 from backend.services.sop_engine import get_local_now
 from backend.services.sop_utils import parse_hhmm
+from backend.services.task_lifecycle_service import (
+    build_continuation_title,
+    expire_overdue_todo_tasks,
+    is_completion_mismatched_with_plan,
+)
 from backend.services.trash_service import trash_service
 
 router = APIRouter(prefix="/api", tags=["tasks"], dependencies=[Depends(require_auth)])
@@ -262,6 +267,10 @@ class TaskPatch(BaseModel):
     time_slot_label: Optional[str] = None
     sub_items: Optional[List[Dict[str, Any]]] = None
     cognitive_load: Optional[str] = Field(default=None, pattern="^(|low|medium|high)$")
+    continue_date: Optional[str] = None
+    continue_start_time: Optional[str] = None
+    continue_end_time: Optional[str] = None
+    auto_classify_completion: bool = True
     sync_notion: bool = False
     sync_targets: Optional[List[str]] = None
 
@@ -319,6 +328,7 @@ def list_tasks(
     date_to: Optional[str] = None,
     status: Optional[str] = None,
 ):
+    expire_overdue_todo_tasks()
     clauses = ["deleted_at = ''"]
     params: List[Any] = []
     if scheduled_date:
@@ -857,9 +867,91 @@ async def update_task(task_id: str, payload: TaskPatch):
             updates["remind_at"] = compute_remind_at(eff_date, eff_start, existing["remind_before_minutes"])
             updates["reminder_sent_at"] = ""
 
+        # Auto-classify completion: if user marks 'done' outside planned completion schedule, classify as 'deferred_done'
+        auto_deferred_done = False
+        completion_mismatch_reason = ""
+        if (
+            payload.auto_classify_completion
+            and updates.get("status") == "done"
+            and existing.get("status") not in ("done", "deferred_done")
+        ):
+            tz_name = _db_mod.db.get_setting("timezone", "Asia/Shanghai")
+            now_local = get_local_now(tz_name)
+            snap = {
+                "scheduled_date": eff_date,
+                "start_time": eff_start,
+                "end_time": eff_end,
+                "duration_minutes": updates.get("duration_minutes", existing.get("duration_minutes")),
+            }
+            mismatched, reason_cn = is_completion_mismatched_with_plan(snap, now_local)
+            if mismatched:
+                updates["status"] = "deferred_done"
+                auto_deferred_done = True
+                completion_mismatch_reason = reason_cn
+                if not updates.get("completed_at") and not existing.get("completed_at"):
+                    updates["completed_at"] = now_local.strftime("%Y-%m-%d %H:%M")
+
+        # Validate optional continuation slot when marking task as 'interrupted'
+        cont_date = (payload.continue_date or "").strip()[:10]
+        cont_start = (payload.continue_start_time or "").strip()
+        cont_end = (payload.continue_end_time or "").strip()
+        cont_dur = 0
+        if updates.get("status") == "interrupted" and (cont_date or cont_start or cont_end):
+            if not cont_date or not cont_start or not cont_end:
+                raise HTTPException(status_code=400, detail="请完整选择继续执行的日期、开始时间与结束时间。")
+            cs_m = parse_hhmm(cont_start)
+            ce_m = parse_hhmm(cont_end)
+            if cs_m is None or ce_m is None:
+                raise HTTPException(status_code=400, detail="继续执行时间格式无效，请使用 HH:MM。")
+            if ce_m <= cs_m:
+                raise HTTPException(status_code=400, detail="继续执行的结束时间必须晚于开始时间。")
+            cont_dur = ce_m - cs_m
+
         updates["updated_at"] = utc_now_iso()
         set_sql = ", ".join(f"{k} = ?" for k in updates.keys())
         conn.execute(f"UPDATE tasks SET {set_sql} WHERE id = ?", list(updates.values()) + [task_id])
+
+        continuation_task_id = ""
+        if updates.get("status") == "interrupted" and cont_date and cont_start and cont_end and cont_dur > 0:
+            continuation_task_id = new_id("tsk")
+            cont_title = build_continuation_title(updates.get("title", existing.get("title") or ""))
+            orig_desc = str(updates.get("description", existing.get("description") or "") or "").strip()
+            cont_desc_prefix = f"承接被打断日程「{existing.get('title') or ''}」继续执行"
+            cont_desc = f"{cont_desc_prefix}\n{orig_desc}" if orig_desc else cont_desc_prefix
+            rem_before = existing.get("remind_before_minutes")
+            cont_rem_at = compute_remind_at(cont_date, cont_start, rem_before) if rem_before is not None else ""
+            now_cont = updates["updated_at"]
+            conn.execute(
+                """
+                INSERT INTO tasks (
+                    id, title, description, priority, plan_level, scheduled_date,
+                    start_time, end_time, duration_minutes, remind_before_minutes,
+                    remind_at, reminder_sent_at, status, is_locked, defer_reason,
+                    progress_note, completed_at, deleted_at,
+                    recurrence_rule, recurrence_series_id, recurrence_end_date,
+                    schedule_mode, time_slot_label, sub_items_json, cognitive_load,
+                    goal_id, notion_page_id, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'todo', 0, '', '', '', '', '', '', '', 'exact', '', '[]', ?, ?, '', ?, ?)
+                """,
+                (
+                    continuation_task_id,
+                    cont_title,
+                    cont_desc,
+                    updates.get("priority", existing.get("priority") or "P1"),
+                    existing.get("plan_level") or "day",
+                    cont_date,
+                    cont_start,
+                    cont_end,
+                    cont_dur,
+                    rem_before,
+                    cont_rem_at,
+                    updates.get("cognitive_load", existing.get("cognitive_load") or ""),
+                    updates.get("goal_id", existing.get("goal_id")),
+                    now_cont,
+                    now_cont,
+                ),
+            )
 
         # Optionally propagate template changes to future uncompleted occurrences in the same recurring series
         series_id = updates.get("recurrence_series_id", existing.get("recurrence_series_id") or "")
@@ -907,11 +999,20 @@ async def update_task(task_id: str, payload: TaskPatch):
         except Exception:
             growth_events = {}
 
+    continuation_task = None
     with _db_mod.db.session() as conn:
         updated = _serialize_task_row(conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone())
         attach_execution_logs_to_tasks([updated], conn=conn)
+        if continuation_task_id:
+            crow = conn.execute("SELECT * FROM tasks WHERE id = ?", (continuation_task_id,)).fetchone()
+            if crow:
+                continuation_task = _serialize_task_row(crow)
+                attach_execution_logs_to_tasks([continuation_task], conn=conn)
     return {
         "task": updated,
+        "continuation_task": continuation_task,
+        "auto_deferred_done": auto_deferred_done,
+        "completion_mismatch_reason": completion_mismatch_reason,
         "notion_synced": sync_out["notion_synced"],
         "notion_warning": sync_out["notion_warning"],
         "sync_results": sync_out["sync_results"],
@@ -1121,6 +1222,7 @@ def get_mobile_upcoming_reminders(request: Request, days: int = Query(default=7,
 
 def _build_mobile_widget_summary(target_date: Optional[str] = None) -> Dict[str, Any]:
     """Build compact (< 4 KB) JSON snapshot tailored for iOS WidgetKit (30 MB RAM budget)."""
+    expire_overdue_todo_tasks()
     tz_name = _db_mod.db.get_setting("timezone", "Asia/Shanghai")
     now_local = get_local_now(tz_name)
     day_str = (target_date or "").strip()[:10] or now_local.strftime("%Y-%m-%d")

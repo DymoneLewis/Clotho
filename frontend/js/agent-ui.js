@@ -27,6 +27,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     renderScheduleTimelineHtml,
     renderTaskRow,
     bindTaskRowEvents,
+    openProgressNoteModal,
     updateTimelineNowIndicator,
     openCreateTaskModal,
     renderDraftDetailHtml,
@@ -3648,6 +3649,19 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
         const st = btn.dataset.compSetStatus;
         const tid = btn.dataset.compTaskId;
         if (!st || !tid) return;
+        const localTask = (state.tasks || []).find((x) => x.id === tid);
+        if ((st === "interrupted" || st === "done") && localTask && typeof openProgressNoteModal === "function") {
+          openProgressNoteModal(localTask, st, {
+            onSaved: () => {
+              btn.closest(".companion-status-adjust")?.querySelectorAll("[data-comp-set-status]").forEach((b) => {
+                b.classList.toggle("active", b === btn);
+              });
+              refreshEdgeTabsForModule(moduleName);
+              if (moduleName === "today") refreshTodayFloatPanelIfOpen();
+            },
+          });
+          return;
+        }
         try {
           const res = await request(`/api/tasks/${encodeURIComponent(tid)}`, {
             method: "PATCH",
