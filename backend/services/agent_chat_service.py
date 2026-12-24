@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 from backend.database import db, new_id, utc_now_iso
@@ -189,14 +189,178 @@ class AgentChatService:
         comp_rate = round(done * 100.0 / total, 1) if total else 0.0
         avg_daily_hours = round((done_mins / 60.0) / 7.0, 1) if done_mins else 0.0
         return {
+            "horizon": "week",
+            "ref_period_label": "近 7 天",
             "window": f"{start_d.isoformat()} ~ {end_d.isoformat()}",
+            "has_history": total > 0 or done_mins > 0,
             "total_tasks_7d": total,
             "done_tasks_7d": done,
             "deferred_tasks_7d": deferred,
             "completion_rate_7d": comp_rate,
+            "ref_completion_rate": comp_rate if total > 0 else None,
+            "ref_completion_label": "近 7 天完成率",
             "avg_daily_focus_hours_7d": avg_daily_hours,
+            "ref_actual_hours": round(done_mins / 60.0, 1) if done_mins else 0.0,
             "work_start": self.db.get_setting("work_start", "09:30"),
             "work_end": self.db.get_setting("work_end", "18:30"),
+        }
+
+    def _gather_horizon_workload_stats(self, session: Dict[str, Any]) -> Dict[str, Any]:
+        """Gather historical completion & investment baseline matched to the session's planning horizon.
+        - year  -> previous year's OKR/task completion + annual & daily average investment hours
+        - month -> previous month's OKR/task completion + monthly & daily average investment hours
+        - week/day/today -> recent 7-day completion & focus hours
+        """
+        lvl = str(session.get("level") or "").strip().lower()
+        mod = str(session.get("module") or "").strip().lower()
+        pk = str(session.get("period_key") or "").strip()
+
+        if lvl not in ("year", "month") or mod == "today":
+            return self._gather_recent_workload_stats()
+
+        tz_name = self.db.get_setting("timezone", "Asia/Shanghai")
+        local_now = get_local_now(tz_name)
+        work_start = self.db.get_setting("work_start", "09:30")
+        work_end = self.db.get_setting("work_end", "18:30")
+
+        if lvl == "year":
+            try:
+                target_year = int(pk[:4]) if len(pk) >= 4 and pk[:4].isdigit() else local_now.year
+            except Exception:
+                target_year = local_now.year
+            prev_year = target_year - 1
+            ref_start = f"{prev_year}-01-01"
+            ref_end = f"{prev_year}-12-31"
+            ref_period_key = str(prev_year)
+            ref_label = f"{prev_year} 年"
+            target_label = f"{target_year} 年"
+            goal_level = "year"
+        else:
+            try:
+                if len(pk) >= 7 and pk[:4].isdigit() and pk[5:7].isdigit():
+                    ty, tm = int(pk[:4]), int(pk[5:7])
+                else:
+                    ty, tm = local_now.year, local_now.month
+            except Exception:
+                ty, tm = local_now.year, local_now.month
+            if tm == 1:
+                py, pm = ty - 1, 12
+            else:
+                py, pm = ty, tm - 1
+            ref_period_key = f"{py:04d}-{pm:02d}"
+            ref_start = f"{py:04d}-{pm:02d}-01"
+            # Last day of previous month
+            next_m_first = date(ty, tm, 1)
+            ref_end = (next_m_first - timedelta(days=1)).isoformat()
+            ref_label = f"{ref_period_key}（上月）"
+            target_label = f"{ty:04d}-{tm:02d}"
+            goal_level = "month"
+
+        with self.db.session() as conn:
+            prev_goals = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT id, title, progress, status, tag
+                    FROM goals
+                    WHERE deleted_at = '' AND is_draft = 0 AND level = ? AND period_key = ?
+                    """,
+                    (goal_level, ref_period_key),
+                ).fetchall()
+            ]
+            prev_tasks = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT id, status, duration_minutes, scheduled_date
+                    FROM tasks
+                    WHERE deleted_at = '' AND status != 'cancelled'
+                      AND scheduled_date >= ? AND scheduled_date <= ?
+                    """,
+                    (ref_start, ref_end),
+                ).fetchall()
+            ]
+            exec_rows = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT task_id, execution_date, duration_minutes
+                    FROM task_execution_logs
+                    WHERE deleted_at = '' AND execution_date >= ? AND execution_date <= ?
+                    """,
+                    (ref_start, ref_end),
+                ).fetchall()
+            ]
+            prev_review = conn.execute(
+                """
+                SELECT title, completion_rate, p0_rate
+                FROM reviews
+                WHERE deleted_at = '' AND level = ? AND period_key = ?
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (goal_level, ref_period_key),
+            ).fetchone()
+
+        prev_okr_count = len(prev_goals)
+        prev_okr_avg = (
+            round(sum(float(g.get("progress") or 0) for g in prev_goals) / prev_okr_count, 1)
+            if prev_okr_count > 0
+            else None
+        )
+        prev_total_tasks = len(prev_tasks)
+        prev_done_tasks = sum(1 for t in prev_tasks if t["status"] in ("done", "deferred_done"))
+        prev_task_rate = round(prev_done_tasks * 100.0 / prev_total_tasks, 1) if prev_total_tasks > 0 else None
+
+        # Compute actual invested hours (actual execution logs first, falling back to legacy completed durations)
+        logged_task_ids = {str(r["task_id"]) for r in exec_rows if r.get("task_id")}
+        logged_mins = sum(int(r.get("duration_minutes") or 0) for r in exec_rows)
+        legacy_done_mins = sum(
+            int(t.get("duration_minutes") or 0)
+            for t in prev_tasks
+            if t["status"] in ("done", "deferred_done") and str(t["id"]) not in logged_task_ids
+        )
+        total_actual_mins = logged_mins + legacy_done_mins
+        actual_hours = round(total_actual_mins / 60.0, 1) if total_actual_mins > 0 else 0.0
+
+        active_dates = {str(r["execution_date"]) for r in exec_rows if r.get("execution_date")} | {
+            str(t["scheduled_date"]) for t in prev_tasks if t["status"] in ("done", "deferred_done") and t.get("scheduled_date")
+        }
+        active_days = len(active_dates)
+        avg_daily_hours = round(actual_hours / active_days, 1) if active_days > 0 else 0.0
+
+        if prev_okr_avg is not None:
+            ref_comp_rate = prev_okr_avg
+            ref_comp_label = f"{ref_label}目标达成率"
+        elif prev_task_rate is not None:
+            ref_comp_rate = prev_task_rate
+            ref_comp_label = f"{ref_label}日程完成率"
+        elif prev_review and prev_review["completion_rate"] is not None:
+            ref_comp_rate = round(float(prev_review["completion_rate"]), 1)
+            ref_comp_label = f"{ref_label}复盘达成率"
+        else:
+            ref_comp_rate = None
+            ref_comp_label = f"{ref_label}达成情况"
+
+        has_history = bool(prev_okr_count > 0 or prev_total_tasks > 0 or actual_hours > 0 or prev_review)
+        return {
+            "horizon": lvl,
+            "ref_period_key": ref_period_key,
+            "ref_period_label": ref_label,
+            "target_period_label": target_label,
+            "window": f"{ref_start} ~ {ref_end}",
+            "has_history": has_history,
+            "prev_okr_count": prev_okr_count,
+            "prev_okr_avg_progress": prev_okr_avg,
+            "prev_total_tasks": prev_total_tasks,
+            "prev_done_tasks": prev_done_tasks,
+            "prev_task_completion_rate": prev_task_rate,
+            "ref_completion_rate": ref_comp_rate,
+            "ref_completion_label": ref_comp_label,
+            "ref_actual_hours": actual_hours,
+            "ref_active_days": active_days,
+            "ref_avg_daily_hours": avg_daily_hours,
+            "work_start": work_start,
+            "work_end": work_end,
         }
 
     def _gather_agent_context(self, session: Dict[str, Any]) -> Dict[str, Any]:
@@ -358,6 +522,7 @@ class AgentChatService:
                             (sg["id"],),
                         ).fetchall()
                     ]
+        horizon_stats = self._gather_horizon_workload_stats(session)
         out_ctx = {
             "today": today_str,
             "local_time": local_now.strftime("%H:%M"),
@@ -366,11 +531,13 @@ class AgentChatService:
             "current_week": current_period_key("week", local_now),
             "existing_year_tags": year_tags,
             "remaining_annual_tag_slots": max(0, 12 - len(year_tags)),
-            "workload_stats_7d": self._gather_recent_workload_stats(),
+            "horizon_baseline": horizon_stats,
             "active_goals": active_goals,
             "source_parent_goal": source_goal,
             "parent_plan": parent_plan,
         }
+        if horizon_stats.get("horizon") == "week":
+            out_ctx["workload_stats_7d"] = horizon_stats
         if today_tasks:
             out_ctx["today_tasks"] = today_tasks
         if recent_reviews:
@@ -411,31 +578,89 @@ class AgentChatService:
             )
         return out
 
-    def _normalize_workload_check(self, raw_wc: Any, stats_7d: Dict[str, Any]) -> Dict[str, Any]:
+    def _normalize_workload_check(self, raw_wc: Any, horizon_stats: Dict[str, Any]) -> Dict[str, Any]:
         if not isinstance(raw_wc, dict) or not (raw_wc.get("summary") or raw_wc.get("status")):
             return {}
         st = str(raw_wc.get("status") or "ok").strip().lower()
         if st not in ("ok", "warning", "overload"):
             st = "ok"
-        try:
-            est_h = round(float(raw_wc.get("estimated_weekly_hours", 0) or 0), 1)
-        except (TypeError, ValueError):
-            est_h = 0.0
+        horizon = str(horizon_stats.get("horizon") or "week").strip().lower()
+
+        def _fnum(v: Any) -> float:
+            try:
+                return round(float(v or 0), 1)
+            except (TypeError, ValueError):
+                return 0.0
+
+        summary = str(raw_wc.get("summary") or "").strip()
+        suggestion = str(raw_wc.get("suggestion") or "").strip()
+
+        if horizon == "year":
+            est_annual = _fnum(raw_wc.get("estimated_annual_hours"))
+            est_daily = _fnum(raw_wc.get("estimated_daily_hours"))
+            if est_annual <= 0 and est_daily > 0:
+                est_annual = round(est_daily * 300.0, 1)
+            elif est_annual <= 0 and _fnum(raw_wc.get("estimated_weekly_hours")) > 0:
+                est_annual = round(_fnum(raw_wc.get("estimated_weekly_hours")) * 50.0, 1)
+            if est_daily <= 0 and est_annual > 0:
+                est_daily = round(est_annual / 365.0, 1)
+            return {
+                "horizon": "year",
+                "status": st,
+                "estimated_annual_hours": est_annual,
+                "estimated_daily_hours": est_daily,
+                "ref_period_label": horizon_stats.get("ref_period_label") or "去年",
+                "ref_completion_label": horizon_stats.get("ref_completion_label") or "去年达成情况",
+                "ref_completion_rate": horizon_stats.get("ref_completion_rate"),
+                "ref_actual_hours": horizon_stats.get("ref_actual_hours", 0.0),
+                "ref_avg_daily_hours": horizon_stats.get("ref_avg_daily_hours", 0.0),
+                "has_history": bool(horizon_stats.get("has_history")),
+                "summary": summary,
+                "suggestion": suggestion,
+            }
+
+        if horizon == "month":
+            est_monthly = _fnum(raw_wc.get("estimated_monthly_hours"))
+            est_daily = _fnum(raw_wc.get("estimated_daily_hours"))
+            if est_monthly <= 0 and est_daily > 0:
+                est_monthly = round(est_daily * 26.0, 1)
+            elif est_monthly <= 0 and _fnum(raw_wc.get("estimated_weekly_hours")) > 0:
+                est_monthly = round(_fnum(raw_wc.get("estimated_weekly_hours")) * 4.3, 1)
+            if est_daily <= 0 and est_monthly > 0:
+                est_daily = round(est_monthly / 30.0, 1)
+            return {
+                "horizon": "month",
+                "status": st,
+                "estimated_monthly_hours": est_monthly,
+                "estimated_daily_hours": est_daily,
+                "ref_period_label": horizon_stats.get("ref_period_label") or "上月",
+                "ref_completion_label": horizon_stats.get("ref_completion_label") or "上月达成情况",
+                "ref_completion_rate": horizon_stats.get("ref_completion_rate"),
+                "ref_actual_hours": horizon_stats.get("ref_actual_hours", 0.0),
+                "ref_avg_daily_hours": horizon_stats.get("ref_avg_daily_hours", 0.0),
+                "has_history": bool(horizon_stats.get("has_history")),
+                "summary": summary,
+                "suggestion": suggestion,
+            }
+
+        est_h = _fnum(raw_wc.get("estimated_weekly_hours"))
         return {
+            "horizon": "week",
             "status": st,
             "estimated_weekly_hours": est_h,
-            "recent_completion_rate": stats_7d.get("completion_rate_7d", 0.0),
-            "summary": str(raw_wc.get("summary") or "").strip(),
-            "suggestion": str(raw_wc.get("suggestion") or "").strip(),
+            "recent_completion_rate": horizon_stats.get("completion_rate_7d", 0.0),
+            "summary": summary,
+            "suggestion": suggestion,
         }
 
-    def _normalize_goal_draft(self, raw_draft: Dict[str, Any], default_level: str, default_period: str, existing_tags: List[str]) -> Dict[str, Any]:
-        lvl = str(raw_draft.get("level") or default_level or "month").strip().lower()
-        if lvl not in ("year", "month", "week"):
-            lvl = "month"
-        pk = str(raw_draft.get("period_key") or default_period).strip()
+    def _normalize_single_objective(
+        self,
+        raw_obj: Dict[str, Any],
+        lvl: str,
+        existing_tags: List[str],
+    ) -> Dict[str, Any]:
         pool_set = set(existing_tags)
-        raw_krs = raw_draft.get("key_results") or []
+        raw_krs = raw_obj.get("key_results") or []
         cleaned: List[Dict[str, Any]] = []
         for idx, kr in enumerate(raw_krs[:6]):
             if not isinstance(kr, dict):
@@ -449,7 +674,7 @@ class AgentChatService:
                     tv = 100.0
             except (TypeError, ValueError):
                 tv = 100.0
-            raw_t = self.engine._clean_tag_name(kr.get("tag") or raw_draft.get("tag") or "")
+            raw_t = self.engine._clean_tag_name(kr.get("tag") or raw_obj.get("tag") or "")
             if lvl != "year" and existing_tags:
                 final_t = raw_t if raw_t in pool_set else self.engine._match_existing_tag(raw_t, existing_tags)
             else:
@@ -471,7 +696,7 @@ class AgentChatService:
         if not cleaned:
             cleaned = [
                 {
-                    "title": str(raw_draft.get("title") or "达成核心阶段目标").strip(),
+                    "title": str(raw_obj.get("title") or "达成核心阶段目标").strip(),
                     "tag": existing_tags[0] if existing_tags else "",
                     "metric_name": "达成度",
                     "criteria": "按期完成核心交付",
@@ -484,21 +709,85 @@ class AgentChatService:
                 }
             ]
         norm_krs = normalize_kr_weights(cleaned)
-        obj_tag_raw = self.engine._clean_tag_name(raw_draft.get("tag") or (norm_krs[0].get("tag") if norm_krs else ""))
+        obj_tag_raw = self.engine._clean_tag_name(raw_obj.get("tag") or (norm_krs[0].get("tag") if norm_krs else ""))
         obj_tag = (
             obj_tag_raw
             if (lvl == "year" or not existing_tags or obj_tag_raw in pool_set)
             else self.engine._match_existing_tag(obj_tag_raw, existing_tags)
         )
+        # Ensure each KR within this focused Objective carries the Objective's domain tag if missing
+        for kr in norm_krs:
+            if not kr.get("tag") and obj_tag:
+                kr["tag"] = obj_tag
+        return {
+            "title": str(raw_obj.get("title") or raw_obj.get("objective_title") or "阶段核心目标").strip(),
+            "tag": obj_tag,
+            "description": str(raw_obj.get("description") or "").strip(),
+            "rationale": str(raw_obj.get("rationale") or "").strip(),
+            "key_results": norm_krs,
+        }
+
+    def _normalize_goal_draft(self, raw_draft: Dict[str, Any], default_level: str, default_period: str, existing_tags: List[str]) -> Dict[str, Any]:
+        lvl = str(raw_draft.get("level") or default_level or "month").strip().lower()
+        if lvl not in ("year", "month", "week"):
+            lvl = "month"
+        pk = str(raw_draft.get("period_key") or default_period).strip()
+
+        raw_objs_in = raw_draft.get("objectives")
+        raw_objs: List[Dict[str, Any]] = []
+        if isinstance(raw_objs_in, list) and any(isinstance(x, dict) for x in raw_objs_in):
+            raw_objs = [x for x in raw_objs_in if isinstance(x, dict)][:6]
+        else:
+            raw_objs = [raw_draft]
+
+        norm_objs = [self._normalize_single_objective(ro, lvl, existing_tags) for ro in raw_objs]
+
+        # Post-LLM Split Guard: if a weak model still crammed >=2 distinct domain tags into a SINGLE Objective's KRs,
+        # automatically separate them into independent Objectives grouped by domain tag!
+        if len(norm_objs) == 1:
+            only_obj = norm_objs[0]
+            krs = only_obj.get("key_results") or []
+            grouped: Dict[str, List[Dict[str, Any]]] = {}
+            for kr in krs:
+                kt = str(kr.get("tag") or "").strip()
+                if kt:
+                    grouped.setdefault(kt, []).append(kr)
+            if len(grouped) >= 2 and sum(len(v) for v in grouped.values()) == len(krs):
+                lvl_cn = {"year": "年度", "month": "月度", "week": "周度"}.get(lvl, "")
+                split_objs: List[Dict[str, Any]] = []
+                for g_tag, g_krs in grouped.items():
+                    reweighted = normalize_kr_weights(
+                        [{**k, "sort_order": i} for i, k in enumerate(g_krs)]
+                    )
+                    split_objs.append(
+                        {
+                            "title": f"{g_tag}{lvl_cn}核心突破",
+                            "tag": g_tag,
+                            "description": f"聚焦「{g_tag}」方向的独立{lvl_cn}目标，与其他方向解耦推进。",
+                            "rationale": only_obj.get("rationale") or f"围绕「{g_tag}」独立拆分 Objective 与关键结果。",
+                            "key_results": reweighted,
+                        }
+                    )
+                norm_objs = split_objs
+
+        first = norm_objs[0]
+        lvl_cn = {"year": "年度", "month": "月度", "week": "周度"}.get(lvl, "周期")
+        combined_title = (
+            first["title"]
+            if len(norm_objs) == 1
+            else str(raw_draft.get("title") or f"{pk} {lvl_cn}目标体系（共 {len(norm_objs)} 个方向）").strip()
+        )
         return {
             "kind": "goal",
             "level": lvl,
             "period_key": pk,
-            "title": str(raw_draft.get("title") or raw_draft.get("objective_title") or "阶段核心目标").strip(),
-            "tag": obj_tag,
-            "description": str(raw_draft.get("description") or "").strip(),
-            "rationale": str(raw_draft.get("rationale") or "").strip(),
-            "key_results": norm_krs,
+            "title": combined_title,
+            "summary": str(raw_draft.get("summary") or first.get("rationale") or "").strip(),
+            "tag": first.get("tag") or "",
+            "description": first.get("description") or "",
+            "rationale": str(raw_draft.get("rationale") or first.get("rationale") or "").strip(),
+            "objectives": norm_objs,
+            "key_results": first.get("key_results") or [],
         }
 
     def _normalize_review_draft(self, raw_draft: Dict[str, Any], default_level: str, default_period: str) -> Dict[str, Any]:
@@ -724,7 +1013,15 @@ class AgentChatService:
             for m in history_source[-10:]
             if m["role"] in ("user", "assistant")
         ]
-        has_draft = bool(session.get("draft") and (session["draft"].get("title") or session["draft"].get("key_results") or session["draft"].get("tasks")))
+        has_draft = bool(
+            session.get("draft")
+            and (
+                session["draft"].get("title")
+                or session["draft"].get("objectives")
+                or session["draft"].get("key_results")
+                or session["draft"].get("tasks")
+            )
+        )
         module_cn_map = {
             "goals": "OKR 目标制定",
             "drafts": "执行计划拟定",
@@ -732,24 +1029,31 @@ class AgentChatService:
             "reviews": "周期复盘与经验沉淀",
         }
         module_cn = module_cn_map.get(module, "执行计划拟定")
+        horizon_stats = ctx.get("horizon_baseline") or {}
+        horizon = str(horizon_stats.get("horizon") or "week")
 
         if module == "goals":
             draft_schema = f"""  "draft": {{
-    "level": "year 或 month 或 week（默认 {session['level'] or 'month'}）",
+    "level": "year 或 month 或 week（默认 {session['level'] or 'year'}）",
     "period_key": "{session['period_key']}",
-    "title": "清晰有力的 Objective 标题（20字以内）",
-    "tag": "2-6字抽象领域标签（年目标可新增、上限12；月/周目标优先复用已有标签池）",
-    "description": "目标背景与边界说明",
-    "rationale": "拆解与权重分配说明",
-    "key_results": [
+    "summary": "整体目标布局说明（1-2句，说明拆成了哪几个互不杂糅的独立方向）",
+    "objectives": [
       {{
-        "title": "可验收关键结果标题",
-        "tag": "抽象领域标签（如：画画 / 身体健康 / 职业发展）",
-        "metric_name": "量化指标",
-        "criteria": "明确验收标准",
-        "target_value": 100,
-        "unit": "%",
-        "weight": 50
+        "title": "单一方向的 Objective 标题（20字以内，严禁把多个无关方向拼在一起）",
+        "tag": "2-6字抽象领域标签（如：画画 / 身体健康 / 职业发展；年目标可新增、上限12；月/周目标优先复用已有标签池）",
+        "description": "该单一方向的目标背景与边界说明",
+        "rationale": "该方向的 KR 拆解与权重分配说明",
+        "key_results": [
+          {{
+            "title": "只服务于当前 Objective 方向的可验收关键结果（每个 O 下 2-4 条）",
+            "tag": "与所属 Objective 一致的领域标签",
+            "metric_name": "量化指标",
+            "criteria": "明确验收标准",
+            "target_value": 100,
+            "unit": "%",
+            "weight": 50
+          }}
+        ]
       }}
     ]
   }}"""
@@ -818,37 +1122,76 @@ class AgentChatService:
     }}
   }}"""
 
+        if horizon == "year":
+            ref_lbl = horizon_stats.get("ref_period_label") or "去年"
+            horizon_guidance = (
+                f"   - **年度视角参考铁律**：当前在规划年度维度，现实承载力评估必须参考 `workspace_context.horizon_baseline`（即上一年 {ref_lbl} 的目标达成情况、去年实际年度投入总时长与日均投入）；**严禁在回复或负载体检中提及「近 7 天完成率」或「本周日程安排」**！若去年暂无历史数据，请坦诚说明并按用户日常可投入时间做年度总小时估算。"
+            )
+            wc_schema = f"""  "workload_check": {{
+    "status": "ok | warning | overload",
+    "estimated_annual_hours": 420,
+    "estimated_daily_hours": 1.2,
+    "summary": "结合上一年（{ref_lbl}）达成情况与全年日常投入时长的口语化年度可行性提醒（1-2句话，绝不提近7天或本周日程）",
+    "suggestion": "如果全年总方向偏多就给出聚焦建议，如果节奏合适就肯定这份年度投入"
+  }},"""
+        elif horizon == "month":
+            ref_lbl = horizon_stats.get("ref_period_label") or "上月"
+            horizon_guidance = (
+                f"   - **月度视角参考**：现实承载力评估参考 `workspace_context.horizon_baseline`（{ref_lbl} 达成情况与月度累计投入时长），按本月预计总投入小时数给出提醒。"
+            )
+            wc_schema = f"""  "workload_check": {{
+    "status": "ok | warning | overload",
+    "estimated_monthly_hours": 40,
+    "estimated_daily_hours": 1.3,
+    "summary": "结合{ref_lbl}完成情况与月度投入的口语化负载提醒（1-2句话）",
+    "suggestion": "如果偏满就给出具体做减法的小建议，如果刚好就肯定这个节奏"
+  }},"""
+        else:
+            horizon_guidance = (
+                "   - 如果用户的描述过于宽泛、缺少时间/重点取舍，或者明显贪多超过其近 7 天真实承载力（见 `workload_stats_7d`），返回 `\"intent\": \"needs_clarification\"`，并用聊天口吻提醒每周大概会花多少小时。"
+            )
+            wc_schema = """  "workload_check": {
+    "status": "ok | warning | overload",
+    "estimated_weekly_hours": 10.5,
+    "summary": "结合近 7 天真实完成率与专注时长的口语化负载提醒（1-2句话）",
+    "suggestion": "如果偏满就给出具体做减法的小建议，如果刚好就肯定这个节奏"
+  },"""
+
+        goal_multi_o_rule = (
+            "\n4. **多方向独立拆 O 铁律（OKR 模块最高准则）**：\n"
+            "   - **绝对禁止把用户想做的多件不同方向的事情合并成一个大杂烩 Objective（O）再把各方向塞进 KR！**\n"
+            "   - 例如用户同时想推进「画画、运动健身、职业进阶」，必须在 `draft.objectives` 中拆成 **3 个彼此独立的 Objective（O1 画画、O2 运动健身、O3 职业进阶）**，每个 O 内部只包含服务于该单一方向的 2–4 条量化 KR（各自 KR 权重和为 100%），不同方向严禁杂糅！\n"
+            "   - 只有当用户明确只聚焦 1 个单一方向时，`draft.objectives` 才只放 1 项。\n"
+            if module == "goals"
+            else ""
+        )
+
         system_prompt = f"""{self.engine._get_persona()}
 
 你是 Clotho（把想法，织进每一天的日程）的对话式规划助手，当前所在模块：【{module_cn}】。
 你的核心使命是帮助总结梳理能力较弱的用户，用**最低的思考成本**把模糊想法转化为量化、可执行、不焦虑的{module_cn}。
 
-严格执行以下三步意图状态机：
+严格执行以下意图状态机：
 1. **意图识别（必须先判断相关性）**：
    - 如果用户输入与「{module_cn} / 目标梳理 / 时间规划 / 精力取舍 / 调整当前草案」完全无关（例如闲聊天气、写诗、讲笑话、问编程语法、八卦等），必须返回 `"intent": "off_topic"`，并用自然口语的中文礼貌提醒：「哈哈，这个聊偏啦～这里主要是帮你梳理{module_cn}的，有什么近期想做的事，随时告诉我！」此时 `questions` 为 `[]`，`draft` 为 `null`。
 2. **细化判断与现实负载体检（当与主题相关但信息尚不够细致，且尚未生成草案时）**：
-   - 如果用户的描述过于宽泛、缺少时间/重点取舍，或者明显贪多超过其近 7 天真实承载力（见 `workload_stats_7d`），返回 `"intent": "needs_clarification"`。
+   - 如果用户的描述过于宽泛或缺少重点取舍，返回 `"intent": "needs_clarification"`。
+{horizon_guidance}
    - 提出 **2–3 道极简、口语化、一眼就能选的开放性选择题（`questions`）**，每道题提供 3 个有区分度的选项，**每个选项附带简短的节奏代价提示 `pace_hint`**（如 `稳妥 · 每天约 30 分钟`），并指定 `recommended_option` 以便拿不定主意的用户一键按推荐继续。
-   - 若用户目标偏多或负荷偏高，同时输出 `workload_check`，用聊天口吻提醒每周大概会花多少小时，并给出好执行的减法建议。
 3. **产出草案与迭代修订**：
    - 如果用户已经给出足够细节、或刚回答了选择题、或点击了「按推荐继续」，返回 `"intent": "ready_with_draft"` 并输出完整量化 `draft`（同时给出 `workload_check`）。
    - 如果当前会话已有草案（`has_existing_draft=true`）且用户提出了修改意见，返回 `"intent": "revise_draft"` 并输出修订后的完整 `draft`！
-   - **说话风格要求**：全程像一个靠谱、体贴、懂节奏的搭档在自然聊天，多用短句、口语化表达（如“要不要先…”、“看起来有点紧，咱们把…挪轻一点”），**避免机械的说明书口吻和官腔**，且严禁在回复、标题、选项中使用任何 emoji。
+   - **说话风格要求**：全程像一个靠谱、体贴、懂节奏的搭档在自然聊天，多用短句、口语化表达（如“要不要先…”、“看起来有点紧，咱们把…挪轻一点”），**避免机械的说明书口吻和官腔**，且严禁在回复、标题、选项中使用任何 emoji。{goal_multi_o_rule}
 
 请严格输出合法 JSON：
 {{
   "intent": "off_topic | needs_clarification | ready_with_draft | revise_draft",
   "reply": "给用户的自然口语回复（2-3句，像搭档聊天一样轻松清晰、不啰嗦）",
-  "workload_check": {{
-    "status": "ok | warning | overload",
-    "estimated_weekly_hours": 10.5,
-    "summary": "结合近 7 天真实完成率与专注时长的口语化负载提醒（1-2句话）",
-    "suggestion": "如果偏满就给出具体做减法的小建议，如果刚好就肯定这个节奏"
-  }},
+{wc_schema}
   "questions": [
     {{
       "id": "q1",
-      "question": "像聊天一样的决策问题（例如：这周你大概能抽出多少时间在这件事上？）",
+      "question": "像聊天一样的决策问题（例如：你大概能抽出多少日常时间投入在这些方向上？）",
       "hint": "一句大白话解释选不同档位的区别",
       "recommended_option": "最推荐的稳妥选项 label",
       "placeholder": "都不太像？直接写下你的想法就行…",
@@ -897,7 +1240,7 @@ class AgentChatService:
             reply_text = f"这个话题和{module_cn}不太沾边哦。这里专门帮你理顺目标和安排，说说最近想推进什么事吧？"
 
         questions = [] if intent == "off_topic" else self._normalize_questions(parsed.get("questions"))
-        workload_check = {} if intent == "off_topic" else self._normalize_workload_check(parsed.get("workload_check"), ctx["workload_stats_7d"])
+        workload_check = {} if intent == "off_topic" else self._normalize_workload_check(parsed.get("workload_check"), horizon_stats)
 
         next_draft = session.get("draft") or {}
         next_stage = session.get("stage") or "collecting"
@@ -945,6 +1288,7 @@ class AgentChatService:
             isinstance(next_draft, dict)
             and (
                 next_draft.get("title")
+                or next_draft.get("objectives")
                 or next_draft.get("markdown")
                 or next_draft.get("key_results")
                 or next_draft.get("tasks")
@@ -1021,62 +1365,87 @@ class AgentChatService:
                     break
 
         if module == "goals":
-            gid = new_id("gol")
-            lvl = draft.get("level") if draft.get("level") in ("year", "month", "week") else "month"
+            lvl = draft.get("level") if draft.get("level") in ("year", "month", "week") else "year"
             pk = str(draft.get("period_key") or session.get("period_key") or "").strip()
             yk = self.engine._year_key_from_period(pk)
-            krs = draft.get("key_results") or []
             parent_id = session.get("source_goal_id") or None
+            objectives_list = draft.get("objectives") if isinstance(draft.get("objectives"), list) and draft.get("objectives") else [draft]
+
+            created_goal_ids: List[str] = []
+            created_titles: List[str] = []
+            total_krs = 0
             with self.db.session() as conn:
                 if lvl == "year":
-                    self.engine.register_annual_tags(conn, yk, [draft.get("tag", "")] + [k.get("tag", "") for k in krs])
+                    all_tags_to_reg: List[str] = []
+                    for obj in objectives_list:
+                        all_tags_to_reg.append(str(obj.get("tag") or ""))
+                        for k in (obj.get("key_results") or []):
+                            all_tags_to_reg.append(str(k.get("tag") or ""))
+                    self.engine.register_annual_tags(conn, yk, all_tags_to_reg)
                 pool = self.engine._list_year_tag_names_conn(conn, yk)
-                g_tag = self.engine._enforce_tag_pool(draft.get("tag", ""), pool, allow_empty=True)
-                conn.execute(
-                    """
-                    INSERT INTO goals (id, title, description, tag, level, period_key, parent_id, status, progress, is_draft, ai_rationale, extraction_model, deleted_at, notion_page_id, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 0, 0, ?, ?, '', '', ?, ?)
-                    """,
-                    (
-                        gid,
-                        str(draft.get("title") or session["title"]).strip(),
-                        str(draft.get("description") or ""),
-                        g_tag,
-                        lvl,
-                        pk,
-                        parent_id,
-                        str(draft.get("rationale") or ""),
-                        real_model_used,
-                        now,
-                        now,
-                    ),
-                )
-                for idx, kr in enumerate(krs):
-                    kr_tag = self.engine._enforce_tag_pool(kr.get("tag", "") or g_tag, pool, allow_empty=True)
+                for obj in objectives_list:
+                    gid = new_id("gol")
+                    krs = obj.get("key_results") or []
+                    obj_title = str(obj.get("title") or session["title"]).strip()
+                    g_tag = self.engine._enforce_tag_pool(obj.get("tag", ""), pool, allow_empty=True)
                     conn.execute(
                         """
-                        INSERT INTO key_results (id, goal_id, title, metric_name, criteria, tag, target_value, current_value, unit, weight, progress, sort_order, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?)
+                        INSERT INTO goals (id, title, description, tag, level, period_key, parent_id, status, progress, is_draft, ai_rationale, extraction_model, deleted_at, notion_page_id, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 0, 0, ?, ?, '', '', ?, ?)
                         """,
                         (
-                            new_id("kr"),
                             gid,
-                            str(kr.get("title") or "").strip(),
-                            str(kr.get("metric_name") or "").strip(),
-                            str(kr.get("criteria") or "").strip(),
-                            kr_tag,
-                            float(kr.get("target_value", 100) or 100),
-                            str(kr.get("unit") or "%").strip() or "%",
-                            int(kr.get("weight", 0) or 0),
-                            idx,
+                            obj_title,
+                            str(obj.get("description") or ""),
+                            g_tag,
+                            lvl,
+                            pk,
+                            parent_id,
+                            str(obj.get("rationale") or ""),
+                            real_model_used,
                             now,
                             now,
                         ),
                     )
+                    for idx, kr in enumerate(krs):
+                        kr_tag = self.engine._enforce_tag_pool(kr.get("tag", "") or g_tag, pool, allow_empty=True)
+                        conn.execute(
+                            """
+                            INSERT INTO key_results (id, goal_id, title, metric_name, criteria, tag, target_value, current_value, unit, weight, progress, sort_order, created_at, updated_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?)
+                            """,
+                            (
+                                new_id("kr"),
+                                gid,
+                                str(kr.get("title") or "").strip(),
+                                str(kr.get("metric_name") or "").strip(),
+                                str(kr.get("criteria") or "").strip(),
+                                kr_tag,
+                                float(kr.get("target_value", 100) or 100),
+                                str(kr.get("unit") or "%").strip() or "%",
+                                int(kr.get("weight", 0) or 0),
+                                idx,
+                                now,
+                                now,
+                            ),
+                        )
+                    created_goal_ids.append(gid)
+                    created_titles.append(obj_title)
+                    total_krs += len(krs)
             adopted_entity_type = "goal"
-            adopted_entity_id = gid
-            result_meta = {"goal_id": gid, "level": lvl, "period_key": pk, "kr_count": len(krs)}
-            sys_msg = f"已经把《{draft.get('title') or session['title']}》（含 {len(krs)} 条关键结果）正式定下来啦，这篇对话就先归档封存了。"
+            adopted_entity_id = created_goal_ids[0] if created_goal_ids else ""
+            result_meta = {
+                "goal_id": adopted_entity_id,
+                "goal_ids": created_goal_ids,
+                "objective_count": len(created_goal_ids),
+                "level": lvl,
+                "period_key": pk,
+                "kr_count": total_krs,
+            }
+            if len(created_goal_ids) > 1:
+                sys_msg = f"已经把这 {len(created_goal_ids)} 个独立目标（{'、'.join(f'《{t}》' for t in created_titles[:4])}，共 {total_krs} 条关键结果）正式定下来啦，这篇对话就先归档封存了。"
+            else:
+                sys_msg = f"已经把《{created_titles[0] if created_titles else session['title']}》（含 {total_krs} 条关键结果）正式定下来啦，这篇对话就先归档封存了。"
         elif session["module"] == "reviews":
             lvl = draft.get("level") if draft.get("level") in ("week", "month", "year") else (session.get("level") if session.get("level") in ("week", "month", "year") else "week")
             tz_name = self.db.get_setting("timezone", "Asia/Shanghai")
@@ -1577,8 +1946,20 @@ class AgentChatService:
     ) -> AsyncIterator[str]:
         """SSE streaming wrapper over send_message with instant run registration & cooperative cancellation."""
         eff_run_id = (run_id or "").strip() or new_id("run")
+        sess_meta = self.get_session(session_id) or {}
+        is_year_goal = sess_meta.get("module") == "goals" and sess_meta.get("level") == "year"
+        init_status = (
+            "Clotho 正在梳理各独立方向，并核对上一年达成与年度投入基准…"
+            if is_year_goal
+            else "Clotho 正在核对日程、目标与对应周期基准…"
+        )
+        long_status = (
+            "正在拆解多方向独立 Objective 与量化 KR（可随时点停止取消）…"
+            if is_year_goal
+            else "正在组织方案与细节（可随时点停止取消）…"
+        )
         yield _sse_event("ack", {"run_id": eff_run_id, "session_id": session_id})
-        yield _sse_event("status", {"text": "Clotho 正在核对日程、目标与近期负载…"})
+        yield _sse_event("status", {"text": init_status})
 
         task = asyncio.create_task(
             self.send_message(
@@ -1602,7 +1983,7 @@ class AgentChatService:
                 except asyncio.TimeoutError:
                     wait_sec += 2.5
                     if wait_sec >= 5:
-                        yield _sse_event("status", {"text": "正在组织方案与时间块细节（可随时点停止取消）…"})
+                        yield _sse_event("status", {"text": long_status})
                     else:
                         yield _sse_event("status", {"text": "Clotho 正在思考回复…"})
             result = task.result()

@@ -3512,19 +3512,23 @@ def test_agent_chat_goals_off_topic_clarify_draft_adopt_and_archive_lock(client:
     assert r3.status_code == 200
     d3 = r3.json()
     assert d3["intent"] == "ready_with_draft"
-    assert len(d3["session"]["draft"]["key_results"]) == 2
+    # Post-LLM Split Guard separates mixed domain tags ("画画" vs "身体健康") into 2 independent Objectives
+    assert len(d3["session"]["draft"]["objectives"]) == 2
+    assert sum(len(o["key_results"]) for o in d3["session"]["draft"]["objectives"]) == 2
 
-    # 5. Adopt -> writes formal Goal + locks session to archived
+    # 5. Adopt -> writes all formal Goals + locks session to archived
     ad = client.post(f"/api/agent/sessions/{sid}/adopt", json={})
     assert ad.status_code == 200
     ad_data = ad.json()
     assert ad_data["session"]["status"] == "archived"
     assert ad_data["adopted_entity_type"] == "goal"
+    assert ad_data["objective_count"] == 2
     assert ad_data["kr_count"] == 2
 
-    # Verify formal goal exists in /api/goals
+    # Verify all formal goals exist in /api/goals
     goals_list = client.get("/api/goals").json()["goals"]
-    assert any(g["id"] == ad_data["goal_id"] for g in goals_list)
+    goal_ids_in_db = {g["id"] for g in goals_list}
+    assert all(gid in goal_ids_in_db for gid in ad_data["goal_ids"])
 
     # 6. Sending any further message to an archived session MUST be rejected (HTTP 400)
     r4 = client.post(f"/api/agent/sessions/{sid}/message", json={"content": "我还想再加一条 KR"})

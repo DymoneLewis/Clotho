@@ -667,42 +667,140 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     const isTight = status === "warning" || status === "tight";
     const statusLabel = isOver ? "明显过载" : isTight ? "负载偏紧" : "节奏健康";
     const statusCls = isOver ? "is-overload" : isTight ? "is-tight" : "is-ok";
-    const estH = Number(wc.estimated_weekly_hours || 0);
-    const recRate = wc.recent_completion_rate;
-    const recFocus = Number(wc.recent_focus_hours || 0);
+    const horizon = String(wc.horizon || "week").toLowerCase();
     const kpiCards = [];
-    if (estH > 0) {
-      kpiCards.push(`
-        <div class="agent-rc-kpi-card">
-          <div class="agent-rc-kpi-label">估算投入</div>
-          <div class="agent-rc-kpi-val">${estH}<span class="agent-rc-kpi-unit">小时 / 周</span></div>
-        </div>
-      `);
+    let cardTitle = "现实负载体检";
+
+    if (horizon === "year") {
+      cardTitle = "年度投入与可行性评估";
+      const estAnnual = Number(wc.estimated_annual_hours || 0);
+      const estDaily = Number(wc.estimated_daily_hours || 0);
+      const refPeriod = String(wc.ref_period_label || "上一年");
+      const refCompLabel = String(wc.ref_completion_label || `${refPeriod}达成情况`);
+      const refRate = wc.ref_completion_rate;
+      const refActual = Number(wc.ref_actual_hours || 0);
+      const refAvgDaily = Number(wc.ref_avg_daily_hours || 0);
+      const hasHistory = Boolean(wc.has_history);
+
+      if (estAnnual > 0) {
+        kpiCards.push(`
+          <div class="agent-rc-kpi-card">
+            <div class="agent-rc-kpi-label">年度预计投入</div>
+            <div class="agent-rc-kpi-val">${estAnnual}<span class="agent-rc-kpi-unit">小时 / 年</span></div>
+            ${estDaily > 0 ? `<div class="agent-rc-kpi-sub">折合日均约 ${estDaily} 小时</div>` : ""}
+          </div>
+        `);
+      }
+      if (hasHistory && refRate !== null && refRate !== undefined) {
+        const clampedRate = Math.max(0, Math.min(100, Number(refRate) || 0));
+        kpiCards.push(`
+          <div class="agent-rc-kpi-card">
+            <div class="agent-rc-kpi-label">${escapeHtml(refCompLabel)}</div>
+            <div class="agent-rc-kpi-val">${clampedRate}<span class="agent-rc-kpi-unit">%</span></div>
+            <div class="agent-rc-kpi-bar"><span style="width:${clampedRate}%"></span></div>
+          </div>
+        `);
+      } else {
+        kpiCards.push(`
+          <div class="agent-rc-kpi-card">
+            <div class="agent-rc-kpi-label">${escapeHtml(refCompLabel)}</div>
+            <div class="agent-rc-kpi-val agent-rc-kpi-val-muted">暂无记录</div>
+            <div class="agent-rc-kpi-sub">尚无${escapeHtml(refPeriod)}归档数据</div>
+          </div>
+        `);
+      }
+      if (refActual > 0) {
+        kpiCards.push(`
+          <div class="agent-rc-kpi-card">
+            <div class="agent-rc-kpi-label">${escapeHtml(refPeriod)}实际投入</div>
+            <div class="agent-rc-kpi-val">${refActual}<span class="agent-rc-kpi-unit">小时</span></div>
+            ${refAvgDaily > 0 ? `<div class="agent-rc-kpi-sub">活跃日均 ${refAvgDaily} 小时</div>` : ""}
+          </div>
+        `);
+      }
+    } else if (horizon === "month") {
+      cardTitle = "月度投入与负荷体检";
+      const estMonthly = Number(wc.estimated_monthly_hours || 0);
+      const estDaily = Number(wc.estimated_daily_hours || 0);
+      const refPeriod = String(wc.ref_period_label || "上月");
+      const refCompLabel = String(wc.ref_completion_label || `${refPeriod}达成情况`);
+      const refRate = wc.ref_completion_rate;
+      const refActual = Number(wc.ref_actual_hours || 0);
+      const hasHistory = Boolean(wc.has_history);
+
+      if (estMonthly > 0) {
+        kpiCards.push(`
+          <div class="agent-rc-kpi-card">
+            <div class="agent-rc-kpi-label">月度预计投入</div>
+            <div class="agent-rc-kpi-val">${estMonthly}<span class="agent-rc-kpi-unit">小时 / 月</span></div>
+            ${estDaily > 0 ? `<div class="agent-rc-kpi-sub">折合日均约 ${estDaily} 小时</div>` : ""}
+          </div>
+        `);
+      }
+      if (hasHistory && refRate !== null && refRate !== undefined) {
+        const clampedRate = Math.max(0, Math.min(100, Number(refRate) || 0));
+        kpiCards.push(`
+          <div class="agent-rc-kpi-card">
+            <div class="agent-rc-kpi-label">${escapeHtml(refCompLabel)}</div>
+            <div class="agent-rc-kpi-val">${clampedRate}<span class="agent-rc-kpi-unit">%</span></div>
+            <div class="agent-rc-kpi-bar"><span style="width:${clampedRate}%"></span></div>
+          </div>
+        `);
+      } else {
+        kpiCards.push(`
+          <div class="agent-rc-kpi-card">
+            <div class="agent-rc-kpi-label">${escapeHtml(refCompLabel)}</div>
+            <div class="agent-rc-kpi-val agent-rc-kpi-val-muted">暂无记录</div>
+            <div class="agent-rc-kpi-sub">尚无${escapeHtml(refPeriod)}历史数据</div>
+          </div>
+        `);
+      }
+      if (refActual > 0) {
+        kpiCards.push(`
+          <div class="agent-rc-kpi-card">
+            <div class="agent-rc-kpi-label">${escapeHtml(refPeriod)}实际投入</div>
+            <div class="agent-rc-kpi-val">${refActual}<span class="agent-rc-kpi-unit">小时</span></div>
+          </div>
+        `);
+      }
+    } else {
+      const estH = Number(wc.estimated_weekly_hours || 0);
+      const recRate = wc.recent_completion_rate;
+      const recFocus = Number(wc.recent_focus_hours || 0);
+      if (estH > 0) {
+        kpiCards.push(`
+          <div class="agent-rc-kpi-card">
+            <div class="agent-rc-kpi-label">估算投入</div>
+            <div class="agent-rc-kpi-val">${estH}<span class="agent-rc-kpi-unit">小时 / 周</span></div>
+          </div>
+        `);
+      }
+      if (recRate !== null && recRate !== undefined) {
+        const clampedRate = Math.max(0, Math.min(100, Number(recRate) || 0));
+        kpiCards.push(`
+          <div class="agent-rc-kpi-card">
+            <div class="agent-rc-kpi-label">近 7 天完成率</div>
+            <div class="agent-rc-kpi-val">${clampedRate}<span class="agent-rc-kpi-unit">%</span></div>
+            <div class="agent-rc-kpi-bar"><span style="width:${clampedRate}%"></span></div>
+          </div>
+        `);
+      }
+      if (recFocus > 0) {
+        kpiCards.push(`
+          <div class="agent-rc-kpi-card">
+            <div class="agent-rc-kpi-label">近 7 天专注</div>
+            <div class="agent-rc-kpi-val">${recFocus}<span class="agent-rc-kpi-unit">小时</span></div>
+          </div>
+        `);
+      }
     }
-    if (recRate !== null && recRate !== undefined) {
-      const clampedRate = Math.max(0, Math.min(100, Number(recRate) || 0));
-      kpiCards.push(`
-        <div class="agent-rc-kpi-card">
-          <div class="agent-rc-kpi-label">近 7 天完成率</div>
-          <div class="agent-rc-kpi-val">${clampedRate}<span class="agent-rc-kpi-unit">%</span></div>
-          <div class="agent-rc-kpi-bar"><span style="width:${clampedRate}%"></span></div>
-        </div>
-      `);
-    }
-    if (recFocus > 0) {
-      kpiCards.push(`
-        <div class="agent-rc-kpi-card">
-          <div class="agent-rc-kpi-label">近 7 天专注</div>
-          <div class="agent-rc-kpi-val">${recFocus}<span class="agent-rc-kpi-unit">小时</span></div>
-        </div>
-      `);
-    }
+
     return `
       <div class="agent-workload-card ${statusCls}">
         <div class="agent-workload-head">
           <span class="agent-workload-title">
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 10.5A6 6 0 1 1 14 10.5"/><path d="M8 10.5l2.6-3.2"/><circle cx="8" cy="10.5" r="1.1" fill="currentColor"/></svg>
-            现实负载体检
+            ${escapeHtml(cardTitle)}
           </span>
           <span class="agent-workload-pill ${statusCls}">${statusLabel}</span>
         </div>
@@ -779,56 +877,110 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
     `;
   }
 
+  function _renderKrListHtml(krs, objTag = "") {
+    return (Array.isArray(krs) ? krs : [])
+      .map((kr, idx) => {
+        const targetPart = kr.target_value ? `${kr.target_value}${escapeHtml(kr.unit || "%")}` : "";
+        const criteriaPart = kr.criteria ? escapeHtml(kr.criteria) : "";
+        const targetTxt = [criteriaPart, targetPart ? `目标值 ${targetPart}` : ""].filter(Boolean).join(" · ") || "按期达成";
+        const tagLabel = kr.tag || kr.tag_name || "";
+        const showTag = tagLabel && tagLabel !== objTag;
+        return `
+          <div class="agent-kr-item">
+            <div class="agent-kr-top">
+              <span class="kr-prefix-highlight">KR${idx + 1}</span>
+              <span class="agent-kr-title">${escapeHtml(kr.title || "")}</span>
+              <span class="kr-weight-pill">权重 ${Number(kr.weight || 0)}%</span>
+            </div>
+            <div class="agent-kr-meta">
+              <span>指标与验收：${targetTxt}</span>
+              ${showTag ? `<span class="goal-tag-pill">${escapeHtml(tagLabel)}</span>` : ""}
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
   function renderAgentGoalDraftHtml(msg, session, isLatestDraft) {
     const meta = msg.payload || msg.meta || {};
     const draft = meta.draft || meta.draft_payload;
-    if (!draft || !draft.title) return "";
-    const krs = Array.isArray(draft.key_results) ? draft.key_results : [];
+    if (!draft || typeof draft !== "object") return "";
+    const objectives =
+      Array.isArray(draft.objectives) && draft.objectives.length
+        ? draft.objectives.filter((o) => o && typeof o === "object" && (o.title || (Array.isArray(o.key_results) && o.key_results.length)))
+        : draft.title || (Array.isArray(draft.key_results) && draft.key_results.length)
+        ? [draft]
+        : [];
+    if (!objectives.length) return "";
+
     const canAdopt = isLatestDraft && session && session.status === "active";
     const lvlCn = LEVEL_CN[draft.level || session.level] || "周期";
-    return `
-      <div class="agent-draft-card agent-goal-draft-card">
-        <div class="agent-draft-head">
-          <div>
-            <div class="agent-draft-kicker">${escapeHtml(lvlCn)} OKR 草案 · ${escapeHtml(draft.period_key || session.period_key || "")}</div>
-            <h3 class="agent-draft-title">${escapeHtml(draft.title)}</h3>
-          </div>
-          <span class="badge ${session && session.status === "archived" ? "badge-approved" : "badge-draft"}">
-            ${session && session.status === "archived" ? "已采纳落盘" : "待审阅"}
-          </span>
-        </div>
-        ${draft.rationale ? `<p class="agent-draft-sub">${escapeHtml(draft.rationale)}</p>` : ""}
-        ${draft.description && draft.description !== draft.rationale ? `<p class="agent-draft-sub">${escapeHtml(draft.description)}</p>` : ""}
-        <div class="agent-kr-list">
-          ${krs
-            .map((kr, idx) => {
-              const targetPart = kr.target_value ? `${kr.target_value}${escapeHtml(kr.unit || "%")}` : "";
-              const criteriaPart = kr.criteria ? escapeHtml(kr.criteria) : "";
-              const targetTxt = [criteriaPart, targetPart ? `目标值 ${targetPart}` : ""].filter(Boolean).join(" · ") || "按期达成";
-              const tagLabel = kr.tag || kr.tag_name || "";
+    const periodKey = draft.period_key || session.period_key || "";
+    const isMulti = objectives.length > 1;
+    const headerTitle = isMulti
+      ? draft.title || `${periodKey} ${lvlCn}目标规划（${objectives.length} 个独立方向）`
+      : objectives[0].title || draft.title || "目标草案";
+
+    const bodyHtml = isMulti
+      ? `
+        ${draft.summary ? `<p class="agent-draft-sub">${escapeHtml(draft.summary)}</p>` : ""}
+        <div class="agent-goal-obj-list">
+          ${objectives
+            .map((obj, oIdx) => {
+              const objTag = obj.tag || obj.tag_name || "";
+              const objKrs = Array.isArray(obj.key_results) ? obj.key_results : [];
               return `
-                <div class="agent-kr-item">
-                  <div class="agent-kr-top">
-                    <span class="kr-prefix-highlight">KR${idx + 1}</span>
-                    <span class="agent-kr-title">${escapeHtml(kr.title || "")}</span>
-                    <span class="kr-weight-pill">权重 ${Number(kr.weight || 0)}%</span>
+                <div class="agent-goal-obj-block" data-obj-index="${oIdx + 1}">
+                  <div class="agent-goal-obj-head">
+                    <span class="agent-obj-index-pill">O${oIdx + 1}</span>
+                    <h4 class="agent-goal-obj-title">${escapeHtml(obj.title || `目标 ${oIdx + 1}`)}</h4>
+                    ${objTag ? `<span class="goal-tag-pill">${escapeHtml(objTag)}</span>` : ""}
                   </div>
-                  <div class="agent-kr-meta">
-                    <span>指标与验收：${targetTxt}</span>
-                    ${tagLabel ? `<span class="goal-tag-pill">${escapeHtml(tagLabel)}</span>` : ""}
+                  ${obj.rationale ? `<p class="agent-draft-sub">${escapeHtml(obj.rationale)}</p>` : ""}
+                  ${obj.description && obj.description !== obj.rationale ? `<p class="agent-draft-sub">${escapeHtml(obj.description)}</p>` : ""}
+                  <div class="agent-kr-list">
+                    ${_renderKrListHtml(objKrs, objTag)}
                   </div>
                 </div>
               `;
             })
             .join("")}
         </div>
+      `
+      : (() => {
+          const single = objectives[0];
+          const singleTag = single.tag || single.tag_name || "";
+          const krs = Array.isArray(single.key_results) ? single.key_results : [];
+          return `
+            ${singleTag ? `<div class="agent-goal-single-tag-row"><span class="goal-tag-pill">${escapeHtml(singleTag)}</span></div>` : ""}
+            ${single.rationale ? `<p class="agent-draft-sub">${escapeHtml(single.rationale)}</p>` : ""}
+            ${single.description && single.description !== single.rationale ? `<p class="agent-draft-sub">${escapeHtml(single.description)}</p>` : ""}
+            <div class="agent-kr-list">
+              ${_renderKrListHtml(krs, singleTag)}
+            </div>
+          `;
+        })();
+
+    return `
+      <div class="agent-draft-card agent-goal-draft-card ${isMulti ? "is-multi-objective" : ""}">
+        <div class="agent-draft-head">
+          <div>
+            <div class="agent-draft-kicker">${escapeHtml(lvlCn)} OKR 草案 · ${escapeHtml(periodKey)}${isMulti ? ` · 共 ${objectives.length} 个独立目标` : ""}</div>
+            <h3 class="agent-draft-title">${escapeHtml(headerTitle)}</h3>
+          </div>
+          <span class="badge ${session && session.status === "archived" ? "badge-approved" : "badge-draft"}">
+            ${session && session.status === "archived" ? "已采纳落盘" : "待审阅"}
+          </span>
+        </div>
+        ${bodyHtml}
         ${
           canAdopt
             ? `
           <div class="agent-draft-footer">
-            <span class="agent-draft-hint">觉得权重不对、太满或想改方向？直接在下面跟我说就行</span>
-            <button type="button" class="btn btn-primary btn-sm agent-adopt-btn" data-adopt-session="${escapeHtml(session.id)}">
-              就按这个定下来
+            <span class="agent-draft-hint">觉得方向拆分、权重太满或想微调？直接在下面跟我说就行</span>
+            <button type="button" class="btn btn-primary btn-sm agent-adopt-btn" data-adopt-session="${escapeHtml(session.id)}" data-adopt-obj-count="${objectives.length}">
+              ${isMulti ? `就按这 ${objectives.length} 个目标定下来` : "就按这个定下来"}
             </button>
           </div>`
             : ""
@@ -2384,6 +2536,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
               rawDraftObj.markdown ||
               rawDraftObj.summary ||
               rawDraftObj.brief_30s ||
+              (Array.isArray(rawDraftObj.objectives) && rawDraftObj.objectives.length) ||
               (Array.isArray(rawDraftObj.key_results) && rawDraftObj.key_results.length) ||
               (Array.isArray(rawDraftObj.tasks) && rawDraftObj.tasks.length)
             )
@@ -2685,7 +2838,7 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
                   </div>
                   <div class="agent-thinking-bubble">
                     <span class="agent-thinking-dots"><i></i><i></i><i></i></span>
-                    <span data-agent-thinking-text>${escapeHtml((inFlight && inFlight.statusText) || "Clotho 正在帮你理思路、顺便核对下最近的时间负载…")}</span>
+                    <span data-agent-thinking-text>${escapeHtml((inFlight && inFlight.statusText) || (isGoals && defaultLevel === "year" ? "Clotho 正在梳理独立目标方向，并核对上一年达成与年度投入基准…" : "Clotho 正在帮你理思路、顺便核对下历史节奏基准…"))}</span>
                   </div>
                 </div>
               </div>`
@@ -2830,7 +2983,9 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
         module: moduleName,
         optimisticText,
         runId,
-        statusText: "Clotho 正在核对日程、目标与近期负载…",
+        statusText: isGoals && (payloadObj.level === "year" || defaultLevel === "year")
+          ? "Clotho 正在拆分独立目标方向并核对上一年达成与年度投入…"
+          : "Clotho 正在核对日程、目标与对应周期的历史基准…",
         streamText: "",
         cancelling: false,
         startedAt: Date.now(),
@@ -3343,10 +3498,13 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
         btn.onclick = async () => {
           const sid = btn.dataset.adoptSession;
           const mode = btn.dataset.adoptMode || "normal";
+          const objCount = Number(btn.dataset.adoptObjCount || 1);
           const ok = await showConfirmDialog({
-            title: isGoals ? "采纳并发布正式 OKR" : isReviews ? "采纳并保存正式复盘" : "采纳方案并落盘日程",
+            title: isGoals ? (objCount > 1 ? `采纳并发布 ${objCount} 个正式 OKR` : "采纳并发布正式 OKR") : isReviews ? "采纳并保存正式复盘" : "采纳方案并落盘日程",
             message: isGoals
-              ? "采纳后将写入正式 OKR 列表，且当前对话将立即归档锁定（不可再继续沟通）。确认采纳吗？"
+              ? objCount > 1
+                ? `采纳后将这 ${objCount} 个独立目标及各自 KR 一并写入正式 OKR 列表，且当前对话将立即归档锁定（不可再继续沟通）。确认采纳吗？`
+                : "采纳后将写入正式 OKR 列表，且当前对话将立即归档锁定（不可再继续沟通）。确认采纳吗？"
               : isReviews
               ? "采纳后将保存为正式周期复盘（并自动回写已核实的 OKR 进度），且当前对话将归档锁定。确认保存吗？"
               : "采纳后将把当前选中节奏的任务写入正式计划与日程表，且当前对话将立即归档锁定。确认采纳吗？",
@@ -3361,9 +3519,12 @@ window.ClothoAgentUI = function initClothoAgentUI(ctx) {
               body: JSON.stringify({ selected_mode: mode }),
             });
             state._goalsFetchedAt = 0;
+            const createdObjCnt = Number(res.objective_count || objCount || 1);
             toast(
               isGoals
-                ? "已采纳为正式 OKR，本对话已归档锁定"
+                ? createdObjCnt > 1
+                  ? `已采纳为 ${createdObjCnt} 个独立正式 OKR，本对话已归档锁定`
+                  : "已采纳为正式 OKR，本对话已归档锁定"
                 : isReviews
                 ? `已保存为正式周期复盘${res.okr_writebacks_count ? `（并回写 ${res.okr_writebacks_count} 项 OKR 进度）` : ""}，本对话已归档锁定`
                 : `已采纳落盘（写入 ${res.created_tasks_count ?? res.created_tasks ?? 0} 项日程），本对话已归档锁定`,
